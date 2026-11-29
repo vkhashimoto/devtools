@@ -24,17 +24,32 @@
 (defvar devtools-server--opened (make-hash-table :test #'equal)
   "Parameters of the connections opened on the running server, by id.")
 
+(defvar devtools-server--opening (make-hash-table :test #'equal)
+  "Callbacks waiting for a connection/open in flight, by id, newest first.")
+
 (defvar devtools-server--process nil
   "The running server's process.")
 
 (defvar devtools-server--generation 0
   "Number of servers started so far; sessions belong to one of them.")
 
+(defun devtools-server--abandon-opening ()
+  "Tell the callers waiting for a connection/open in flight that it failed.
+Their server is gone, so its reply will never come."
+  (let (callbacks)
+    (maphash (lambda (_id waiting) (setq callbacks (append waiting callbacks)))
+             devtools-server--opening)
+    (clrhash devtools-server--opening)
+    (dolist (callback callbacks)
+      (with-demoted-errors "devtools: %S"
+        (funcall callback '(:code -32603 :message "devtools-server stopped before the connection opened"))))))
+
 (defun devtools-server--start ()
   "Start the server and return its connection."
   (let ((program (or (executable-find devtools-server-program)
                      (user-error "Cannot find `%s'; build it with `go build' in server/ or set `devtools-server-program'"
                                  devtools-server-program))))
+    (devtools-server--abandon-opening)
     (clrhash devtools-server--opened)
     (cl-incf devtools-server--generation)
     (setq devtools-server--connection
@@ -50,7 +65,9 @@
                            :noquery t
                            ;; jsonrpc expects exactly this name.
                            :stderr (get-buffer-create "*devtools-server stderr*")))
-           :on-shutdown (lambda (_connection) (clrhash devtools-server--opened))))
+           :on-shutdown (lambda (_connection)
+                          (clrhash devtools-server--opened)
+                          (devtools-server--abandon-opening))))
     (jsonrpc-request devtools-server--connection "initialize" nil)
     devtools-server--connection))
 
@@ -84,17 +101,31 @@ a plist (:code :message :data)."
   "Open the connection ID with PARAMS unless it is open.
 CALLBACK is called with nil once it is open, or with the error.  An
 open connection is used as it is, even if PARAMS differ: reopening it
-can close sessions, so it is left to `devtools-server-open'."
+can close sessions, so it is left to `devtools-server-open'.  While
+ID is being opened, CALLBACK waits for that open rather than sending
+another: a second connection/open would replace the pool, closing a
+session opened in between (the schema load of a query file and its
+first run both open the connection)."
   ;; Starting the server first forgets the connections of a dead one.
   (devtools-server)
-  (if (gethash id devtools-server--opened)
-      (funcall callback nil)
+  (cond
+   ((gethash id devtools-server--opened)
+    (funcall callback nil))
+   ((gethash id devtools-server--opening)
+    (push callback (gethash id devtools-server--opening)))
+   (t
+    (puthash id (list callback) devtools-server--opening)
     (devtools-server-request
      "connection/open" (append (list :id id) params)
      (lambda (_result error)
-       (unless error
-         (puthash id params devtools-server--opened))
-       (funcall callback error)))))
+       ;; Nil if the server stopped meanwhile: they were told already.
+       (let ((callbacks (reverse (gethash id devtools-server--opening))))
+         (remhash id devtools-server--opening)
+         (when (and callbacks (not error))
+           (puthash id params devtools-server--opened))
+         (dolist (waiting callbacks)
+           (with-demoted-errors "devtools: %S"
+             (funcall waiting error)))))))))
 
 (defun devtools-server-opened-params (id)
   "Return the parameters the connection ID is open with, or nil."
@@ -149,7 +180,8 @@ Signal a `user-error' if it fails."
     (when (process-live-p devtools-server--process)
       (jsonrpc-shutdown devtools-server--connection)))
   (setq devtools-server--connection nil)
-  (clrhash devtools-server--opened))
+  (clrhash devtools-server--opened)
+  (devtools-server--abandon-opening))
 
 (provide 'devtools-server)
 ;;; devtools-server.el ends here

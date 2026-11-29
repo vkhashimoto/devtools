@@ -306,7 +306,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `m`       | Toggle the mark on the cell; with a region, mark the block    |
 | `C`       | Mark the column (header excluded)                             |
 | `U`       | Clear all marks                                               |
-| `w`       | Copy the marked cells, or the cell at point                   |
+| `w`       | Copy the marked cells, or the cell at point; after an error, the error message |
 | `W`       | Copy the row                                                  |
 | `N`       | Copy NULL as nothing / as `NULL`                              |
 | `H`       | Copy column names too                                         |
@@ -317,7 +317,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `TAB`     | Show or hide the whole query                                  |
 | `RET`     | On the query: go to it in its file                            |
 | `q`       | Close the window                                              |
-| `?`       | Menu with all of the above (like magit's `?`)               |
+| `?`       | Menu with all of the above (like magit's `?`); what can't work now is faded, such as the table commands while the query runs or after an error |
 
 NULL shows as `[NULL]`, an empty string as an empty cell.  Org tables cannot
 hold `|` or newlines, so those show (and copy) as `¦` and `↵`.

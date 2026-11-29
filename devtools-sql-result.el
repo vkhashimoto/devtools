@@ -9,14 +9,14 @@
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   m    toggle mark on cell (with a region, mark the block)
 ;;   C    mark the column        U    clear all marks
-;;   w    copy marked cells (or the cell at point)
+;;   w    copy marked cells (or the cell at point; after an error, the error)
 ;;   W    copy the row           N    copy NULL as nothing / NULL
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
 ;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result to a CSV or SQL file (devtools-sql-export.el)
-;;   ?    menu with all of the above
+;;   ?    menu with all of the above, those that cannot work now faded
 ;;
 ;; NULL cells show as [NULL]; an empty string shows as an empty cell.
 ;; Org tables cannot hold `|' or newlines, so those are shown (and
@@ -250,16 +250,23 @@ ELAPSED is in seconds."
   (devtools-sql-result--render
    buffer 'failed elapsed
    (lambda ()
-     (let ((data (plist-get error :data))
-           (sql (plist-get devtools-sql-result--info :sql)))
-       (insert (propertize (concat "ERROR:  " (plist-get error :message)) 'font-lock-face 'error))
-       (when-let* ((position (plist-get data :position))
-                   ((stringp sql)))
-         (insert "\n" (devtools-sql-result--error-context sql position)))
-       (when-let* ((detail (plist-get data :detail)))
-         (insert "\nDETAIL:  " detail))
-       (when-let* ((hint (plist-get data :hint)))
-         (insert "\nHINT:  " hint))
+     (let* ((data (plist-get error :data))
+            (sql (plist-get devtools-sql-result--info :sql))
+            (lines (delq nil
+                         (list (concat "ERROR:  " (plist-get error :message))
+                               (when-let* ((position (plist-get data :position))
+                                           ((stringp sql)))
+                                 (devtools-sql-result--error-context sql position))
+                               (when-let* ((detail (plist-get data :detail)))
+                                 (concat "DETAIL:  " detail))
+                               (when-let* ((hint (plist-get data :hint)))
+                                 (concat "HINT:  " hint))))))
+       (insert (propertize (car lines) 'font-lock-face 'error))
+       (dolist (line (cdr lines))
+         (insert "\n" line))
+       ;; What \\[devtools-sql-result-copy] copies after an error.
+       (setq devtools-sql-result--info
+             (plist-put devtools-sql-result--info :error-text (string-join lines "\n")))
        nil))))
 
 (defun devtools-sql-result--clear-overlays ()
@@ -622,13 +629,19 @@ With `devtools-sql-result-copy-header' set, start with the names of COLUMNS."
                        rows "\n")))
 
 (defun devtools-sql-result-copy ()
-  "Copy the marked cells, or the cell at point when nothing is marked."
+  "Copy the marked cells, or the cell at point when nothing is marked.
+After an error, copy the error message."
   (interactive)
-  (if (null devtools-sql-result--marks)
-      (let* ((cell (devtools-sql-result--cell))
-             (value (nth (1- (cdr cell)) (devtools-sql-result--copy-fields))))
-        (devtools-sql-result--kill-rows (list (cdr cell)) (list (list value)))
-        (message "Copied: %s" value))
+  (cond
+   ((eq (plist-get devtools-sql-result--info :state) 'failed)
+    (kill-new (plist-get devtools-sql-result--info :error-text))
+    (message "Copied the error message"))
+   ((null devtools-sql-result--marks)
+    (let* ((cell (devtools-sql-result--cell))
+           (value (nth (1- (cdr cell)) (devtools-sql-result--copy-fields))))
+      (devtools-sql-result--kill-rows (list (cdr cell)) (list (list value)))
+      (message "Copied: %s" value)))
+   (t
     (let ((all-columns (sort (delete-dups (mapcar #'cdr devtools-sql-result--marks)) #'<))
           (lines nil))
       (devtools-sql-result--each-row
@@ -643,7 +656,7 @@ With `devtools-sql-result-copy-header' set, start with the names of COLUMNS."
              (push (mapcar (lambda (column) (nth (1- column) fields)) columns)
                    lines)))))
       (devtools-sql-result--kill-rows all-columns (nreverse lines))
-      (message "Copied %d cells" (length devtools-sql-result--marks)))))
+      (message "Copied %d cells" (length devtools-sql-result--marks))))))
 
 (defun devtools-sql-result-copy-row ()
   "Copy the row at point."
@@ -788,21 +801,50 @@ in a transaction is left with a failed one, to roll back."
           (propertize (devtools-sql-result--delimiter-name) 'face 'transient-value)))
 
 ;;;###autoload (autoload 'devtools-sql-result-dispatch "devtools-sql-result" nil t)
+(defun devtools-sql-result--no-table-p ()
+  "Return non-nil if this result buffer has no table to move in, mark or copy.
+That is while the query runs, after an error, or when its result is a
+command tag such as UPDATE 3.  The menu shows the table commands faded
+then."
+  (not (and devtools-sql-result-mode
+            (> (or (cdr devtools-sql-result--table-size) 0) 0))))
+
+(defun devtools-sql-result--nothing-to-copy-p ()
+  "Return non-nil if \\[devtools-sql-result-copy] has nothing to copy.
+After an error it copies the error message."
+  (and (devtools-sql-result--no-table-p)
+       (not (eq (plist-get devtools-sql-result--info :state) 'failed))))
+
+(defun devtools-sql-result--not-running-p ()
+  "Return non-nil if this result's query is not running, so nothing to cancel."
+  (not (eq (plist-get devtools-sql-result--info :state) 'running)))
+
 (transient-define-prefix devtools-sql-result-dispatch ()
-  "Show the commands of a SQL result buffer."
+  "Show the commands of a SQL result buffer.
+Those that would not work now are faded and do nothing."
   [["Move"
-    ("n" "Next row" devtools-sql-result-next-row)
-    ("p" "Previous row" devtools-sql-result-previous-row)
-    ("f" "Next column" devtools-sql-result-next-column)
-    ("b" "Previous column" devtools-sql-result-previous-column)]
+    ("n" "Next row" devtools-sql-result-next-row
+     :inapt-if devtools-sql-result--no-table-p)
+    ("p" "Previous row" devtools-sql-result-previous-row
+     :inapt-if devtools-sql-result--no-table-p)
+    ("f" "Next column" devtools-sql-result-next-column
+     :inapt-if devtools-sql-result--no-table-p)
+    ("b" "Previous column" devtools-sql-result-previous-column
+     :inapt-if devtools-sql-result--no-table-p)]
    ["Mark"
-    ("m" "Cell (or region block)" devtools-sql-result-mark)
-    ("C" "Column" devtools-sql-result-mark-whole-column)
-    ("U" "Clear all" devtools-sql-result-unmark-all)]
+    ("m" "Cell (or region block)" devtools-sql-result-mark
+     :inapt-if devtools-sql-result--no-table-p)
+    ("C" "Column" devtools-sql-result-mark-whole-column
+     :inapt-if devtools-sql-result--no-table-p)
+    ("U" "Clear all" devtools-sql-result-unmark-all
+     :inapt-if devtools-sql-result--no-table-p)]
    ["Copy"
-    ("w" "Marked cells (or cell)" devtools-sql-result-copy)
-    ("W" "Row" devtools-sql-result-copy-row)
-    ("e" "Export to a file" devtools-sql-export-result)]]
+    ("w" "Marked cells, the cell, or the error" devtools-sql-result-copy
+     :inapt-if devtools-sql-result--nothing-to-copy-p)
+    ("W" "Row" devtools-sql-result-copy-row
+     :inapt-if devtools-sql-result--no-table-p)
+    ("e" "Export to a file" devtools-sql-export-result
+     :inapt-if devtools-sql-result--no-table-p)]]
   [["Copy options"
     ("N" devtools-sql-result-toggle-copy-null
      :description devtools-sql-result--copy-null-description :transient t)
@@ -815,7 +857,8 @@ in a transaction is left with a failed one, to roll back."
     ("RET" "Go to the query in its file" devtools-sql-result-visit-query)
     ("g" "Run again" devtools-sql-result-rerun
      :if (lambda () devtools-sql-result-allow-rerun))
-    ("k" "Cancel the running query" devtools-sql-result-cancel)
+    ("k" "Cancel the running query" devtools-sql-result-cancel
+     :inapt-if devtools-sql-result--not-running-p)
     ("q" "Close window" quit-window)]])
 
 ;;; Mode

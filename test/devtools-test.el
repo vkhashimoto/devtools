@@ -167,8 +167,8 @@
   (devtools-test--with-result
       (devtools-test--response (devtools-test--table '("n") '(("1")))
                                (list :totalRows 0 :command "UPDATE 3"))
-    (should (equal (devtools-test--body) "UPDATE 3"))
-    (should (string-match-p "(last of 2 results)" (devtools-sql-result--header-line))))
+    (should (equal (devtools-test--body) "1/2  SELECT 1\n| n |\n|---|\n| 1 |\n\n2/2  UPDATE 3\n"))
+    (should (string-match-p "result 1/2: 1 rows" (devtools-sql-result--header-line))))
   (devtools-test--with-result (devtools-test--response)
     (should (equal (devtools-test--body) "No statements"))))
 
@@ -1417,13 +1417,13 @@
                              "INSERT INTO t (id, note) VALUES ('2', NULL);\n"))))))
 
 (ert-deftest devtools-test-export-last-result-with-rows ()
-  ;; The buffer shows COMMIT; the rows exported are the SELECT's.
+  ;; The buffer ends with COMMIT; the rows exported are the SELECT's.
   (devtools-test--with-export-file file
     (devtools-test--with-result
         (devtools-test--response (list :totalRows 0 :command "BEGIN")
                                  (devtools-test--table '("n") '(("1") ("2")))
                                  (list :totalRows 0 :command "COMMIT"))
-      (should (equal (devtools-test--body) "COMMIT"))
+      (should (string-suffix-p "3/3  COMMIT\n" (devtools-test--body)))
       (devtools-sql-export-result (list "csv" file nil))
       (should (equal (devtools-test--file-text file) "n\n1\n2\n")))))
 

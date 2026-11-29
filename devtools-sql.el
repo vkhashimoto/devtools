@@ -876,8 +876,7 @@ server's result and nil, or with nil and the error plist."
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
 the pool.  LOCATION, a plist (:file :line :marker), is where QUERY is
-in its file, if it came from one.  Only the result of the last
-statement is shown."
+in its file, if it came from one.  Every statement's result is shown."
   (let* ((source (and (buffer-live-p source) source))
          (session-buffer (and use-session source))
          (name (and source (buffer-local-value 'devtools-sql-query-name source))))

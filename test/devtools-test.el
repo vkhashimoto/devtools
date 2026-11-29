@@ -1862,4 +1862,52 @@ text selected after, or nil if nothing was."
       (should (string-prefix-p "-- orders" (nth 6 steps)))
       (should (string-suffix-p "select 2;" (nth 6 steps))))))
 
+;;; The query at point: --# ... --! blocks and paragraphs
+
+(defconst devtools-test--marked-sql
+  (concat "select 1;\n"                        ; 1
+          "--!\n"                              ; 2  a stray end: an edge only
+          "select 2;\n"                        ; 3
+          "\n"                                 ; 4
+          "--# Monthly revenue\n"              ; 5
+          "with paid as (\n"                   ; 6
+          "  select * from invoices where paid\n" ; 7
+          ")\n"                                ; 8
+          "\n"                                 ; 9  a blank line inside
+          "select sum(total) from paid\n"      ; 10
+          "--!\n"                              ; 11
+          "select 'right after';\n"            ; 12
+          "--# Unclosed\n"                     ; 13
+          "select 'no end';\n"                 ; 14
+          "\n"                                 ; 15
+          "select 'last';\n")                  ; 16
+  "Query file text for the query-at-point tests; lines numbered.")
+
+(defun devtools-test--query-lines (line)
+  "Return the first and last line of the query at LINE of the marked SQL."
+  (with-temp-buffer
+    (insert devtools-test--marked-sql)
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at (point))))
+      ;; Leave out the blank lines a paragraph keeps at either end.
+      (goto-char start)
+      (skip-chars-forward " \t\n" end)
+      (let ((first (line-number-at-pos)))
+        (goto-char end)
+        (skip-chars-backward " \t\n" start)
+        (list first (line-number-at-pos))))))
+
+(ert-deftest devtools-test-query-at-point ()
+  ;; From --# to --!, blank line included, wherever point is in it.
+  (dolist (line '(5 6 9 10 11))
+    (should (equal (devtools-test--query-lines line) '(5 11))))
+  ;; Right after a --!, the query starts below it, and stops before a --#.
+  (should (equal (devtools-test--query-lines 12) '(12 12)))
+  (should (equal (devtools-test--query-lines 3) '(3 3)))
+  (should (equal (devtools-test--query-lines 1) '(1 1)))
+  ;; A --# with no --!: up to the blank line, as before.
+  (should (equal (devtools-test--query-lines 14) '(13 14)))
+  (should (equal (devtools-test--query-lines 16) '(16 16))))
+
 ;;; devtools-test.el ends here

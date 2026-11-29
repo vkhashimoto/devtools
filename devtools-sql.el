@@ -875,18 +875,69 @@ NAME is the query file's name, nil for the default file."
     (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :run)))
 
 (defun devtools-sql--query-bounds ()
-  "Return (START END) of the region if active, else of the paragraph at point."
+  "Return (START END) of the region if active, else of the query at point.
+See `devtools-sql--query-bounds-at'."
   (if (use-region-p)
       (list (region-beginning) (region-end))
-    (save-excursion
-      (list (progn (backward-paragraph) (point))
-            (progn (forward-paragraph) (point))))))
+    (devtools-sql--query-bounds-at (point))))
+
+(defconst devtools-sql--query-end-regexp "^[ \t]*--!"
+  "A line ending the query a --# line starts.")
+
+(defun devtools-sql--marked-query-at (pos)
+  "Return (START END) of the query from a --# line to a --! line around POS.
+START is the --# line's start, END the --! line's end.  Nil unless
+POS is on those lines or between them."
+  (save-excursion
+    (goto-char pos)
+    (forward-line 0)
+    ;; On a --! line, the block is the one above it.
+    (when (or (not (looking-at devtools-sql--query-end-regexp))
+              (zerop (forward-line -1)))
+      (end-of-line)
+      (when (and (re-search-backward "^[ \t]*--[#!]" nil t)
+                 (looking-at devtools-sql--query-marker-regexp))
+        (let ((start (point)))
+          (forward-line 1)
+          (when (and (re-search-forward "^[ \t]*--[#!]" nil t)
+                     (progn (forward-line 0) (looking-at devtools-sql--query-end-regexp))
+                     (>= (line-end-position) pos))
+            (list start (line-end-position))))))))
+
+(defun devtools-sql--query-bounds-at (pos)
+  "Return (START END) of the query at POS.
+Between a --# line and the next --! line, the query is those lines,
+blank lines and all.  Elsewhere it is the paragraph at POS, the text
+between blank lines, which starts at a --# line above POS or after a
+--! line, and ends before a --# or --! line below it."
+  (or (devtools-sql--marked-query-at pos)
+      (save-excursion
+        (goto-char pos)
+        (let* ((start (progn (backward-paragraph) (point)))
+               (end (progn (forward-paragraph) (point)))
+               (line (progn (goto-char pos) (line-beginning-position))))
+          ;; The nearest marker above: a --# starts the query, a --! ends
+          ;; the one before it.
+          (goto-char line)
+          (unless (looking-at devtools-sql--query-end-regexp)
+            (end-of-line))
+          (when (re-search-backward "^[ \t]*--[#!]" start t)
+            (setq start (if (looking-at devtools-sql--query-end-regexp)
+                            (line-beginning-position 2)
+                          (point))))
+          (goto-char line)
+          (forward-line 1)
+          (when (and (< (point) end) (re-search-forward "^[ \t]*--[#!]" end t))
+            (setq end (line-beginning-position)))
+          (list start (max start end))))))
 
 (defun devtools-sql-run (start end &optional other)
   "Run the query between START and END and show its rows.
-Interactively, the region if active, else the paragraph at point.  It
-runs on the buffer's session, or on the pool with a prefix argument
-OTHER; `devtools-sql-query-files-use-session' swaps the two."
+Interactively, the region if active, else the query at point: from a
+--# line to a --! line, or the paragraph, see
+`devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
+on the pool with a prefix argument OTHER;
+`devtools-sql-query-files-use-session' swaps the two."
   (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))

@@ -259,8 +259,8 @@ file's name, and LOCATION, where SQL is in it (see
 (defun devtools-sql-export-query (start end target &optional other)
   "Run the query between START and END and export all of its rows.
 devtools-server writes the rows of its last statement that returns rows
-to the file.  Interactively, the region if active, else the paragraph
-at point, as for `devtools-sql-run'.  It runs on the buffer's session,
+to the file.  Interactively, the region if active, else the query at
+point, as for `devtools-sql-run'.  It runs on the buffer's session,
 or on the pool with a prefix argument OTHER, the same way.  TARGET is
 \(FORMAT FILE TABLE): `csv' or `sql', the file to write and, for `sql',
 the table of the INSERT statements, asked for interactively."

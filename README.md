@@ -117,11 +117,30 @@ Unpaid invoices of the month  app:12
 Orders stuck in pending       app/cleanup:4
 ```
 
+**The query at point** is what `C-c C-c` runs and `C-c C-e` exports, unless a
+region is active: the text between blank lines.  A query with blank lines in it
+ends with a `--!` line; from its `--#` line to there, it is one query wherever
+point is in it:
+
+```sql
+--# Monthly revenue
+with paid as (
+  select * from invoices where paid
+)
+
+select date_trunc('month', issued), sum(total) from paid group by 1;
+--!
+```
+
+Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
+`--#` line also starts a new query and a `--!` line ends one, so queries written
+right next to them don't run together.
+
 In a query file (`devtools-sql-query-mode`):
 
 | Key         | Action                                                       |
 |-------------|--------------------------------------------------------------|
-| `C-c C-c`   | Run the query at point (blank-line separated), or the region, on the file's session |
+| `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-z`   | psql REPL for this file's connection                         |

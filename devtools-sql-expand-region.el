@@ -12,7 +12,8 @@
 ;;   clause     from a clause keyword to the next one
 ;;                (where ..., left join customers c on ..., group by ...)
 ;;   statement  up to its ;, without the comments above it
-;;   block      the queries C-c C-c runs: the text between blank lines
+;;   block      what C-c C-c runs: from a --# line to a --! line, or
+;;              the text between blank lines
 ;;
 ;; Each works inside parentheses too, so a subquery has its own items
 ;; and clauses.  Keywords in strings and comments are not seen.  The
@@ -22,6 +23,7 @@
 
 (require 'seq)
 (require 'sql)
+(require 'devtools-sql)
 
 (defvar er/try-expand-list)
 (declare-function er/enable-mode-expansions "expand-region-core" (mode add-fn))
@@ -48,14 +50,17 @@
     (and (not (nth 8 ppss)) (= (nth 0 ppss) depth))))
 
 (defun devtools-sql-er--block (pos)
-  "Return (START . END) of the text around POS between blank lines."
-  (save-excursion
-    (goto-char pos)
-    (let ((end (progn (forward-paragraph) (skip-chars-backward " \t\n") (point))))
-      (goto-char pos)
-      (backward-paragraph)
-      (skip-chars-forward " \t\n")
-      (cons (min (point) pos) (max end pos)))))
+  "Return (START . END) of the query around POS, as \\[devtools-sql-run] takes it.
+That is the lines from a --# line to a --! line, or the text between
+blank lines; see `devtools-sql--query-bounds-at'."
+  (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at pos)))
+    (save-excursion
+      (goto-char end)
+      (skip-chars-backward " \t\n" start)
+      (let ((end (point)))
+        (goto-char start)
+        (skip-chars-forward " \t\n" end)
+        (cons (min (point) pos) (max end pos))))))
 
 (defun devtools-sql-er--statement (pos)
   "Return (START . END) of the statement around POS, its ; included.
@@ -73,6 +78,14 @@ skipped, and ends at its ;, or at the block's end."
         (while (and (search-forward ";" hi t)
                     (not (and (devtools-sql-er--code-p (1- (point)) 0)
                               (setq end (point))))))
+        ;; With no ;, it ends before the comments closing the block (--!).
+        (when (= end hi)
+          (goto-char hi)
+          ;; Ending inside a comment: back to its start first.
+          (let ((ppss (syntax-ppss)))
+            (when (nth 4 ppss) (goto-char (nth 8 ppss))))
+          (forward-comment (- (buffer-size)))
+          (setq end (max (point) pos)))
         (goto-char start)
         (forward-comment (buffer-size))
         (cons (min (point) end) end)))))

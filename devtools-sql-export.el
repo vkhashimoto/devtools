@@ -203,12 +203,20 @@ For rows Emacs already holds; else devtools-server writes the file."
                     nil file nil 'silent))
     (message "%s" (devtools-sql-export--exported-message (length (plist-get set :rows)) file))))
 
-(defun devtools-sql-export--run (conn profile sql target &optional source use-session)
+(defun devtools-sql-export--entry-export (target)
+  "Return TARGET, (FORMAT FILE TABLE), as a run entry's :export plist."
+  (pcase-let ((`(,kind ,file ,table) target))
+    (list :format kind :file file :table table)))
+
+(defun devtools-sql-export--run (conn profile sql target &optional source use-session name location)
   "Run SQL on CONN in PROFILE and have devtools-server export its rows.
 The server writes all rows of the last statement that returns rows to
 the file of TARGET, (FORMAT FILE TABLE).  With USE-SESSION, run on the
-session of SOURCE, a query buffer; else on the pool."
-  (let ((session-buffer (and use-session (buffer-live-p source) source)))
+session of SOURCE, a query buffer; else on the pool.  NAME, the query
+file's name, and LOCATION, where SQL is in it (see
+`devtools-sql-execute'), are recorded in `devtools-sql-run-functions'."
+  (let ((session-buffer (and use-session (buffer-live-p source) source))
+        (started (float-time)))
     (when (and session-buffer
                (buffer-local-value 'devtools-sql--session-busy session-buffer))
       (user-error "The session is still running a query; export when it is done"))
@@ -236,7 +244,15 @@ session of SOURCE, a query buffer; else on the pool."
             (t (message "Nothing exported: no statement returned rows (%s)"
                         (if commands (string-join commands ", ") "no statements"))))
            (run-hook-with-args 'devtools-sql-after-execute-functions conn profile
-                               (and response commands))))
+                               (and response commands))
+           (run-hook-with-args 'devtools-sql-run-functions
+                               (devtools-sql-run-entry
+                                conn profile name location sql
+                                (if session-buffer 'session 'pool) started
+                                :rows (and (eq (plist-get response :exported) t)
+                                           (plist-get response :rows))
+                                :commands commands :error (plist-get error :message)
+                                :export (devtools-sql-export--entry-export target)))))
        session-buffer))))
 
 ;;;###autoload
@@ -269,7 +285,8 @@ the table of the INSERT statements, asked for interactively."
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
-                              (current-buffer) (devtools-sql--use-session-p other))))
+                              (current-buffer) (devtools-sql--use-session-p other)
+                              devtools-sql-query-name (devtools-sql--query-location start))))
 
 (defun devtools-sql-export--result-complete-p ()
   "Return non-nil if this result buffer holds all rows of its result."
@@ -333,11 +350,21 @@ the rows already fetched are exported.  TARGET is as for
   (devtools-sql-export--check-result fetched)
   (let ((info devtools-sql-result--info))
     (if (or fetched (devtools-sql-export--result-complete-p))
-        (devtools-sql-export--write (plist-get info :result) target)
+        (let ((set (plist-get info :result)))
+          (devtools-sql-export--write set target)
+          ;; Nothing ran: the rows come from the run already recorded.
+          (run-hook-with-args 'devtools-sql-run-functions
+                              (devtools-sql-run-entry
+                               (plist-get info :connection) (plist-get info :profile)
+                               (plist-get info :name) (plist-get info :location)
+                               (plist-get info :sql) nil (float-time)
+                               :rows (length (plist-get set :rows))
+                               :export (devtools-sql-export--entry-export target))))
       (devtools-sql-export--run (plist-get info :connection) (plist-get info :profile)
                                 (plist-get info :sql) target
                                 (plist-get info :source)
-                                (eq (plist-get info :target) 'session)))))
+                                (eq (plist-get info :target) 'session)
+                                (plist-get info :name) (plist-get info :location)))))
 
 (provide 'devtools-sql-export)
 ;;; devtools-sql-export.el ends here

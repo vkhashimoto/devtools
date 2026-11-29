@@ -62,6 +62,7 @@ The rows show up as an aligned table in `*SQL Result: local/app*`.
 | `C-c d n` | Named query file of a datasource (new or existing) |
 | `C-c d f` | Find a query file of the environment by name or description |
 | `C-c d F` | Find a query file of any environment |
+| `C-c d h` | History of queries and exports (see [History](#history)) |
 
 In a query file, a psql REPL or a result buffer, `p`, `q`, `n` and `f` use
 that buffer's environment rather than the current one, and `p`, `q` and `n`
@@ -247,6 +248,42 @@ the same session or pool, and only if `g` could run it
 (`devtools-sql-result-allow-rerun`); `C-u e` writes the rows already fetched
 instead.
 
+### History
+
+With `devtools-mode` on, every query run (`C-c C-c`, `g`,
+`devtools-sql-run-string`) and every export is recorded: when, where (environment,
+datasource, query file and line, session or pool), how long, how many rows, the
+statements' command tags or the error, the query itself and, for exports, the
+format, file and table.  `C-c d h` lists them, newest first, in `*SQL History*`:
+
+| Key   | Action                                                              |
+|-------|---------------------------------------------------------------------|
+| `n` / `p` | Next / previous entry; while `v` shows an entry, show this one instead |
+| `RET` | Go to the query in its file (found by its text, else its old line)  |
+| `v`   | Show the whole entry and query                                      |
+| `r`   | Run the query again, on its file's session if it ran on one        |
+| `w`   | Copy the query                                                      |
+| `o`   | Open the exported file                                              |
+| `e`   | Export again, to the same file, format and table                    |
+| `s` / `E` / `x` | Filter by text, by environment, exports only              |
+| `c`   | Clear the filters                                                   |
+| `k`   | Delete the entry                                                    |
+| `D`   | Delete the whole history                                            |
+| `g`   | Refresh                                                             |
+| `?`   | Menu with all of the above                                          |
+
+`r` and `e` run only what `g` would (`devtools-sql-result-allow-rerun`): by
+default, not a query that may change data; `RET` takes you to it instead.
+
+In the buffer `v` opens, `RET` goes to the query in its file and `n` / `p` (or `M-n` / `M-p`)
+show the next (older) / previous (newer) entry of the list, filters included;
+the list follows.
+
+The history is saved in `devtools-sql-history-file`, one entry per line, and
+keeps the newest `devtools-sql-history-size` entries (1000; 0 records nothing).
+It holds the queries' text, literals included, so the file is created readable
+by you only.
+
 ## devtools-server
 
 Emacs and the server talk JSON-RPC 2.0 over the server's stdin/stdout, framed
@@ -292,6 +329,8 @@ The server's own log is in `*devtools-server stderr*`.
   (off).  A function called from a SELECT can still have side effects (`nextval`).
 - `devtools-sql-result-copy-delimiter`, `-copy-header`, `-copy-null-as`: copy defaults.
 - `devtools-sql-export-directory`: where the first export of a session is offered.
+- `devtools-sql-history-file`, `devtools-sql-history-size`: where the history is
+  saved and how many entries it keeps.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 

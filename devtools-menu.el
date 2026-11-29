@@ -73,7 +73,8 @@ PROMPT, INITIAL-INPUT and HISTORY are passed to `completing-read'."
     ("q" "Query file" devtools-sql-query)
     ("n" "Named query file" devtools-sql-query-named)
     ("f" "Find query file" devtools-sql-find-file)
-    ("F" "Find in all environments" devtools-sql-find-file-everywhere)]])
+    ("F" "Find in all environments" devtools-sql-find-file-everywhere)
+    ("h" "History of queries and exports" devtools-sql-history)]])
 
 (provide 'devtools-menu)
 ;;; devtools-menu.el ends here

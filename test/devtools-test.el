@@ -9,6 +9,10 @@
 (require 'ert)
 (require 'devtools)
 
+;; Tests that turn on `devtools-mode' must not record in the real history.
+(setq devtools-sql-history-file (make-temp-file "devtools-history" nil ".eld"))
+(add-hook 'kill-emacs-hook (lambda () (delete-file devtools-sql-history-file)))
+
 (defmacro devtools-test--with-profiles (&rest body)
   "Run BODY with sample profiles and a temporary authinfo file."
   (declare (indent 0))
@@ -1468,5 +1472,227 @@
           (devtools-sql-export-result (list "csv" file nil))
           (should (devtools-test--wait-for-file file))
           (should (equal (devtools-test--file-text file) "customer\nacme\nglobex\ninitech\n")))))))
+
+;;; History
+
+(defmacro devtools-test--with-history (&rest body)
+  "Run BODY with an empty history in a file of its own, recording runs."
+  (declare (indent 0))
+  `(let* ((devtools-sql-history-file (make-temp-file "devtools-history" nil ".eld"))
+          (devtools-sql-history--entries nil)
+          (devtools-sql-history--loaded nil)
+          (devtools-sql-history--file-count 0)
+          (devtools-sql-run-functions '(devtools-sql-history-add)))
+     (unwind-protect (progn ,@body)
+       (delete-file devtools-sql-history-file)
+       (when-let* ((buffer (get-buffer "*SQL History*"))) (kill-buffer buffer)))))
+
+(defun devtools-test--wait-for (predicate)
+  "Wait up to 10s for PREDICATE to return non-nil."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
+
+(defun devtools-test--entry (sql &rest props)
+  "A history entry for SQL on local/app, with PROPS."
+  (append props (list :time 1764400000.0 :profile 'local :connection "app" :sql sql
+                      :target 'pool :elapsed 0.25 :rows 3 :commands '("SELECT 3"))))
+
+(ert-deftest devtools-test-history-file ()
+  (devtools-test--with-history
+    (let ((devtools-sql-history-size 3))
+      (devtools-sql-history-add (devtools-test--entry "select 1\nfrom \"x\""))
+      ;; Saved on one line, readable by the user only, read back whole.
+      (with-temp-buffer
+        (insert-file-contents devtools-sql-history-file)
+        (should (= (count-lines (point-min) (point-max)) 1)))
+      (should (= (file-modes devtools-sql-history-file) #o600))
+      (should (equal (devtools-sql-history--read-file)
+                     (list (devtools-test--entry "select 1\nfrom \"x\""))))
+      ;; Only the newest are kept; the file is trimmed now and then.
+      (dotimes (i 13)
+        (devtools-sql-history-add (devtools-test--entry (format "select %d" i))))
+      (should (equal (mapcar (lambda (e) (plist-get e :sql)) devtools-sql-history--entries)
+                     '("select 12" "select 11" "select 10")))
+      (should (= (length (devtools-sql-history--read-file)) 3))
+      ;; A line cut off, as by a crash, is skipped; the next entry still
+      ;; starts on a line of its own.
+      (write-region "(:sql \"broken" nil devtools-sql-history-file 'append 'silent)
+      (devtools-sql-history-add (devtools-test--entry "select 'after'"))
+      (should (equal (mapcar (lambda (e) (plist-get e :sql)) (devtools-sql-history--read-file))
+                     '("select 'after'" "select 12" "select 11" "select 10")))
+      ;; Another Emacs reads the same history.
+      (let ((devtools-sql-history--loaded nil))
+        (devtools-sql-history--load)
+        (should (equal (plist-get (car devtools-sql-history--entries) :sql) "select 'after'")))))
+  (devtools-test--with-history
+    (let ((devtools-sql-history-size 0))
+      (devtools-sql-history-add (devtools-test--entry "select 1"))
+      (should-not (devtools-sql-history--read-file)))))
+
+(ert-deftest devtools-test-history-records-exports ()
+  (devtools-test--with-history
+    (devtools-test--with-export-file file
+      (devtools-test--with-result
+          (devtools-test--response (devtools-test--table '("n") '(("1") ("2")) 5))
+        (devtools-sql-export-result (list "csv" file nil) t)))
+    (let ((entry (car devtools-sql-history--entries)))
+      (should (equal (plist-get entry :sql) "select 1"))
+      (should (eq (plist-get entry :profile) 'local))
+      (should (equal (plist-get entry :connection) "app"))
+      ;; Nothing ran: the fetched rows were written.
+      (should-not (plist-get entry :target))
+      (should (eql (plist-get entry :rows) 2))
+      (should (equal (plist-get (plist-get entry :export) :format) "csv")))))
+
+(ert-deftest devtools-test-history-buffer ()
+  (devtools-test--with-history
+    (let ((devtools-profiles '((local) (prod :production t))))
+      (devtools-sql-history-add (devtools-test--entry "select id\n  from orders"))
+      (devtools-sql-history-add (devtools-test--entry "delete from orders" :profile 'prod
+                                                      :error "permission denied"))
+      (devtools-sql-history-add (devtools-test--entry "select * from users" :name "report"
+                                                      :export '(:format "sql" :file "/tmp/u.sql")))
+      (save-window-excursion (devtools-sql-history))
+      (with-current-buffer "*SQL History*"
+        (let ((rows (lambda ()
+                      (mapcar (lambda (row) (append (cadr row) nil)) tabulated-list-entries))))
+          (should (equal (mapcar (lambda (row) (list (nth 1 row) (substring-no-properties (nth 4 row))
+                                                     (nth 5 row)))
+                                 (funcall rows))
+                         '(("local/app/report" "→ sql" "select * from users")
+                           ("prod/app" "error" "delete from orders")
+                           ("local/app" "SELECT 3" "select id from orders"))))
+          (should (eq (get-text-property 0 'face (nth 1 (nth 1 (funcall rows))))
+                      'devtools-production))
+          (devtools-sql-history-filter-text "ORDERS")
+          (should (= (length (funcall rows)) 2))
+          (devtools-sql-history-filter-environment "local")
+          (should (= (length (funcall rows)) 1))
+          (should (equal mode-line-process " [text \"ORDERS\", local]"))
+          (devtools-sql-history-clear-filters)
+          (devtools-sql-history-filter-exports)
+          (should (equal (nth 5 (car (funcall rows))) "select * from users"))
+          (devtools-sql-history-clear-filters)
+          ;; Delete the entry at point, from the file too, once confirmed.
+          (goto-char (point-min))
+          (search-forward "prod/app")
+          (let (prompt)
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (p) (setq prompt p) nil)))
+              (should-error (devtools-sql-history-delete (tabulated-list-get-id)) :type 'user-error))
+            (should (equal prompt "Delete the entry of prod/app, delete from orders? ")))
+          (should (= (length (funcall rows)) 3))
+          (should (= (length (devtools-sql-history--read-file)) 3))
+          (cl-letf (((symbol-function 'y-or-n-p) #'always))
+            (devtools-sql-history-delete (tabulated-list-get-id)))
+          (should (= (length (funcall rows)) 2))
+          (should (= (length (devtools-sql-history--read-file)) 2))
+          (let ((kill-ring nil))
+            (goto-char (point-min))
+            (devtools-sql-history-copy (tabulated-list-get-id))
+            (should (equal (car kill-ring) "select * from users"))))))))
+
+(ert-deftest devtools-test-history-entry-navigation ()
+  (devtools-test--with-history
+    (let ((devtools-profiles '((local)))
+          (file (make-temp-file "devtools-query" nil ".sql" "select 'old'\n")))
+      (unwind-protect
+          (save-window-excursion
+            (devtools-sql-history-add (devtools-test--entry "select 'old'" :file file :line 1))
+            (devtools-sql-history-add (devtools-test--entry "select 'middle'"))
+            (devtools-sql-history-add (devtools-test--entry "select 'new'"))
+            (devtools-sql-history)
+            (let ((list (current-buffer))
+                  (shown (lambda ()
+                           (with-current-buffer "*SQL History Entry*"
+                             (plist-get devtools-sql-history--shown :sql))))
+                  (at-point (lambda ()
+                              (with-current-buffer "*SQL History*"
+                                (plist-get (tabulated-list-get-id) :sql)))))
+              ;; n/p only move while no entry is shown.
+              (should (eq (key-binding "n") #'devtools-sql-history-next-line))
+              (goto-char (point-min))
+              (devtools-sql-history-next-line)
+              (should (equal (funcall at-point) "select 'middle'"))
+              (should-not (get-buffer "*SQL History Entry*"))
+              (devtools-sql-history-previous-line)
+              (should-error (devtools-sql-history-previous-line) :type 'user-error)
+              ;; With the entry shown, n/p show the entry they move to.
+              (devtools-sql-history-view (tabulated-list-get-id))
+              (should (equal (funcall shown) "select 'new'"))
+              (with-current-buffer list (devtools-sql-history-next-line))
+              (should (equal (funcall shown) "select 'middle'"))
+              ;; In the entry buffer, M-n/M-p move the list along.
+              (with-current-buffer "*SQL History Entry*"
+                (should (eq (key-binding (kbd "M-n")) #'devtools-sql-history-entry-next))
+                (should (eq (key-binding "p") #'devtools-sql-history-entry-previous))
+                (devtools-sql-history-entry-next)
+                (should (equal (funcall shown) "select 'old'"))
+                (should (equal (funcall at-point) "select 'old'"))
+                (should-error (devtools-sql-history-entry-next) :type 'user-error)
+                (devtools-sql-history-entry-previous 2)
+                (should (equal (funcall shown) "select 'new'"))
+                (should (equal (funcall at-point) "select 'new'"))
+                (devtools-sql-history-entry-next 2)
+                ;; RET goes to the query in its file.
+                (should (eq (key-binding (kbd "RET")) #'devtools-sql-history-entry-visit))
+                (devtools-sql-history-entry-visit)
+                (should (equal buffer-file-name file))
+                (kill-buffer))
+              (kill-buffer "*SQL History Entry*")))
+        (delete-file file)))))
+
+(ert-deftest devtools-test-history-rerun-and-visit ()
+  (let ((devtools-sql-result-allow-rerun 'reads))
+    (should-error (devtools-sql-history-run (devtools-test--entry "delete from orders"))
+                  :type 'user-error)
+    (should-error (devtools-sql-history-run (devtools-test--entry "delete from orders"
+                                                                  :export '(:format "csv" :file "/tmp/x.csv")))
+                  :type 'user-error))
+  (should-error (devtools-sql-history-export-again (devtools-test--entry "select 1"))
+                :type 'user-error)
+  (should-error (devtools-sql-history-visit (devtools-test--entry "select 1")) :type 'user-error)
+  ;; Found by its text, though lines were added above it since.
+  (let ((file (make-temp-file "devtools-query" nil ".sql" "\n\nselect 2\n\nselect 1\n")))
+    (unwind-protect
+        (save-window-excursion
+          (devtools-sql-history-visit (devtools-test--entry "select 1" :file file :line 1))
+          (should (equal (buffer-substring (point) (line-end-position)) "select 1"))
+          (kill-buffer))
+      (delete-file file))))
+
+(ert-deftest devtools-test-postgres-history ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-history
+    (devtools-test--with-export-file export-file
+      (devtools-test--with-query-file
+        (insert "-- orders\n\nselect customer\nfrom orders order by id\n")
+        (goto-char (point-max))
+        (forward-line -1)
+        (save-window-excursion (call-interactively #'devtools-sql-run))
+        (devtools-test--wait-for-result (get-buffer "*SQL Result: local/app*"))
+        (let ((entry (car devtools-sql-history--entries)))
+          (should (equal (plist-get entry :sql) "select customer\nfrom orders order by id"))
+          (should (eq (plist-get entry :target) 'session))
+          (should (equal (plist-get entry :file) buffer-file-name))
+          (should (eql (plist-get entry :line) 3))
+          (should (eql (plist-get entry :rows) 3))
+          (should (equal (plist-get entry :commands) '("SELECT 3")))
+          ;; Run again from the history, into the same result buffer.
+          (save-window-excursion (devtools-sql-history-run entry))
+          (devtools-test--wait-for-result (get-buffer "*SQL Result: local/app*"))
+          (should (= (length devtools-sql-history--entries) 2))
+          (should (eq (plist-get (car devtools-sql-history--entries) :target) 'session)))
+        (devtools-sql-export-query (point-min) (point-max) (list "csv" export-file nil))
+        (devtools-test--wait-for (lambda () (plist-get (car devtools-sql-history--entries) :export)))
+        (let ((entry (car devtools-sql-history--entries)))
+          (should (equal (plist-get (plist-get entry :export) :file) export-file))
+          (should (eql (plist-get entry :rows) 3))
+          ;; Exported again from the history, to the same file.
+          (delete-file export-file)
+          (devtools-sql-history-export-again entry)
+          (should (devtools-test--wait-for-file export-file))
+          (should (equal (devtools-test--file-text export-file)
+                         "customer\nacme\nglobex\ninitech\n")))))))
 
 ;;; devtools-test.el ends here

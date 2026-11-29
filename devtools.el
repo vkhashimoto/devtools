@@ -14,6 +14,7 @@
 (require 'devtools-profiles)
 (require 'devtools-sql)
 (require 'devtools-sql-schema)
+(require 'devtools-sql-history)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules
@@ -37,11 +38,13 @@ changing this to apply it."
 ;;;###autoload
 (define-minor-mode devtools-mode
   "Show the current environment, apply window rules and link query files.
-Also report when `devtools-profiles' changes the settings of an open
+Also record queries and exports in the history (`devtools-sql-history'),
+and report when `devtools-profiles' changes the settings of an open
 connection."
   :global t
   :group 'devtools
   (remove-hook 'find-file-hook #'devtools-sql-link-query-file)
+  (remove-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
   (remove-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
   (setq display-buffer-alist
         (seq-remove (lambda (rule) (memq rule devtools--installed-display-rules))
@@ -53,6 +56,7 @@ connection."
           display-buffer-alist (append devtools--installed-display-rules
                                        display-buffer-alist))
     (add-hook 'find-file-hook #'devtools-sql-link-query-file)
+    (add-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
     (add-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
     (push devtools--mode-line-entry mode-line-misc-info)))
 

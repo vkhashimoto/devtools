@@ -397,6 +397,27 @@ Like `devtools-sql-find-file' with a prefix argument."
 Each is called with the connection, the profile, and the command tags
 of the statements (such as \"CREATE TABLE\"), or nil if the run failed.")
 
+(defvar devtools-sql-run-functions nil
+  "Functions called when a query run or an export ends.
+Each is called with a plist describing it, made by
+`devtools-sql-run-entry'.")
+
+(defun devtools-sql-run-entry (conn profile name location sql target started &rest props)
+  "Return the plist describing a run, for `devtools-sql-run-functions'.
+It has :time (STARTED, a float time) :profile (PROFILE) :connection
+\(CONN's name) :name (NAME, the query file's name, nil for the default
+file) :file and :line (from LOCATION, where SQL is in its file, if it
+came from one) :sql (SQL) :target (TARGET, `session' or `pool', nil
+when nothing ran) :elapsed (seconds since STARTED), then PROPS:
+:rows (rows of the last statement that returned rows, nil if none)
+:commands (command tags) :error (its message, on failure) and, for an
+export, :export, a plist (:format :file :table)."
+  (append (list :time started :profile profile :connection (plist-get conn :name)
+                :name name :file (plist-get location :file) :line (plist-get location :line)
+                :sql sql :target target
+                :elapsed (and target (- (float-time) started)))
+          props))
+
 (defun devtools-sql--server-settings (conn profile)
   "Return the server's connection settings for CONN in PROFILE.
 They are the connection/open parameters, the password aside."
@@ -740,10 +761,16 @@ statement is shown."
                   error)
                 (- (float-time) started))
              (devtools-sql-result-show result response (- (float-time) started))))
-         (run-hook-with-args 'devtools-sql-after-execute-functions conn profile
-                             (and response
-                                  (mapcar (lambda (set) (plist-get set :command))
-                                          (plist-get response :results)))))
+         (let* ((results (append (plist-get response :results) nil))
+                (commands (mapcar (lambda (set) (plist-get set :command)) results))
+                (rows (seq-find (lambda (set) (plist-get set :columns)) (reverse results))))
+           (run-hook-with-args 'devtools-sql-after-execute-functions conn profile
+                               (and response commands))
+           (run-hook-with-args 'devtools-sql-run-functions
+                               (devtools-sql-run-entry
+                                conn profile name location query target started
+                                :rows (plist-get rows :totalRows) :commands commands
+                                :error (plist-get error :message)))))
        session-buffer))))
 
 (defun devtools-sql--result-run (conn profile &optional name)
@@ -768,19 +795,24 @@ OTHER; `devtools-sql-query-files-use-session' swaps the two."
   (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (let ((query (string-trim (buffer-substring-no-properties start end)))
-        (query-start (save-excursion (goto-char start)
-                                     (skip-chars-forward " \t\n")
-                                     (point))))
+  (let ((query (string-trim (buffer-substring-no-properties start end))))
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-execute devtools-sql-connection devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
-                          (and buffer-file-name
-                               (list :file buffer-file-name
-                                     :line (line-number-at-pos query-start)
-                                     :marker (copy-marker query-start))))))
+                          (devtools-sql--query-location start))))
+
+(defun devtools-sql--query-location (start)
+  "Return where the query from START is in this buffer's file, or nil.
+That is a plist (:file :line :marker), its first line skipping blanks."
+  (when buffer-file-name
+    (let ((query-start (save-excursion (goto-char start)
+                                       (skip-chars-forward " \t\n")
+                                       (point))))
+      (list :file buffer-file-name
+            :line (line-number-at-pos query-start)
+            :marker (copy-marker query-start)))))
 
 (defun devtools-sql-run-string (query &optional other)
   "Run QUERY and show its rows.

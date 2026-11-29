@@ -111,6 +111,13 @@ Waits up to `devtools-sql-schema-wait' seconds for a load to finish."
                 tables))))
     (nreverse tables)))
 
+(defun devtools-sql-schema--aliased-table (statement-tables alias)
+  "Return the name of the table aliased ALIAS in STATEMENT-TABLES, or nil.
+STATEMENT-TABLES are the (NAME . ALIAS) pairs of a statement."
+  (car (seq-find (lambda (entry)
+                   (and (cdr entry) (string-equal-ignore-case (cdr entry) alias)))
+                 statement-tables)))
+
 (defun devtools-sql-schema--label (table)
   "Return how TABLE is written: bare in public, qualified elsewhere."
   (if (equal (plist-get table :schema) "public")
@@ -151,10 +158,7 @@ With SHOW-TABLE, the annotation also names the table."
   "Candidates from TABLES for an identifier after QUALIFIER (or nil).
 STATEMENT-TABLES are the (NAME . ALIAS) pairs of the statement."
   (if qualifier
-      (let* ((aliased (car (seq-find (lambda (entry)
-                                       (and (cdr entry)
-                                            (string-equal-ignore-case (cdr entry) qualifier)))
-                                     statement-tables)))
+      (let* ((aliased (devtools-sql-schema--aliased-table statement-tables qualifier))
              (table (devtools-sql-schema--find-table tables (or aliased qualifier))))
         (if table
             (devtools-sql-schema--column-candidates table)

@@ -21,6 +21,7 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
+;;   M    fetch more rows: run the query again with a larger row limit
 ;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result at point (on the query, the last one with
 ;;        rows) to a CSV or SQL file (devtools-sql-export.el)
@@ -42,7 +43,8 @@
 (require 'devtools-profiles)
 
 (defcustom devtools-sql-result-max-rows 1000
-  "Maximum number of rows shown for each result in a result buffer."
+  "Maximum number of rows shown for each result in a result buffer.
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-fetch-more] in a result buffer shows that many more."
   :type 'natnum
   :group 'devtools)
 
@@ -114,7 +116,9 @@ for instance); those are not detected."
 (defvar devtools-sql-result-mode)
 
 (defvar-local devtools-sql-result--rerun-function nil
-  "Function called with no arguments to run the query again.")
+  "Function that runs the query again.
+With no argument, it keeps the row limit of the run it repeats; with a
+number, it shows up to that many rows of each result.")
 (put 'devtools-sql-result--rerun-function 'permanent-local t)
 
 (defvar-local devtools-sql-result--cancel-function nil
@@ -126,9 +130,11 @@ It returns nil if the query has ended.")
   "Plist describing the result: :connection :profile :name :sql :location
 :state :run
 :target (`session' or `pool') :source (the query buffer) :tx :elapsed
+:max-rows (the most rows of each result the run asked for)
 :statements :shown-rows :total-rows (of the last result)
 :results (every statement's result set, a list, as the server sent them)
-:result (the last result set with rows, one of :results).")
+:result (the last result set with rows, one of :results)
+:more (for a run of `devtools-sql-result-fetch-more': where point was).")
 (put 'devtools-sql-result--info 'permanent-local t)
 
 (defvar-local devtools-sql-result--query-expanded nil
@@ -163,7 +169,8 @@ NAME is the query file's name, nil for the default file."
 
 (defun devtools-sql-result-start (connection profile rerun &optional sql name location)
   "Prepare and show the result buffer for a query on CONNECTION in PROFILE.
-RERUN is a function that runs the query again; SQL is the query, shown
+RERUN is a function that runs the query again, with an optional row
+limit (see `devtools-sql-result--rerun-function'); SQL is the query, shown
 above the result and used to point at errors; NAME is the query file's
 name, nil for the default file; LOCATION, a plist (:file :line
 :marker), is where the query is in its file, if it came from one.
@@ -200,27 +207,39 @@ Return the buffer."
 (defun devtools-sql-result--render (buffer state elapsed insert)
   "Erase BUFFER and call INSERT there to show a finished query.
 STATE is `done' or `failed'; ELAPSED is in seconds.  INSERT returns
-the result's (SHOWN-ROWS . TOTAL-ROWS), or nil when it is no table."
+the result's (SHOWN-ROWS . TOTAL-ROWS), or nil when it is no table.
+After `devtools-sql-result-fetch-more', point goes back where it was."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((inhibit-read-only t)
+            (more (plist-get devtools-sql-result--info :more))
             rows)
         (devtools-sql-result--clear-overlays)
         (erase-buffer)
         (devtools-sql-result--insert-query)
         (setq rows (funcall insert))
-        (devtools-sql-result--goto-first-row)
+        (if more
+            (devtools-sql-result--goto-place (plist-get more :place))
+          (devtools-sql-result--goto-first-row))
         (dolist (window (get-buffer-window-list nil nil t))
-          (set-window-point window (point)))
+          (set-window-point window (point))
+          (when more
+            ;; Keeps point on the same screen line as before.
+            (set-window-start window (save-excursion
+                                       (forward-line (- (plist-get more :line)))
+                                       (point)))))
         (setq devtools-sql-result--info
               (thread-first devtools-sql-result--info
                             (plist-put :state state)
                             (plist-put :elapsed elapsed)
                             (plist-put :shown-rows (car rows))
-                            (plist-put :total-rows (cdr rows))))
+                            (plist-put :total-rows (cdr rows))
+                            (plist-put :more nil)))
         (set-buffer-modified-p nil)
         (devtools-sql-result-running-mode -1)
-        (devtools-sql-result-mode 1)))))
+        (devtools-sql-result-mode 1)
+        (when (and more (eq state 'done))
+          (devtools-sql-result--report-more (plist-get more :marks)))))))
 
 (defun devtools-sql-result--insert-table (set)
   "Insert the result SET as an aligned Org table.
@@ -983,15 +1002,110 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
   "Run the query of this result buffer again.
 `devtools-sql-result-allow-rerun' says which queries it runs."
   (interactive)
+  (devtools-sql-result--check-rerun)
+  (funcall devtools-sql-result--rerun-function))
+
+(defun devtools-sql-result--check-rerun (&optional more)
+  "Signal an error unless the query of this buffer may run again.
+`devtools-sql-result-allow-rerun' says which queries may.  MORE
+non-nil means it would run to fetch more rows, which the messages say."
   (cond
    ((null devtools-sql-result-allow-rerun)
-    (user-error "Running again from the result buffer is off; see `devtools-sql-result-allow-rerun'"))
+    (user-error "%s from the result buffer is off; see `devtools-sql-result-allow-rerun'"
+                (if more "Fetching more rows runs the query again, and running again" "Running again")))
    ((null devtools-sql-result--rerun-function)
     (user-error "No query to run again"))
    ((and (eq devtools-sql-result-allow-rerun 'reads)
          (not (devtools-sql-read-only-query-p (plist-get devtools-sql-result--info :sql))))
-    (user-error "Not running again: the query may change data; run it from its file instead"))
-   (t (funcall devtools-sql-result--rerun-function))))
+    (if more
+        (user-error "Not fetching more rows: that runs the query again, and it may change data; run it from its file with a larger `devtools-sql-result-max-rows' instead")
+      (user-error "Not running again: the query may change data; run it from its file instead")))))
+
+;;; Fetching more rows
+
+(defun devtools-sql-result--all-rows-p ()
+  "Return non-nil if every result of this buffer shows all its rows."
+  (seq-every-p (lambda (set)
+                 (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0)))
+               (plist-get devtools-sql-result--info :results)))
+
+(defun devtools-sql-result--place ()
+  "Return where point is, for `devtools-sql-result--goto-place'.
+That is (RESULT ROW . COLUMN) on a table row, as for the marks, (RESULT)
+elsewhere in a result, and nil on the query."
+  (when-let* ((result (devtools-sql-result--at)))
+    (cons result (and (org-at-table-p) (not (org-at-table-hline-p))
+                      (devtools-sql-result--cell)))))
+
+(defun devtools-sql-result--goto-place (place)
+  "Move to PLACE, from `devtools-sql-result--place', or as near as it gets.
+Past the last row or column of the table, that is the last one; in a
+result that is gone, the first row of the first table."
+  (pcase-let ((`(,result ,row . ,column) place))
+    (cond
+     ((null place) (goto-char (point-min)))
+     ((not (devtools-sql-result--bounds result))
+      (devtools-sql-result--goto-first-row))
+     ((and row (devtools-sql-result--goto-table result))
+      (let ((line 0)
+            (last (point)))
+        (while (and (org-at-table-p) (< line row))
+          (unless (org-at-table-hline-p)
+            (setq line (1+ line)
+                  last (point)))
+          (forward-line 1))
+        (goto-char last)
+        (org-table-goto-column (min column (length (devtools-sql-result--row-fields))))))
+     (t (goto-char (car (devtools-sql-result--bounds result)))))))
+
+(defun devtools-sql-result--report-more (marks)
+  "Say what fetching more rows brought; MARKS marked cells were cleared."
+  (message "%s%s"
+           (if (devtools-sql-result--all-rows-p)
+               "All rows fetched"
+             (format "Up to %d rows of each result fetched"
+                     (or (plist-get devtools-sql-result--info :max-rows)
+                         devtools-sql-result-max-rows)))
+           (if (> marks 0)
+               (format "; %d marked cell%s cleared" marks (if (= marks 1) "" "s"))
+             "")))
+
+(defun devtools-sql-result-fetch-more (&optional count)
+  "Show more rows of the results that show only their first rows.
+Each result may show `devtools-sql-result-max-rows' rows more, or COUNT
+times as many with a prefix argument.  The server holds no cursor, so
+the query runs again with the larger limit, on the same session or pool,
+when \\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] could run it (see `devtools-sql-result-allow-rerun').
+\\[devtools-sql-result-rerun] keeps the larger limit; a run from the file starts again from
+`devtools-sql-result-max-rows'.  Point stays on the same cell, or as
+near as it gets; the marks are cleared, as the rows may come back in
+another order."
+  (interactive "p")
+  (let ((count (or count 1))
+        (info devtools-sql-result--info)
+        (buffer (current-buffer)))
+    (unless (> count 0)
+      (user-error "The number of batches to fetch must be positive"))
+    (pcase (plist-get info :state)
+      ('done)
+      ('running (user-error "The query is still running"))
+      (_ (user-error "No rows to fetch")))
+    (if (devtools-sql-result--all-rows-p)
+        (message "All rows are shown already")
+      (devtools-sql-result--check-rerun t)
+      (let* ((window (get-buffer-window buffer))
+             (more (list :place (devtools-sql-result--place)
+                         :line (if window
+                                   (count-lines (window-start window) (line-beginning-position))
+                                 0)
+                         :marks (length devtools-sql-result--marks))))
+        (funcall devtools-sql-result--rerun-function
+                 (+ (or (plist-get info :max-rows) devtools-sql-result-max-rows)
+                    (* count devtools-sql-result-max-rows)))
+        ;; The run started a new plist; its result goes back to this place.
+        (with-current-buffer buffer
+          (setq devtools-sql-result--info
+                (plist-put devtools-sql-result--info :more more)))))))
 
 (defun devtools-sql-result-cancel ()
   "Cancel the query this result buffer is waiting for.
@@ -1047,6 +1161,14 @@ After an error it copies the error message."
   (not (and devtools-sql-result-mode
             (length> (plist-get devtools-sql-result--info :results) 1))))
 
+(defun devtools-sql-result--all-rows-shown-p ()
+  "Return non-nil if there are no more rows to fetch.
+That is while the query runs, after an error, or when every result
+shows all its rows."
+  (or (not devtools-sql-result-mode)
+      (not (eq (plist-get devtools-sql-result--info :state) 'done))
+      (devtools-sql-result--all-rows-p)))
+
 (transient-define-prefix devtools-sql-result-dispatch ()
   "Show the commands of a SQL result buffer.
 Those that would not work now are faded and do nothing."
@@ -1089,6 +1211,9 @@ Those that would not work now are faded and do nothing."
     ("RET" "Go to the query in its file" devtools-sql-result-visit-query)
     ("g" "Run again" devtools-sql-result-rerun
      :if (lambda () devtools-sql-result-allow-rerun))
+    ("M" "Fetch more rows (runs again)" devtools-sql-result-fetch-more
+     :if (lambda () devtools-sql-result-allow-rerun)
+     :inapt-if devtools-sql-result--all-rows-shown-p)
     ("k" "Cancel the running query" devtools-sql-result-cancel
      :inapt-if devtools-sql-result--not-running-p)
     ("q" "Close window" quit-window)]])
@@ -1118,6 +1243,7 @@ Those that would not work now are faded and do nothing."
   "H" #'devtools-sql-result-toggle-copy-header
   "D" #'devtools-sql-result-set-copy-delimiter
   "g" #'devtools-sql-result-rerun
+  "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
   "q" #'quit-window)
 

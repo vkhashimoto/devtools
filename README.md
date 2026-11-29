@@ -369,6 +369,16 @@ cells of the table at point, and the header line counts them, along with the
 rows of the result at point (`result 3/3: first 1000 of 1500 rows`).  If a
 statement fails, the run shows only the error, as with one statement.
 
+`M` fetches more rows: each result may then show `devtools-sql-result-max-rows`
+rows more (`first 2000 of 2500 rows`), or N times as many with a prefix
+argument (`M-3 M`).  The server keeps no cursor, so the query runs again with
+the larger limit, on the same session or pool, and only if `g` could run it
+(`devtools-sql-result-allow-rerun`; a query that may change data is refused).
+Point stays on the same cell; marks are cleared, since the rows may come back
+in another order.  `g` keeps the larger limit; a run from the file starts again
+from `devtools-sql-result-max-rows`.  When every result shows all its rows, `M`
+only says so.
+
 In a result buffer (`devtools-sql-result-mode`):
 
 | Key       | Action                                                        |
@@ -386,6 +396,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `D`       | Choose the delimiter between copied cells                     |
 | `e`       | Export the result at point (on the query, the last one with rows) to a file; `C-u e`: only the rows fetched |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
+| `M`       | Fetch more rows: run the query again showing `devtools-sql-result-max-rows` more rows of each result (N batches with a prefix argument) |
 | `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
 | `TAB`     | Show or hide the whole query                                  |
 | `RET`     | On the query: go to it in its file                            |
@@ -519,7 +530,8 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-sql-read-only-in-production`: production sessions start read-only.
 - `devtools-sql-query-files-use-session`: query files run on a session (default) or the pool.
 - `devtools-sql-query-directory`: where query files are saved.
-- `devtools-sql-result-max-rows`: rows shown for each result in a result buffer (default 1000).
+- `devtools-sql-result-max-rows`: rows shown for each result in a result buffer
+  (default 1000), and how many more `M` fetches.
 - `devtools-sql-result-query-expanded`: show the whole query at first (default: its first line).
 - `devtools-sql-result-allow-rerun`: which queries `g` runs again: `reads` (default:
   SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE without a write inside), `all`, or nil

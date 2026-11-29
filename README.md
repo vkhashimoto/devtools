@@ -150,9 +150,18 @@ In a query file (`devtools-sql-query-mode`):
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-z`   | psql REPL for this file's connection                         |
+| `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |
 | `M-x devtools-sql-refresh-schema` | Reload the names offered for completion |
+
+`C-c C-w` copies the query at point (or the region) to another query file, to
+run it in another environment, say.  With a query file shown in another window,
+it goes there, after the query at point in it; with several shown, you pick one.
+With none, or with `C-u`, you pick an environment and it goes to the same file
+there (`local/app/report.sql` → `prod/app/report.sql`, opened or created): after
+the query at point if the file was open, else at its end.  You are left on the
+copy, highlighted, ready for `C-c C-c`.
 
 Queries run through devtools-server; with several statements, the result of
 the last one is shown.

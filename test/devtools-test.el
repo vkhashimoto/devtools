@@ -2002,4 +2002,118 @@ text selected after, or nil if nothing was."
                    (concat "with paid as (\n  select * from invoices where paid\n"
                            ")\n\nselect sum(total) from paid")))))
 
+;;; Copying a query to another query file
+
+(defun devtools-test--insert-query (text point-line &optional at-end)
+  "Insert \"select 9;\" into TEXT, from POINT-LINE, and return the result."
+  (with-temp-buffer
+    (insert text)
+    (delay-mode-hooks (sql-mode))
+    (goto-char (point-min))
+    (forward-line (1- point-line))
+    (devtools-sql--insert-query "select 9;" at-end)
+    (buffer-string)))
+
+(ert-deftest devtools-test-insert-query ()
+  ;; After the query at point, between it and the next.
+  (should (equal (devtools-test--insert-query "select 1;\n\nselect 2;\n" 1)
+                 "select 1;\n\nselect 9;\n\nselect 2;\n"))
+  ;; On a blank line: after the query above.
+  (should (equal (devtools-test--insert-query "select 1;\n\n\nselect 2;\n" 2)
+                 "select 1;\n\nselect 9;\n\n\nselect 2;\n"))
+  ;; After a --# ... --! block, apart from a query right below it.
+  (should (equal (devtools-test--insert-query "--# a\nselect 1;\n\nselect 2;\n--!\nselect 3;\n" 1)
+                 "--# a\nselect 1;\n\nselect 2;\n--!\n\nselect 9;\n\nselect 3;\n"))
+  ;; At the end, or alone in an empty file.
+  (should (equal (devtools-test--insert-query "select 1;\n\nselect 2;" 1 t)
+                 "select 1;\n\nselect 2;\n\nselect 9;\n"))
+  (should (equal (devtools-test--insert-query "" 1 t) "select 9;\n")))
+
+(defmacro devtools-test--with-copy-files (&rest body)
+  "Run BODY with a query directory of its own and local/app/report open as `source'."
+  (declare (indent 0))
+  `(devtools-test--with-profiles
+     (let* ((devtools-sql-query-directory (make-temp-file "devtools-sql" t))
+            (devtools-sql-query-mode-hook nil)
+            (find-file-hook nil)
+            (source (save-window-excursion
+                      (devtools-sql-query (devtools-test--conn 'local "app") "report" nil 'local))))
+       (unwind-protect
+           (save-window-excursion
+             (delete-other-windows)
+             (switch-to-buffer source)
+             (insert "--# Paid orders\nselect * from orders\n\nwhere paid;\n--!\n\nselect 2;\n")
+             (goto-char (point-min))
+             (forward-line 2)
+             ,@body)
+         (dolist (buffer (buffer-list))
+           (when (and (buffer-file-name buffer)
+                      (string-prefix-p devtools-sql-query-directory (buffer-file-name buffer)))
+             (with-current-buffer buffer (set-buffer-modified-p nil))
+             (kill-buffer buffer)))
+         (delete-directory devtools-sql-query-directory t)))))
+
+(ert-deftest devtools-test-copy-query-to-visible-buffer ()
+  (devtools-test--with-copy-files
+    (let ((target (save-window-excursion
+                    (devtools-sql-query (devtools-test--conn 'prod "app") "report" nil 'prod))))
+      (with-current-buffer target
+        (insert "select 'a';\n\nselect 'b';\n")
+        (goto-char (point-min)))
+      (set-window-buffer (split-window) target)
+      (should (eq (key-binding (kbd "C-c C-w")) #'devtools-sql-copy-query))
+      ;; The --# ... --! block at point, after the query at point there.
+      (call-interactively #'devtools-sql-copy-query)
+      (should (eq (current-buffer) target))
+      (should (equal (buffer-string)
+                     (concat "select 'a';\n\n"
+                             "--# Paid orders\nselect * from orders\n\nwhere paid;\n--!\n\n"
+                             "select 'b';\n")))
+      (should (looking-at "--# Paid orders"))
+      ;; The region, when one is active.
+      (select-window (get-buffer-window source))
+      (goto-char (point-max))
+      (search-backward "select 2")
+      (set-mark (point))
+      (end-of-line)
+      (transient-mark-mode 1)
+      (activate-mark)
+      (goto-char (point-max))
+      (set-window-point (get-buffer-window target) (with-current-buffer target (point-max)))
+      (call-interactively #'devtools-sql-copy-query)
+      (should (string-suffix-p "select 'b';\n\nselect 2;\n" (buffer-string))))))
+
+(ert-deftest devtools-test-copy-query-to-environment ()
+  (devtools-test--with-copy-files
+    (let (prompts)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt collection &rest _)
+                   (push (cons prompt (all-completions "" collection)) prompts)
+                   "prod")))
+        ;; No other query file shown: the same file in the environment
+        ;; picked, opened and copied to at its end.
+        (let ((file (devtools-sql--query-file (devtools-test--conn 'prod "app") 'prod "report")))
+          (write-region "select 'old';\n" nil (progn (make-directory (file-name-directory file) t)
+                                                    file))
+          (call-interactively #'devtools-sql-copy-query)
+          (should (equal (car prompts) '("Copy to environment: " "empty" "prod")))
+          (should (equal buffer-file-name file))
+          (should (equal devtools-sql-profile 'prod))
+          (should (equal (plist-get devtools-sql-connection :name) "app"))
+          (should (equal (buffer-string)
+                         (concat "select 'old';\n\n"
+                                 "--# Paid orders\nselect * from orders\n\nwhere paid;\n--!\n")))
+          ;; With C-u it asks though a query file is shown; the file
+          ;; being open, the copy goes after the query at point there.
+          (goto-char (point-min))
+          (let ((target (current-buffer)))
+            (switch-to-buffer source)
+            (set-window-buffer (split-window) (get-buffer-create "*scratch*"))
+            (goto-char (point-max))
+            (let ((current-prefix-arg '(4)))
+              (call-interactively #'devtools-sql-copy-query))
+            (should (eq (current-buffer) target))
+            (should (string-prefix-p "select 'old';\n\nselect 2;\n\n--# Paid orders"
+                                     (buffer-string)))))))))
+
 ;;; devtools-test.el ends here

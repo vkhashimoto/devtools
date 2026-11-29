@@ -14,7 +14,8 @@
 ;; a saved .sql file per environment/connection; in it, C-c C-c runs the
 ;; query at point (or the region) through devtools-server and shows the
 ;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-e
-;; exports all of its rows to a file, see devtools-sql-export.el.
+;; exports all of its rows to a file, see devtools-sql-export.el;
+;; C-c C-w copies it to another query file, of another environment say.
 
 ;;; Code:
 
@@ -979,12 +980,113 @@ of `devtools-sql-command-profile'."
     (user-error "Buffer is not linked to a connection"))
   (pop-to-buffer (devtools-sql--start devtools-sql-connection devtools-sql-profile)))
 
+;;; Copying a query to another query file
+
+(defun devtools-sql--buffer-label (buffer)
+  "Return \"PROFILE/CONNECTION[/NAME]\" for the query BUFFER."
+  (with-current-buffer buffer
+    (format "%s/%s%s" devtools-sql-profile (plist-get devtools-sql-connection :name)
+            (if devtools-sql-query-name (concat "/" devtools-sql-query-name) ""))))
+
+(defun devtools-sql--visible-query-buffers ()
+  "Return the query buffers shown in the other windows of this frame."
+  (delete-dups
+   (seq-filter (lambda (buffer)
+                 (and (not (eq buffer (current-buffer)))
+                      (buffer-local-value 'devtools-sql-query-mode buffer)
+                      (buffer-local-value 'devtools-sql-connection buffer)))
+               (mapcar #'window-buffer (window-list nil 'never)))))
+
+(defun devtools-sql--read-visible-query-buffer (buffers)
+  "Ask which of the query BUFFERS to copy to."
+  (let ((labels (mapcar (lambda (buffer) (cons (devtools-sql--buffer-label buffer) buffer))
+                        buffers)))
+    (cdr (assoc (completing-read "Copy to: " labels nil t) labels))))
+
+(defun devtools-sql--read-copy-environment ()
+  "Ask for an environment; return the same query file there, as a buffer.
+The file of the datasource with the current one's name, else one picked
+in that environment, is opened if needed.  Return (BUFFER OPEN), OPEN
+being non-nil if a buffer visited the file already."
+  (let* ((others (seq-remove (lambda (profile) (eq profile devtools-sql-profile))
+                             (mapcar #'car devtools-profiles)))
+         (profile (intern (let ((completion-extra-properties
+                                 '(:annotation-function devtools--annotate-profile)))
+                            (completing-read "Copy to environment: "
+                                             (or (mapcar #'symbol-name others)
+                                                 (user-error "No other environment"))
+                                             nil t))))
+         (name devtools-sql-query-name)
+         (conn (or (seq-find (lambda (c) (equal (plist-get c :name)
+                                                (plist-get devtools-sql-connection :name)))
+                             (devtools-env :postgres profile))
+                   (devtools-sql--read-connection profile)))
+         (file (devtools-sql--query-file conn profile name))
+         (open (find-buffer-visiting file)))
+    (make-directory (file-name-directory file) t)
+    (let ((buffer (or open (find-file-noselect file))))
+      (with-current-buffer buffer
+        (unless devtools-sql-connection
+          (devtools-sql--link-query-buffer conn profile name)))
+      (list buffer (and open t)))))
+
+(defun devtools-sql--insert-query (text &optional at-end)
+  "Insert the query TEXT, with blank lines around it; return (START . END).
+It goes after the query at point, or at the end with AT-END."
+  (goto-char (cond (at-end (point-max))
+                   ;; Between queries: after the one above.
+                   ((save-excursion (forward-line 0) (looking-at "[ \t]*$"))
+                    (line-beginning-position))
+                   (t (cadr (devtools-sql--query-bounds-at (point))))))
+  (skip-chars-backward " \t\n")
+  (unless (bobp)
+    (insert "\n\n"))
+  (let ((start (point)))
+    (insert text)
+    (prog1 (cons start (point))
+      (cond ((eobp) (insert "\n"))
+            ;; Only blanks after it: the end of the file.
+            ((looking-at "[ \t\n]*\\'"))
+            ((looking-at "[ \t]*\n[ \t]*\n"))
+            ((looking-at "[ \t]*\n") (insert "\n"))
+            (t (insert "\n\n"))))))
+
+(defun devtools-sql-copy-query (start end &optional ask)
+  "Copy the query between START and END into another query file.
+Interactively, the region if active, else the query at point.  It goes
+to the query file shown in another window, after the query at point
+there; with several shown, you pick one.  With none, or with a prefix
+argument ASK, you pick an environment and it goes to the same query
+file there: after the query at point if the file was open, else at its
+end.  You are left on the copy, in its file."
+  (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
+  (unless devtools-sql-connection
+    (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (let ((text (string-trim (buffer-substring-no-properties start end))))
+    (when (string-empty-p text)
+      (user-error "No query at point"))
+    (pcase-let* ((visible (unless ask (devtools-sql--visible-query-buffers)))
+                 (`(,target ,open)
+                  (cond ((length= visible 1) (list (car visible) t))
+                        (visible (list (devtools-sql--read-visible-query-buffer visible) t))
+                        (t (devtools-sql--read-copy-environment)))))
+      (deactivate-mark)
+      (pulse-momentary-highlight-region start end)
+      (if-let* ((window (get-buffer-window target)))
+          (select-window window)
+        (pop-to-buffer target))
+      (pcase-let ((`(,copy-start . ,copy-end) (devtools-sql--insert-query text (not open))))
+        (goto-char copy-start)
+        (pulse-momentary-highlight-region copy-start copy-end)
+        (message "Copied the query to %s" (devtools-sql--buffer-label target))))))
+
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
   "C-c C-e" #'devtools-sql-export-query
-  "C-c C-z" #'devtools-sql-repl-for-buffer)
+  "C-c C-z" #'devtools-sql-repl-for-buffer
+  "C-c C-w" #'devtools-sql-copy-query)
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.

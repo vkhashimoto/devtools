@@ -62,9 +62,11 @@ The rows show up as an aligned table in `*SQL Result: local/app*`.
 | `C-c d n` | Named query file of a datasource (new or existing) |
 | `C-c d f` | Find a query file of the environment by name or description |
 | `C-c d F` | Find a query file of any environment |
+| `C-c d s` | Find a query of the environment by its `--#` description |
+| `C-c d S` | Find a query of any environment by its description |
 | `C-c d h` | History of queries and exports (see [History](#history)) |
 
-In a query file, a psql REPL or a result buffer, `p`, `q`, `n` and `f` use
+In a query file, a psql REPL or a result buffer, `p`, `q`, `n`, `f` and `s` use
 that buffer's environment rather than the current one, and `p`, `q` and `n`
 offer its datasource as the default (`RET` picks it).
 
@@ -94,6 +96,25 @@ Query file [prod]:
 app          (default file)
 app/cleanup  Delete orphaned sessions older than 30 days
 app/report   Monthly revenue by customer
+```
+
+A **query** gets a description of its own from a comment starting with `--#` on
+the line above it:
+
+```sql
+--# Unpaid invoices of the month
+select * from invoices where paid = false and issued >= date_trunc('month', now());
+```
+
+`C-c d s` lists the described queries of the environment's files (`C-c d S`: of
+every environment) with where they are, so any word of either finds a query,
+and goes to it.  Open files are read as they are, unsaved changes included.  A
+`--#` first line describes its query, not the file.
+
+```
+Query [prod]:
+Unpaid invoices of the month  app:12
+Orders stuck in pending       app/cleanup:4
 ```
 
 In a query file (`devtools-sql-query-mode`):

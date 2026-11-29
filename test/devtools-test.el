@@ -905,6 +905,60 @@
               (should (member "local/app/report" collection))))
         (delete-directory devtools-sql-query-directory t)))))
 
+(ert-deftest devtools-test-find-query-by-description ()
+  (devtools-test--with-profiles
+    (let* ((devtools-sql-query-directory (make-temp-file "devtools-sql" t))
+           (app (devtools-test--conn 'local "app"))
+           (writer (devtools-test--conn 'prod "writer"))
+           collection)
+      (unwind-protect
+          (progn
+            (devtools-test--write (devtools-sql--query-file app 'local)
+                                  (concat "--# Orders of today\nselect * from orders;\n\n"
+                                          "-- a plain comment\nselect 1;\n\n"
+                                          "  --#   Unpaid invoices  \nselect * from invoices;\n"
+                                          "--#\nselect 'no description';\n"))
+            ;; A --# first line describes its query, not the file.
+            (devtools-test--write (devtools-sql--query-file app 'local "report")
+                                  "--# Monthly revenue\nselect 2;\n")
+            (should-not (devtools-sql--file-description (devtools-sql--query-file app 'local "report")))
+            (devtools-test--write (devtools-sql--query-file writer 'prod "fix")
+                                  "-- Fix totals\n\n--# Recompute totals\nupdate orders set total = 0;\n")
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt candidates &rest _)
+                         (setq collection (mapcar (lambda (c) (substring-no-properties (car c)))
+                                                  candidates))
+                         (seq-find (lambda (c) (string-match-p "Unpaid" c)) collection))))
+              (let ((buffer (save-window-excursion (devtools-sql-find-query))))
+                (should (equal collection
+                               '("Orders of today  app:1"
+                                 "Unpaid invoices  app:7"
+                                 "Monthly revenue  app/report:1")))
+                (with-current-buffer buffer
+                  (should (string-suffix-p "/local/app.sql" buffer-file-name))
+                  (should devtools-sql-query-mode)
+                  (should (equal (buffer-substring (point) (line-end-position))
+                                 "  --#   Unpaid invoices  "))
+                  ;; Read from the buffer, unsaved changes included.
+                  (goto-char (point-max))
+                  (insert "\n--# Not saved yet\nselect 3;\n")
+                  (should (equal (cdr (car (last (devtools-sql--marked-queries buffer-file-name))))
+                                 "Not saved yet"))
+                  (set-buffer-modified-p nil)
+                  (kill-buffer))))
+            ;; Every environment, prefixed with its name.
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt candidates &rest _)
+                         (setq collection (mapcar (lambda (c) (substring-no-properties (car c)))
+                                                  candidates))
+                         (car collection))))
+              (kill-buffer (save-window-excursion (devtools-sql-find-query t)))
+              (should (member "Recompute totals  prod/writer/fix:3" collection))
+              (should (member "Orders of today   local/app:1" collection))))
+        (delete-directory devtools-sql-query-directory t)))
+    (let ((devtools--current-profile 'empty))
+      (should-error (devtools-sql-find-query) :type 'user-error))))
+
 (ert-deftest devtools-test-find-query-file-without-datasources ()
   (devtools-test--with-profiles
     (let ((devtools--current-profile 'empty))

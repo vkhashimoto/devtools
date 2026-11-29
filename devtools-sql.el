@@ -313,11 +313,13 @@ Files are PROFILE/CONNECTION.sql or PROFILE/CONNECTION/NAME.sql; for
                                      (and (length= parts 3) (file-name-base (nth 2 parts))))))
 
 (defun devtools-sql--file-description (file)
-  "Return the description of the query FILE: its first line, if a comment."
+  "Return the description of the query FILE: its first line, if a comment.
+A --# line names the query below it instead, see `devtools-sql-find-query'."
   (with-temp-buffer
     (insert-file-contents file nil 0 4096)
     (goto-char (point-min))
-    (when (looking-at "[ \t]*--+[ \t]*\\(.*?\\)[ \t]*$")
+    (when (and (not (looking-at "[ \t]*--#"))
+               (looking-at "[ \t]*--+[ \t]*\\(.*?\\)[ \t]*$"))
       (let ((text (match-string 1)))
         (unless (string-empty-p text) text)))))
 
@@ -334,14 +336,18 @@ datasource's default file, which is listed even before it exists."
                 files))))
     (nreverse files)))
 
+(defun devtools-sql--file-label (profile conn name with-profile)
+  "Return \"CONN[/NAME]\" for a query file, PROFILE/ in front WITH-PROFILE."
+  (concat (if with-profile (format "%s/" profile) "")
+          (plist-get conn :name)
+          (if name (concat "/" name) "")))
+
 (defun devtools-sql--find-file-candidates (files with-profile)
   "Return completion candidates for FILES, as (CANDIDATE . FILE) pairs.
 A candidate is the file's name followed by its description, so both
 can be matched.  WITH-PROFILE puts the environment in front."
   (let* ((labels (mapcar (pcase-lambda (`(,_ ,profile ,conn ,name))
-                           (concat (if with-profile (format "%s/" profile) "")
-                                   (plist-get conn :name)
-                                   (if name (concat "/" name) "")))
+                           (devtools-sql--file-label profile conn name with-profile))
                          files))
          (width (apply #'max (mapcar #'length labels))))
     (cl-mapcar (lambda (label file)
@@ -389,6 +395,95 @@ Like `devtools-sql-query' with a prefix argument."
 Like `devtools-sql-find-file' with a prefix argument."
   (interactive)
   (devtools-sql-find-file t))
+
+;;; Finding queries
+
+(defconst devtools-sql--query-marker-regexp "^[ \t]*--#[ \t]*\\(.*?\\)[ \t]*$"
+  "A line describing the query below it: --# DESCRIPTION.")
+
+(defun devtools-sql--marked-queries (file)
+  "Return the queries of FILE marked with a --# DESCRIPTION line.
+Each is (LINE . DESCRIPTION), LINE being the marker's.  A buffer
+visiting FILE is read instead, with its unsaved changes."
+  (let ((buffer (find-buffer-visiting file)))
+    (when (or buffer (file-exists-p file))
+      (with-temp-buffer
+        (if buffer
+            (insert (with-current-buffer buffer
+                      (save-restriction
+                        (widen)
+                        (buffer-substring-no-properties (point-min) (point-max)))))
+          (insert-file-contents file))
+        (goto-char (point-min))
+        (let ((line 1)
+              (counted (point-min))
+              queries)
+          (while (re-search-forward devtools-sql--query-marker-regexp nil t)
+            (setq line (+ line (count-lines counted (match-beginning 0)))
+                  counted (match-beginning 0))
+            (unless (string-empty-p (match-string 1))
+              (push (cons line (match-string-no-properties 1)) queries)))
+          (nreverse queries))))))
+
+(defun devtools-sql--find-query-candidates (files with-profile)
+  "Return completion candidates for the marked queries of FILES.
+FILES are as `devtools-sql--query-files' returns them.  Each candidate
+is (CANDIDATE FILE LINE PROFILE CONN NAME); CANDIDATE is the query's
+description followed by where it is, so both can be matched.
+WITH-PROFILE puts the environment in front."
+  (let* ((queries
+          (mapcan (pcase-lambda (`(,file ,profile ,conn ,name))
+                    (mapcar (pcase-lambda (`(,line . ,description))
+                              (list description
+                                    (format "%s:%d" (devtools-sql--file-label
+                                                     profile conn name with-profile)
+                                            line)
+                                    file line profile conn name))
+                            (devtools-sql--marked-queries file)))
+                  files))
+         (width (apply #'max 0 (mapcar (lambda (query) (string-width (car query))) queries))))
+    (mapcar (pcase-lambda (`(,description ,where . ,rest))
+              (cons (concat description
+                            (make-string (- width (string-width description)) ?\s) "  "
+                            (propertize where 'face 'completions-annotations))
+                    rest))
+            queries)))
+
+;;;###autoload
+(defun devtools-sql-find-query (&optional all)
+  "Go to a query, found by its description or the file it is in.
+A query has a description when the line above it is a comment
+starting with --#:
+
+  --# Unpaid invoices of the month
+  select * from invoices where ...
+
+It looks in the query files of the environment of
+`devtools-sql-command-profile', or of every environment with a prefix
+argument ALL."
+  (interactive "P")
+  (let* ((profiles (if all (mapcar #'car devtools-profiles) (list (devtools-sql-command-profile))))
+         (candidates (or (devtools-sql--find-query-candidates
+                          (devtools-sql--query-files profiles) all)
+                         (user-error "No query described with a --# line in %s"
+                                     (if all "any environment" (car profiles)))))
+         (choice (completing-read (if all "Query: " (format "Query [%s]: " (car profiles)))
+                                  candidates nil t)))
+    (pcase-let ((`(,file ,line ,profile ,conn ,name) (cdr (assoc choice candidates))))
+      (find-file file)
+      (devtools-sql--link-query-buffer conn profile name)
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (recenter 1)
+      (pulse-momentary-highlight-one-line (point))
+      (current-buffer))))
+
+;;;###autoload
+(defun devtools-sql-find-query-everywhere ()
+  "Go to a query of any environment, found by its description.
+Like `devtools-sql-find-query' with a prefix argument."
+  (interactive)
+  (devtools-sql-find-query t))
 
 ;;; Running queries into a result buffer
 

@@ -5,7 +5,8 @@
 ;; In query files, a bar beside the lines of the query at point: what
 ;; C-c C-c would run now: the region if active, else the lines from a
 ;; --# line to a --! line, or the text between blank lines.  It follows
-;; point, and takes the colour of production environments there.
+;; point, in the environment's :color (or :face), else in
+;; `devtools-sql-block', or `devtools-sql-block-production' in production.
 ;;
 ;; `devtools-sql-block-indicator' says where it is drawn: in a margin
 ;; column of its own, or in the fringe beside the line numbers (which
@@ -80,11 +81,19 @@ Blank lines at either end are left out."
   (setq devtools-sql-block--overlays nil
         devtools-sql-block--shown nil))
 
+(defun devtools-sql-block--face ()
+  "Return the face of the bar: the environment's :color or :face, else the default."
+  (let* ((plist (cdr (assq devtools-sql-profile devtools-profiles)))
+         (color (plist-get plist :color)))
+    (cond (color (devtools--made-face (intern (format "devtools-sql-block--%s" devtools-sql-profile))
+                                      `(:foreground ,color)))
+          ((plist-get plist :face) (devtools-profile-face devtools-sql-profile))
+          ((plist-get plist :production) 'devtools-sql-block-production)
+          (t 'devtools-sql-block))))
+
 (defun devtools-sql-block--draw (start end style)
   "Draw the bar in STYLE beside the lines from START to END."
-  (let* ((face (if (devtools-production-p devtools-sql-profile)
-                   'devtools-sql-block-production
-                 'devtools-sql-block))
+  (let* ((face (devtools-sql-block--face))
          (mark (propertize " " 'display
                            (if (eq style 'fringe)
                                `(left-fringe devtools-sql-block ,face)

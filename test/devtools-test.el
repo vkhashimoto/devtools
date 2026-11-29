@@ -2116,4 +2116,56 @@ text selected after, or nil if nothing was."
             (should (string-prefix-p "select 'old';\n\nselect 2;\n\n--# Paid orders"
                                      (buffer-string)))))))))
 
+;;; Environment colors
+
+(ert-deftest devtools-test-profile-colors ()
+  (let ((devtools-profiles '((local)
+                             (prod :production t)
+                             (staging :color "orange")
+                             (live :production t :color "#d33682")
+                             (demo :face (:foreground "white" :background "purple"))
+                             (named :face bold :color "green"))))
+    ;; Without :color or :face, as before.
+    (should (eq (devtools-profile-face 'local) 'devtools-profile))
+    (should (eq (devtools-profile-face 'prod) 'devtools-production))
+    ;; :color: bold, inverted in production.
+    (let ((face (devtools-profile-face 'staging)))
+      (should (equal (face-attribute face :foreground) "orange"))
+      (should (eq (face-attribute face :weight) 'bold))
+      (should-not (eq (face-attribute face :inverse-video) t)))
+    (should (eq (face-attribute (devtools-profile-face 'live) :inverse-video) t))
+    (should (equal (face-attribute (devtools-profile-face 'live) :foreground) "#d33682"))
+    ;; :face wins over :color, as a face or as attributes.
+    (should (eq (devtools-profile-face 'named) 'bold))
+    (should (equal (face-attribute (devtools-profile-face 'demo) :background) "purple"))
+    ;; The label uses it; the production tag stays red.
+    (should (eq (get-text-property 1 'face (devtools-profile-label 'staging))
+                (devtools-profile-face 'staging)))
+    (should (eq (get-text-property 2 'face (devtools--annotate-profile "live")) 'error))
+    ;; A new colour updates the face.
+    (let ((devtools-profiles '((staging :color "gold"))))
+      (should (equal (face-attribute (devtools-profile-face 'staging) :foreground) "gold")))
+    ;; An environment gone from the profiles gets the default, no error.
+    (should (eq (devtools-profile-face 'gone) 'devtools-profile))))
+
+(ert-deftest devtools-test-profile-colors-elsewhere ()
+  ;; The query bar takes the colour.
+  (devtools-test--with-block-buffer 'local
+    (let ((devtools-profiles '((local :color "orange"))))
+      (goto-char (point-min))
+      (devtools-sql-block--clear)
+      (devtools-sql-block-update)
+      (let ((face (get-text-property 0 'face (nth 1 (cadr (devtools-test--block-lines))))))
+        (should (equal (face-attribute face :foreground) "orange")))))
+  ;; The history list, where a removed environment no longer breaks it.
+  (devtools-test--with-history
+    (let ((devtools-profiles '((local :color "orange"))))
+      (devtools-sql-history-add (devtools-test--entry "select 1"))
+      (devtools-sql-history-add (devtools-test--entry "select 2" :profile 'gone))
+      (save-window-excursion (devtools-sql-history))
+      (with-current-buffer "*SQL History*"
+        (let ((faces (mapcar (lambda (row) (get-text-property 0 'face (aref (cadr row) 1)))
+                             tabulated-list-entries)))
+          (should (equal faces (list 'devtools-profile (devtools-profile-face 'local)))))))))
+
 ;;; devtools-test.el ends here

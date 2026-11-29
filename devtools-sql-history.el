@@ -175,9 +175,7 @@ It is appended to the file, which is trimmed to the newest
     (list entry
           (vector (format-time-string "%Y-%m-%d %H:%M" (plist-get entry :time))
                   (propertize (devtools-sql-history--datasource entry)
-                              'face (if (devtools-production-p (plist-get entry :profile))
-                                        'devtools-production
-                                      'default))
+                              'face (devtools-profile-face (plist-get entry :profile)))
                   (if rows (number-to-string rows) "")
                   (if elapsed (format "%.2f" elapsed) "")
                   (devtools-sql-history--result entry)

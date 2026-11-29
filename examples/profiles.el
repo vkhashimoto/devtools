@@ -12,6 +12,7 @@
                     (:name "admin" :host "localhost" :port 54329
                      :user "dev" :database "postgres")))
         (staging
+         :color "orange"                ; its name, and the query bar, in orange
          :postgres ((:name "app" :host "pg.staging.internal"
                      :user "app" :database "app")))
         (prod

@@ -18,7 +18,14 @@
 An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
 
   :production  non-nil marks the environment as production.
-  :postgres    list of connection plists, see `devtools-sql-connect'."
+  :color       colour of its name wherever it shows (a colour name or
+               \"#rrggbb\"): bold, and as the background in production.
+  :face        a face, or face attributes such as (:foreground \"white\"
+               :background \"purple\"), for its name instead of :color.
+  :postgres    list of connection plists, see `devtools-sql-connect'.
+
+Without :color or :face, the name uses `devtools-profile', or
+`devtools-production' in production."
   :type '(alist :key-type symbol :value-type plist))
 
 (defcustom devtools-default-profile nil
@@ -63,13 +70,39 @@ removed) is ignored."
   "Return non-nil if PROFILE is a production environment."
   (and (devtools-env :production profile) t))
 
+(defvar devtools--made-faces (make-hash-table :test #'eq)
+  "Faces made from attributes, with the attributes they were made from.")
+
+(defun devtools--made-face (face attributes)
+  "Return FACE, made with ATTRIBUTES, a plist such as (:foreground \"red\").
+It is redefined only when ATTRIBUTES change, so calling this at every
+redisplay costs nothing."
+  (unless (equal (gethash face devtools--made-faces 'none) attributes)
+    (make-face face)
+    (face-spec-set face `((t ,@attributes)))
+    (puthash face attributes devtools--made-faces))
+  face)
+
+(defun devtools-profile-face (&optional profile)
+  "Return the face of PROFILE's name: from its :face or :color, else the default.
+A profile no longer in `devtools-profiles' gets `devtools-profile'."
+  (let* ((name (or profile (devtools-current-profile)))
+         (plist (cdr (assq name devtools-profiles)))
+         (face (plist-get plist :face))
+         (color (plist-get plist :color))
+         (production (plist-get plist :production)))
+    (cond ((and face (symbolp face)) face)
+          (face (devtools--made-face (intern (format "devtools-profile--%s" name)) face))
+          (color (devtools--made-face (intern (format "devtools-profile--%s" name))
+                                      `(:foreground ,color :weight bold
+                                        ,@(and production '(:inverse-video t)))))
+          (production 'devtools-production)
+          (t 'devtools-profile))))
+
 (defun devtools-profile-label (&optional profile)
   "Return the name of PROFILE propertized with its face."
   (let ((name (or profile (devtools-current-profile))))
-    (propertize (format " %s " name)
-                'face (if (devtools-production-p name)
-                          'devtools-production
-                        'devtools-profile))))
+    (propertize (format " %s " name) 'face (devtools-profile-face name))))
 
 (defun devtools--annotate-profile (name)
   "Completion annotation for profile NAME."

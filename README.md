@@ -136,11 +136,13 @@ Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
 `--#` line also starts a new query and a `--!` line ends one, so queries written
 right next to them don't run together.
 
-A bar beside the lines of the query at point shows what would run, and turns
-red in production.  `devtools-sql-block-indicator` says where: `margin` (a column
-of its own, the default), `fringe` (beside the line numbers, shared with
-diff-hl, flymake and the like; terminals, having none, get the margin) or nil.
-`M-x devtools-sql-block-cycle-indicator` switches every query file between them.
+A bar beside the lines of the query at point shows what would run, in the
+environment's color (red in production unless set otherwise, see `:color`
+under [Customizing](#customizing)).  `devtools-sql-block-indicator` says where:
+`margin` (a column of its own, the default), `fringe` (beside the line numbers,
+shared with diff-hl, flymake and the like; terminals, having none, get the
+margin) or nil.  `M-x devtools-sql-block-cycle-indicator` switches every query
+file between them.
 
 In a query file (`devtools-sql-query-mode`):
 
@@ -392,7 +394,21 @@ The server's own log is in `*devtools-server stderr*`.
 
 `M-x customize-group RET devtools`. Highlights:
 
-- `devtools-profiles`: environments and their connections.
+- `devtools-profiles`: environments and their connections.  `:color` gives an
+  environment's name its color wherever it shows (mode line, menu, header lines,
+  history, the query bar): bold, and as the background in production.  `:face`
+  takes a face or attributes instead, for full control:
+
+  ```elisp
+  (staging :color "orange" :postgres (...))
+  (prod    :production t :color "#d33682" :postgres (...))
+  (demo    :face (:foreground "white" :background "purple" :weight bold)
+           :postgres (...))
+  ```
+
+  Without either, the names use the faces `devtools-profile` and
+  `devtools-production`.  Only `:production` makes an environment production
+  (read-only sessions, the red `production` tag when picking one); colors don't.
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-sql-read-only-in-production`: production sessions start read-only.
 - `devtools-sql-query-files-use-session`: query files run on a session (default) or the pool.

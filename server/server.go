@@ -45,6 +45,7 @@ func newServer(out io.Writer) *server {
 		"session/close":    s.closeSession,
 		"session/state":    s.describeSession,
 		"schema/describe":  s.describeSchema,
+		"schema/table":     s.describeTable,
 	}
 	return s
 }

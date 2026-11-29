@@ -138,7 +138,7 @@
                    (devtools-parameters-test--resolve
                     (concat "--@ id = 42\n--@ Name = 'acme'\n--@ tbl = orders\n\n" sql "\n")
                     (car (split-string sql "\n"))))))
-    (should (equal (funcall resolve "select * from ${tbl} where id = :id or id = :ID")
+    (should (equal (funcall resolve "select * from :tbl where id = :id or id = :ID")
                    "select * from orders where id = 42 or id = 42"))
     ;; Casts, slices and named arguments are not references.
     (should (equal (funcall resolve "select :id::int, x :: text, a[1:2], a[lo:hi], f(a := :name)")
@@ -147,12 +147,12 @@
     (should (equal (funcall resolve
                             "select ':id', \":id\", E'\\':id', $$ :id $$, $f$:id$f$ -- :id\n/* :id */ 1")
                    "select ':id', \":id\", E'\\':id', $$ :id $$, $f$:id$f$ -- :id\n/* :id */ 1"))
-    ;; ...but ${name} is replaced in literals and quoted names, as DBeaver does.
-    (should (equal (funcall resolve "select '${tbl}', \"${tbl}\", $$${id}$$ -- ${tbl}")
-                   "select 'orders', \"orders\", $$42$$ -- ${tbl}"))
+    ;; ${name} is not a reference: it is sent as it is.
+    (should (equal (funcall resolve "select ${tbl}, '${tbl}'")
+                   "select ${tbl}, '${tbl}'"))
     ;; Unknown names in comments and literals do not count as missing.
-    (should (equal (funcall resolve "select 1 -- :nope ${nope}\n, ':nope'")
-                   "select 1 -- :nope ${nope}\n, ':nope'"))))
+    (should (equal (funcall resolve "select 1 -- :nope\n, ':nope'")
+                   "select 1 -- :nope\n, ':nope'"))))
 
 (ert-deftest devtools-parameters-test-value-as-written ()
   ;; The value is pasted as is: quotes, expressions and all.
@@ -163,7 +163,7 @@
 
 (ert-deftest devtools-parameters-test-set-lines-removed ()
   (should (equal (devtools-parameters-test--resolve
-                  "@set a = 1\nselect :a;\n@set b = 2\nselect ${b};\n" "select")
+                  "@set a = 1\nselect :a;\n@set b = 2\nselect :b;\n" "select")
                  "select 1;\nselect 2;"))
   ;; Without any reference, the @set line still does not go to Postgres.
   (should (equal (devtools-parameters-test--resolve "@set a = 1\nselect 1\n" "select")
@@ -178,7 +178,7 @@
 
 (ert-deftest devtools-parameters-test-missing-message ()
   (let ((err (should-error (devtools-parameters-test--resolve
-                            "--@ a = 1\nselect :a, :b, ${c}, :B\n" "select")
+                            "--@ a = 1\nselect :a, :b, :c, :B\n" "select")
                            :type 'user-error)))
     (should (equal (cadr err)
                    "No value for the parameters b, c; set them in the file, with a line such as --@ b = value"))))
@@ -278,7 +278,7 @@
               "--# Orders of a customer\n"
               "@set customer = 'globex'\n"
               "select id, customer from orders\n"
-              "where customer = :customer and '${customer}' = quote_literal(customer);\n"
+              "where customer = :customer;\n"
               "--!\n")
       (goto-char (point-max))
       (forward-line -2)
@@ -286,24 +286,17 @@
       (let ((result (get-buffer "*SQL Result: local/app*"))
             (sent (concat "--# Orders of a customer\n"
                           "select id, customer from orders\n"
-                          "where customer = 'globex' and ''globex'' = quote_literal(customer);\n"
+                          "where customer = 'globex';\n"
                           "--!")))
-        (should (eq (devtools-test--wait-for-result result) 'failed))
-        ;; '${customer}' with a quoted value is the user's own doing, as
-        ;; in DBeaver; the error points into the query that was sent.
+        (should (eq (devtools-test--wait-for-result result) 'done))
+        ;; The query that was sent, block value in place, is what is kept.
         (should (equal (plist-get (buffer-local-value 'devtools-sql-result--info result) :sql)
                        sent))
         (let ((entry (car devtools-sql-history--entries)))
           (should (equal (plist-get entry :sql) sent))
           (should (string-prefix-p "--# Orders of a customer\n@set customer"
                                    (plist-get entry :file-sql)))))
-      ;; Fixed in the file, the block runs with its own value.
-      (goto-char (point-min))
-      (search-forward "'${customer}' = quote_literal(customer)")
-      (replace-match "${customer} = customer")
-      (save-window-excursion (call-interactively #'devtools-sql-run))
       (let ((result (get-buffer "*SQL Result: local/app*")))
-        (should (eq (devtools-test--wait-for-result result) 'done))
         (should (equal (devtools-test--result-text result)
                        (concat "| id | customer |\n"
                                "|----+----------|\n"

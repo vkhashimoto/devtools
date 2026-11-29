@@ -142,14 +142,14 @@ right next to them don't run together.
 
 **Parameters** are set in the file itself, on lines of their own: `--@ name =
 value` (a comment, so the file stays plain SQL), or DBeaver's `@set name =
-value`.  A query refers to them as `:name` or `${name}`, and they are replaced
-before it runs (`C-c C-c`, `C-c C-e`):
+value`.  A query refers to them as `:name`, and they are replaced before it
+runs (`C-c C-c`, `C-c C-e`):
 
 ```sql
 --@ customer = 'acme'
 --@ since = date '2024-01-01'
 
-select * from invoices where customer = :customer and issued >= ${since};
+select * from invoices where customer = :customer and issued >= :since;
 
 --# Last week's invoices of globex
 @set customer = 'globex'
@@ -167,8 +167,7 @@ select * from invoices where customer = :customer and issued >= now() - interval
   the last line for a name wins.
 - **What is replaced.**  `:name` only in the SQL itself: not in string literals,
   quoted names or comments, and never in a `::` cast or an `a[lo:hi]` slice.
-  `${name}` is replaced inside literals and quoted names too, as DBeaver does
-  (`'${name}'`), but not in comments.
+  DBeaver's other form, `${name}`, is not supported: it is sent as written.
 - The `--@` and `@set` lines are not sent to Postgres.
 - **A parameter without a value stops the run**: nothing is sent, and the
   message names what is missing.  There is no prompt: values only come from the

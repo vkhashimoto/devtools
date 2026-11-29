@@ -8,17 +8,15 @@
 ;;   --@ customer = 'acme'          devtools' syntax, an SQL comment
 ;;   @set since = date '2024-01-01' DBeaver's syntax
 ;;
-;;   select * from orders where customer = :customer and issued >= ${since}
+;;   select * from orders where customer = :customer and issued >= :since
 ;;
 ;; Before a query runs (C-c C-c, C-c C-e), `devtools-sql-resolve-query'
-;; replaces :name and ${name} by the value, as written: the text after
-;; `=' to the end of the line, quotes included, as DBeaver does.  Names
-;; are case-insensitive.  :name is a reference only in the SQL itself,
-;; not in string literals, quoted names or comments, and never in a
-;; `::' cast; ${name} is replaced in literals and quoted names too, as
-;; in DBeaver ('${name}'), but not in comments.  The parameter lines
-;; themselves are not sent.  A query referring to a parameter without a
-;; value does not run.
+;; replaces each :name by its value, as written: the text after `=' to
+;; the end of the line, quotes included, as DBeaver does.  Names are
+;; case-insensitive.  :name is a reference only in the SQL itself, not
+;; in string literals, quoted names or comments, and never in a `::'
+;; cast.  The parameter lines themselves are not sent.  A query
+;; referring to a parameter without a value does not run.
 ;;
 ;; A line inside a --# ... --! block applies to that block only, and
 ;; wins over the file's.  Elsewhere it applies to the query it is in
@@ -49,10 +47,6 @@ Matched case-insensitively, at the start of a line.")
 
 (defconst devtools-sql--set-command-regexp "[ \t]*@set\\_>"
   "The start of a DBeaver @set line, well-formed or not.")
-
-(defconst devtools-sql--brace-reference-regexp
-  "\\${\\([[:alpha:]_][[:alnum:]_]*\\)}"
-  "A ${NAME} reference to a parameter.")
 
 (defconst devtools-sql--colon-reference-regexp
   ":\\([[:alpha:]_][[:alnum:]_]*\\)"
@@ -92,14 +86,7 @@ count, see `devtools-sql-resolve-query'."
                (if-let* ((cell (devtools-sql--lookup name values)))
                    (cdr cell)
                  (push name missing)
-                 original))
-             (quoted (from to)
-               ;; DBeaver replaces ${name} in literals too, '${name}'.
-               (push (replace-regexp-in-string
-                      devtools-sql--brace-reference-regexp
-                      (lambda (match) (reference (match-string 1 match) match))
-                      (buffer-substring-no-properties from to) t t)
-                     parts)))
+                 original)))
           (while (not (eobp))
             (cond
              ((and (bolp) (looking-at devtools-sql--setting-line-regexp))
@@ -138,11 +125,7 @@ count, see `devtools-sql-resolve-query'."
                     (goto-char (match-end 0))
                     (unless (search-forward tag nil t)
                       (goto-char (point-max))))
-                  (quoted from (point)))
-                 ((looking-at devtools-sql--brace-reference-regexp)
-                  (goto-char (match-end 0))
-                  (push (reference (match-string-no-properties 1) (match-string-no-properties 0))
-                        parts))
+                  (copy from (point)))
                  ((memq (char-after) '(?' ?\"))
                   (let* ((quote (char-after))
                          ;; E'...' strings escape with backslashes.
@@ -159,7 +142,7 @@ count, see `devtools-sql-resolve-query'."
                             ;; A doubled quote is part of the literal or name.
                             ((eq (char-after (1+ (point))) quote) (forward-char 2))
                             (t (forward-char 1) (setq done t)))))
-                  (quoted from (point)))
+                  (copy from (point)))
                  ((looking-at "::")
                   (forward-char 2)
                   (copy from (point)))
@@ -219,8 +202,8 @@ an earlier one.  Return an alist of (NAME . VALUE), one per name
 
 (defun devtools-sql-resolve-query (start end)
   "Return the query between START and END as it is to be run, trimmed.
-Its references to parameters, :name and ${name}, are replaced by their
-values, from the parameter lines of the file (see
+Its references to parameters, :name, are replaced by their values,
+from the parameter lines of the file (see
 `devtools-sql-query-settings'), and its parameter lines are removed:
 
   --@ name = value
@@ -228,9 +211,8 @@ values, from the parameter lines of the file (see
 
 A value is the rest of the line, used as is: a string needs its quotes,
 --@ name = \\='acme\\='.  :name counts only in the SQL itself, not in
-string literals, quoted names or comments, and not in a `::' cast;
-${name} counts in literals and quoted names too, as in DBeaver, but not
-in comments.  Signal a `user-error', so that nothing runs, if a
+string literals, quoted names or comments, and not in a `::' cast.
+Signal a `user-error', so that nothing runs, if a
 parameter has no value or an @set line is not NAME = VALUE."
   (let* ((scan (devtools-sql--scan start end (devtools-sql-query-settings start end)))
          (missing (plist-get scan :missing)))

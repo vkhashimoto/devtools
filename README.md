@@ -47,6 +47,10 @@ nix develop -c scripts/demo-db.sh start   # stop: nix develop -c scripts/demo-db
 ```
 
 Data lives in `~/.local/state/devtools-demo` (override with `DEVTOOLS_DEMO_DIR`).
+The `app` database has `orders`, the `customers` they refer to and the
+`order_items` that refer to them, so `C-c C-d` on `orders` shows foreign keys
+both ways.  Running `start` again adds whatever is missing, so an existing demo
+database gets the newer tables too.
 
 Then in Emacs: `C-c d q`, pick `app`, write a query and press `C-c C-c`.
 The rows show up as an aligned table in `*SQL Result: local/app*`.

@@ -13,21 +13,24 @@
           system: f nixpkgs.legacyPackages.${system}
         );
 
+      # Every devtools*.el at the top, so a new module needs no edit here.
+      elispFiles = map (name: ./. + "/${name}") (
+        lib.filter (name: lib.hasPrefix "devtools" name && lib.hasSuffix ".el" name) (
+          lib.attrNames (builtins.readDir ./.)
+        )
+      );
+
       src = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [
-          ./devtools.el
-          ./devtools-profiles.el
-          ./devtools-sql.el
-          ./devtools-sql-result.el
-          ./devtools-sql-schema.el
-          ./devtools-server.el
-          ./devtools-menu.el
-          ./examples
-          ./scripts
-          ./test
-          ./run-tests.sh
-        ];
+        fileset = lib.fileset.unions (
+          elispFiles
+          ++ [
+            ./examples
+            ./scripts
+            ./test
+            ./run-tests.sh
+          ]
+        );
       };
 
       # Elisp dependencies, shared by the package and the tests.

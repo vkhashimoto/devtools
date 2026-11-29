@@ -22,7 +22,9 @@
 ;; Running the query for an export, devtools-server writes the file
 ;; itself (query/export), so the rows never come to Emacs; it writes the
 ;; rows of the last statement that returns rows, or of the one asked for
-;; (a result buffer's result at point).  Rows a result buffer
+;; (a result buffer's result at point).  A query that may write asks
+;; first on a writable production connection, before the file is asked
+;; for, see `devtools-sql-confirm-write'.  Rows a result buffer
 ;; already holds are written from here, in the same formats.  A LIMIT in
 ;; the query still applies.  Values are exported as Postgres sends them:
 ;; | and newlines stay as they are, unlike in the result table.
@@ -226,15 +228,18 @@ the file of TARGET, (FORMAT FILE TABLE), or of statement RESULT (from
 buffer; else on the pool.  NAME, the query file's name, and LOCATION,
 where SQL is in it (see `devtools-sql-execute'), are recorded in
 `devtools-sql-run-functions'.  TIMEOUT, in milliseconds, stops the
-query once it has run that long; nil means no limit."
+query once it has run that long; nil means no limit.  A write on a
+writable production connection is confirmed first, see
+`devtools-sql-confirm-write'."
   (let ((session-buffer (and use-session (buffer-live-p source) source))
         (started (float-time)))
     (when (and session-buffer
                (buffer-local-value 'devtools-sql--session-busy session-buffer))
       (user-error "The session is still running a query; export when it is done, or cancel it with %s"
                   (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")))
-    (devtools-server)
     (setq conn (devtools-sql--current-connection conn profile))
+    (devtools-sql-confirm-write conn profile sql)
+    (devtools-server)
     (devtools-sql--refresh-connection conn profile)
     (when session-buffer
       (with-current-buffer session-buffer
@@ -275,7 +280,7 @@ query once it has run that long; nil means no limit."
        session-buffer))))
 
 ;;;###autoload
-(defun devtools-sql-export-query (start end target &optional other)
+(defun devtools-sql-export-query (start end target &optional other confirmed)
   "Run the query between START and END and export all of its rows.
 devtools-server writes the rows of its last statement that returns rows
 to the file.  Interactively, the region if active, else the query at
@@ -285,7 +290,11 @@ or on the pool with a prefix argument OTHER, the same way.  TARGET is
 the table of the INSERT statements, asked for interactively.
 Parameters set in the file are replaced first, as for `devtools-sql-run';
 if one has no value, nothing is asked and nothing runs.  The timeout
-that applies stops it, see `devtools-sql-query-timeout'."
+that applies stops it, see `devtools-sql-query-timeout'.
+
+A write on a writable production connection is confirmed first, see
+`devtools-sql-confirm-write'; interactively, before TARGET is asked
+for.  CONFIRMED non-nil means it was."
   (interactive
    (progn
      (unless devtools-sql-connection
@@ -296,12 +305,15 @@ that applies stops it, see `devtools-sql-query-timeout'."
          (user-error "No query at point"))
        ;; An invalid timeout stops it before any question.
        (devtools-sql-query-timeout start end)
-       (list start end
-             (devtools-sql-export--read-target
-              devtools-sql-connection devtools-sql-profile devtools-sql-query-name query
-              (format "all rows (on the %s)"
-                      (if (devtools-sql--use-session-p current-prefix-arg) "session" "pool")))
-             current-prefix-arg))))
+       ;; Asked first: refusing once the file is picked would waste it.
+       (let ((confirmed (devtools-sql-confirm-write devtools-sql-connection
+                                                    devtools-sql-profile query)))
+         (list start end
+               (devtools-sql-export--read-target
+                devtools-sql-connection devtools-sql-profile devtools-sql-query-name query
+                (format "all rows (on the %s)"
+                        (if (devtools-sql--use-session-p current-prefix-arg) "session" "pool")))
+               current-prefix-arg confirmed)))))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
   (let ((query (devtools-sql-resolve-query start end))
@@ -309,11 +321,12 @@ that applies stops it, see `devtools-sql-query-timeout'."
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
-    (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
-                              (current-buffer) (devtools-sql--use-session-p other)
-                              devtools-sql-query-name
-                              (devtools-sql--query-location start end query)
-                              nil timeout)))
+    (let ((devtools-sql--write-confirmed confirmed))
+      (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
+                                (current-buffer) (devtools-sql--use-session-p other)
+                                devtools-sql-query-name
+                                (devtools-sql--query-location start end query)
+                                nil timeout))))
 
 (defun devtools-sql-export--result-number ()
   "Return the number (from 1) of the result `devtools-sql-export-result' exports.
@@ -375,7 +388,7 @@ FETCHED non-nil means only the rows already fetched are wanted."
                       other)))))))
 
 ;;;###autoload
-(defun devtools-sql-export-result (target &optional fetched)
+(defun devtools-sql-export-result (target &optional fetched confirmed)
   "Export the result at point to a file.
 With several results, that is the one point is in; on the query, the
 last one with rows.  Each behaves as if it were alone in the buffer:
@@ -384,18 +397,22 @@ the same session or pool and with the same timeout, and that result's
 rows are all written;
 `devtools-sql-result-allow-rerun' says which queries may run again.
 With a prefix argument FETCHED, only the rows already fetched are
-exported.  TARGET is as for `devtools-sql-export-query'."
+exported.  TARGET and CONFIRMED are as for `devtools-sql-export-query'."
   (interactive
    (progn
      (devtools-sql-export--check-result current-prefix-arg)
-     (let ((info devtools-sql-result--info))
+     (let* ((info devtools-sql-result--info)
+            (confirmed
+             (unless (or current-prefix-arg (devtools-sql-export--result-complete-p))
+               (devtools-sql-confirm-write (plist-get info :connection)
+                                           (plist-get info :profile) (plist-get info :sql)))))
        (list (devtools-sql-export--read-target (plist-get info :connection)
                                                (plist-get info :profile)
                                                (plist-get info :name)
                                                (plist-get info :sql)
                                                (devtools-sql-export--result-description
                                                 current-prefix-arg))
-             current-prefix-arg))))
+             current-prefix-arg confirmed))))
   (devtools-sql-export--check-result fetched)
   (let ((info devtools-sql-result--info)
         ;; Named only among several, where it differs from the default.
@@ -412,13 +429,14 @@ exported.  TARGET is as for `devtools-sql-export-query'."
                                (plist-get info :sql) nil (float-time)
                                :rows (length (plist-get set :rows))
                                :export (devtools-sql-export--entry-export target number))))
-      (devtools-sql-export--run (plist-get info :connection) (plist-get info :profile)
-                                (plist-get info :sql) target
-                                (plist-get info :source)
-                                (eq (plist-get info :target) 'session)
-                                (plist-get info :name) (plist-get info :location)
-                                number
-                                (plist-get info :timeout)))))
+      (let ((devtools-sql--write-confirmed confirmed))
+        (devtools-sql-export--run (plist-get info :connection) (plist-get info :profile)
+                                  (plist-get info :sql) target
+                                  (plist-get info :source)
+                                  (eq (plist-get info :target) 'session)
+                                  (plist-get info :name) (plist-get info :location)
+                                  number
+                                  (plist-get info :timeout))))))
 
 (provide 'devtools-sql-export)
 ;;; devtools-sql-export.el ends here

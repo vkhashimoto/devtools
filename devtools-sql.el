@@ -8,6 +8,9 @@
 ;;
 ;; Optional :read-only overrides `devtools-sql-read-only-in-production',
 ;; and :statement-timeout the environment's (see `devtools-profiles').
+;; On a production connection that is not read-only, a query that may
+;; write asks first, however it is run; see
+;; `devtools-sql-confirm-production-writes'.
 ;; Passwords come from auth-source (~/.authinfo.gpg), matched on host,
 ;; port and user.  Without one, psql asks for it in the minibuffer.
 ;;
@@ -55,7 +58,19 @@ envrc/nix shell is respected."
 A connection's :read-only key overrides this.  To write on purpose,
 wrap the statements in one run: BEGIN READ WRITE; ...; COMMIT;
 In a session or the psql REPL, SET default_transaction_read_only = off;
-lasts for that session."
+lasts for that session.  On a production connection that is not
+read-only, `devtools-sql-confirm-production-writes' asks before writes."
+  :type 'boolean
+  :group 'devtools)
+
+(defcustom devtools-sql-confirm-production-writes t
+  "When non-nil, ask before a write on a writable production connection.
+That is a connection of a production environment that is not
+read-only, see `devtools-sql-read-only-in-production'.  A write is any
+query `devtools-sql-read-only-query-p' does not take for a read.  It
+is asked however the query runs: C-c C-c, g in a result buffer, an
+export, the history.  Read-only connections are not asked about,
+Postgres refuses the write anyway; nor are other environments."
   :type 'boolean
   :group 'devtools)
 
@@ -921,6 +936,55 @@ transaction is left with a failed one, to roll back."
     (message "Cancelling %s..."
              (if (cdr ids) (format "%d queries" (length ids)) "the query"))))
 
+(defvar devtools-sql--write-confirmed nil
+  "Non-nil while running a query whose write was confirmed already.
+Commands that ask for more, such as an export's file, confirm before
+that and bind this around the run, so it is not asked twice.")
+
+(defun devtools-sql--writable-p (conn profile)
+  "Return non-nil if a write on CONN in PROFILE would go through.
+That is when it is not read-only, or when its server connection is
+still open writable: settings changed since but it was not reopened."
+  (or (not (devtools-sql--read-only-p conn profile))
+      (eq (plist-get (devtools-server-opened-params (devtools-sql--server-id conn profile))
+                     :readOnly)
+          :json-false)))
+
+(defun devtools-sql--query-summary (sql)
+  "Return the first line of SQL that is not blank or a comment, for prompts.
+It is cut to 60 characters; an ellipsis at its end means there is more."
+  (let* ((sql (string-trim sql))
+         (line (string-trim
+                (or (seq-find (lambda (line)
+                                (not (string-match-p "\\`[ \t]*\\(--.*\\)?\\'" line)))
+                              (split-string sql "\n"))
+                    sql)))
+         (short (truncate-string-to-width line 60 nil nil "…")))
+    (if (and (equal short line) (not (equal line sql)))
+        (concat line " …")
+      short)))
+
+(defun devtools-sql-confirm-write (conn profile sql)
+  "Ask before running SQL on CONN in PROFILE if it may write on production.
+It asks when `devtools-sql-confirm-production-writes' is on, PROFILE is
+a production environment, CONN is not read-only and SQL is not a read
+\(see `devtools-sql-read-only-query-p'), unless
+`devtools-sql--write-confirmed' says it was asked already.  CONN is
+taken as PROFILE defines it now.  Signal a `user-error' if the answer
+is no; return non-nil if it was yes."
+  (when (and devtools-sql-confirm-production-writes
+             (not devtools-sql--write-confirmed)
+             (not (devtools-sql-read-only-query-p sql))
+             (devtools-production-p profile)
+             (devtools-sql--writable-p (devtools-sql--current-connection conn profile)
+                                       profile))
+    (let ((id (devtools-sql--server-id conn profile)))
+      (unless (y-or-n-p (format "Run this write on %s: %s? "
+                                (propertize id 'face (devtools-profile-face profile))
+                                (devtools-sql--query-summary sql)))
+        (user-error "Nothing run on %s" id)))
+    t))
+
 (defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id
                                           max-rows skip-rows timeout)
   "Run SQL on CONN in PROFILE through devtools-server.
@@ -992,7 +1056,9 @@ statement's result is shown, up to MAX-ROWS rows of each, by default
 `devtools-sql-result-max-rows'.  TIMEOUT, in milliseconds, stops the
 query once it has run that long; nil means no limit.  Running it again
 from the result buffer keeps that limit and TIMEOUT, and runs QUERY as
-it is, without reading the file's parameters and settings again.
+it is, without reading the file's parameters and settings again.  A
+write on a writable production connection is confirmed first, see
+`devtools-sql-confirm-write'.
 
 With SKIP-ROWS, the result buffer shows that many rows of each result
 already (`devtools-sql-result-fetch-more'): only the rows after them
@@ -1010,9 +1076,10 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
       (user-error "The session is still running a query; %s cancels it, %s runs on the pool instead"
                   (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")
                   (substitute-command-keys "\\[universal-argument] \\[devtools-sql-run]")))
+    (setq conn (devtools-sql--current-connection conn profile))
+    (devtools-sql-confirm-write conn profile query)
     ;; Fail before touching the result buffer if the server cannot start.
     (devtools-server)
-    (setq conn (devtools-sql--current-connection conn profile))
     (when source
       (with-current-buffer source
         (setq devtools-sql-connection conn)))

@@ -1006,7 +1006,9 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
 
 (defun devtools-sql-result-rerun ()
   "Run the query of this result buffer again.
-`devtools-sql-result-allow-rerun' says which queries it runs."
+`devtools-sql-result-allow-rerun' says which queries it runs.  On a
+writable production connection, a write asks first, see
+`devtools-sql-confirm-production-writes'."
   (interactive)
   (devtools-sql-result--check-rerun)
   (funcall devtools-sql-result--rerun-function))

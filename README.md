@@ -326,6 +326,22 @@ which one ran the query.  On a read-only connection, write with
 `BEGIN READ WRITE; ...; COMMIT;` in one run (or, in a session, `SET
 default_transaction_read_only = off`, which lasts for that session).
 
+Production connections are read-only by default
+(`devtools-sql-read-only-in-production`), unless their `:read-only` is nil.  On
+one that is not read-only, a query that may write (anything but `SELECT`,
+`WITH`, `SHOW`, `EXPLAIN`, `VALUES` or `TABLE` without a write inside, the
+reads of `devtools-sql-result-allow-rerun`) asks first, however it runs:
+`C-c C-c`, `devtools-sql-run-string`, `g`, an export (before the file is asked
+for) or the history's `r` and `e`.  Answering no sends nothing:
+
+```
+Run this write on prod/writer: delete from orders where status = 'void' …? (y or n)
+```
+
+Read-only connections don't ask, since Postgres refuses the write anyway, and
+nor do other environments.  `devtools-sql-confirm-production-writes` turns it
+off.
+
 NULL shows as `[NULL]`, distinct from an empty string, and errors show the
 failing line with a caret, plus Postgres' detail and hint.
 
@@ -623,7 +639,8 @@ The server's own log is in `*devtools-server stderr*`.
   `C-u C-c C-w`, the history's `E`), names are underlined in their `:color`, or
   in the background of their `:face` (its foreground if it has none); the others
   stay plain.  Only `:production` makes an environment production
-  (read-only sessions, the red `production` tag when picking one); colors don't.
+  (read-only sessions, writes confirmed on writable ones, the red `production`
+  tag when picking one); colors don't.
 
   `:statement-timeout` limits how long a query of the environment may run, and
   the same key in a connection plist overrides it for that connection (`0` or
@@ -637,6 +654,8 @@ The server's own log is in `*devtools-server stderr*`.
   ```
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-sql-read-only-in-production`: production sessions start read-only.
+- `devtools-sql-confirm-production-writes`: ask before a query that may write
+  runs on a production connection that is not read-only (default t).
 - `devtools-sql-query-files-use-session`: query files run on a session (default) or the pool.
 - `devtools-sql-query-directory`: where query files are saved.
 - `devtools-sql-result-max-rows`: rows shown for each result in a result buffer

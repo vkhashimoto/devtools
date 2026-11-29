@@ -21,7 +21,8 @@
 ;; `devtools-sql-result-allow-rerun'.  They run the query as it ran, its
 ;; parameters replaced (see `devtools-sql-resolve-query') and with the
 ;; timeout it had; the entry also keeps the query as written in its
-;; file, for RET to find it.
+;; file, for RET to find it.  A write on a writable production
+;; connection still asks first, see `devtools-sql-confirm-write'.
 ;;
 ;; In the buffer v opens, RET goes to the query in its file, and n/p (or M-n/M-p)
 ;; show the next/previous entry of the list, moving the list along.
@@ -336,8 +337,11 @@ with the timeout it had."
   (let ((export (or (plist-get entry :export) (user-error "This entry is not an export"))))
     (devtools-sql-history--check-rerun entry)
     (let* ((conn (devtools-sql-history--connection entry))
-           (source (devtools-sql-history--source entry conn))
-           (file (plist-get export :file)))
+           (file (plist-get export :file))
+           ;; The write matters more than the file: asked first.
+           (devtools-sql--write-confirmed
+            (devtools-sql-confirm-write conn (plist-get entry :profile) (plist-get entry :sql)))
+           (source (devtools-sql-history--source entry conn)))
       (when (and (file-exists-p file)
                  (not (y-or-n-p (format "Overwrite %s? " (abbreviate-file-name file)))))
         (user-error "Export cancelled"))

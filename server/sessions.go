@@ -89,22 +89,23 @@ func (s *server) dropSessions(id string) {
 	}
 }
 
-func (s *server) executeOnSession(ctx context.Context, id, sql string, maxRows int) (any, error) {
+// runOnSession calls fn with the connection of the session id, one run
+// at a time, and returns the transaction status after it.  See run.
+func (s *server) runOnSession(ctx context.Context, id string, fn func(*pgx.Conn) error) (string, error) {
 	s.mu.Lock()
 	sess := s.sessions[id]
 	s.mu.Unlock()
 	if sess == nil {
-		return nil, &rpcError{Code: codeSessionNotFound, Message: "session " + strconv.Quote(id) + " does not exist; its state is gone"}
+		return "", &rpcError{Code: codeSessionNotFound, Message: "session " + strconv.Quote(id) + " does not exist; its state is gone"}
 	}
 	if !sess.running.TryLock() {
-		return nil, &rpcError{Code: codeSessionBusy, Message: "the session is busy with another query"}
+		return "", &rpcError{Code: codeSessionBusy, Message: "the session is busy with another query"}
 	}
 	defer sess.running.Unlock()
 
-	result, err := runQuery(ctx, sess.conn, sql, maxRows)
+	err := fn(sess.conn)
 	if err == nil {
-		result.TxStatus = txStatus(sess.conn)
-		return result, nil
+		return txStatus(sess.conn), nil
 	}
 	if sess.conn.IsClosed() {
 		s.mu.Lock()
@@ -112,16 +113,16 @@ func (s *server) executeOnSession(ctx context.Context, id, sql string, maxRows i
 			delete(s.sessions, id)
 		}
 		s.mu.Unlock()
-		return nil, &rpcError{Code: codeSessionLost, Message: "the session's connection was lost, and its state with it: " + err.Error()}
+		return "", &rpcError{Code: codeSessionLost, Message: "the session's connection was lost, and its state with it: " + err.Error()}
 	}
-	rpcErr := databaseError(err)
+	rpcErr := replyError(err)
 	data, _ := rpcErr.Data.(map[string]any)
 	if data == nil {
 		data = map[string]any{}
 	}
 	data["txStatus"] = txStatus(sess.conn)
 	rpcErr.Data = data
-	return nil, rpcErr
+	return "", rpcErr
 }
 
 // txStatus describes the transaction state of conn.

@@ -36,6 +36,7 @@ func newServer(out io.Writer) *server {
 		"connection/open":  s.openConnection,
 		"connection/close": s.closeConnection,
 		"query/execute":    s.execute,
+		"query/export":     s.export,
 		"session/open":     s.openSession,
 		"session/close":    s.closeSession,
 		"session/state":    s.describeSession,

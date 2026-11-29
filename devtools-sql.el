@@ -13,7 +13,8 @@
 ;; `devtools-sql-connect' opens a psql REPL.  `devtools-sql-query' opens
 ;; a saved .sql file per environment/connection; in it, C-c C-c runs the
 ;; query at point (or the region) through devtools-server and shows the
-;; rows in a result buffer, see `devtools-sql-result-mode'.
+;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-e
+;; exports all of its rows to a file, see devtools-sql-export.el.
 
 ;;; Code:
 
@@ -647,6 +648,16 @@ OPERATION is the kind of change, see `add-variable-watcher'."
 With SESSION-BUFFER, a query buffer, run on its session; else on the
 pool.  CALLBACK is called with the server's result and nil, or with nil
 and the error plist."
+  (devtools-sql-server-run conn profile "query/execute"
+                           (list :sql sql :maxRows devtools-sql-result-max-rows)
+                           callback session-buffer))
+
+(defun devtools-sql-server-run (conn profile method params callback &optional session-buffer)
+  "Send METHOD with PARAMS, a query to run, about CONN in PROFILE.
+With SESSION-BUFFER, a query buffer, it runs on its session (PARAMS
+get its :session); else on the pool.  PARAMS get the :connection.
+CALLBACK is called with the server's result and nil, or with nil and
+the error plist."
   (let ((id (devtools-sql--server-id conn profile)))
     (devtools-server-ensure-open
      id (devtools-sql--server-params conn profile)
@@ -661,16 +672,12 @@ and the error plist."
                 (progn (devtools-sql--note-session-run session-buffer nil nil error)
                        (funcall callback nil error))
               (devtools-server-request
-               "query/execute"
-               (list :connection id :session session :sql sql
-                     :maxRows devtools-sql-result-max-rows)
+               method (append (list :connection id :session session) params)
                (lambda (result error)
                  (devtools-sql--note-session-run session-buffer session result error)
                  (funcall callback result error)))))))
         (t
-         (devtools-sql-server-request
-          conn profile "query/execute"
-          (list :sql sql :maxRows devtools-sql-result-max-rows) callback)))))))
+         (devtools-sql-server-request conn profile method params callback)))))))
 
 (defun devtools-sql-execute (conn profile query &optional source use-session location)
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
@@ -702,7 +709,10 @@ statement is shown."
           (run (list 'run)))
       (with-current-buffer result
         (setq devtools-sql-result--info
-              (plist-put (plist-put devtools-sql-result--info :run run) :target target)))
+              (thread-first devtools-sql-result--info
+                            (plist-put :run run)
+                            (plist-put :target target)
+                            (plist-put :source source))))
       (when session-buffer
         (with-current-buffer session-buffer
           (setq devtools-sql--session-busy t)))
@@ -742,18 +752,20 @@ NAME is the query file's name, nil for the default file."
   (when-let* ((buffer (get-buffer (devtools-sql-result-buffer-name conn profile name))))
     (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :run)))
 
+(defun devtools-sql--query-bounds ()
+  "Return (START END) of the region if active, else of the paragraph at point."
+  (if (use-region-p)
+      (list (region-beginning) (region-end))
+    (save-excursion
+      (list (progn (backward-paragraph) (point))
+            (progn (forward-paragraph) (point))))))
+
 (defun devtools-sql-run (start end &optional other)
   "Run the query between START and END and show its rows.
 Interactively, the region if active, else the paragraph at point.  It
 runs on the buffer's session, or on the pool with a prefix argument
 OTHER; `devtools-sql-query-files-use-session' swaps the two."
-  (interactive
-   (append (if (use-region-p)
-               (list (region-beginning) (region-end))
-             (save-excursion
-               (list (progn (backward-paragraph) (point))
-                     (progn (forward-paragraph) (point)))))
-           (list current-prefix-arg)))
+  (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
   (let ((query (string-trim (buffer-substring-no-properties start end)))
@@ -789,8 +801,11 @@ of `devtools-sql-command-profile'."
     (user-error "Buffer is not linked to a connection"))
   (pop-to-buffer (devtools-sql--start devtools-sql-connection devtools-sql-profile)))
 
+(autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
+
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
+  "C-c C-e" #'devtools-sql-export-query
   "C-c C-z" #'devtools-sql-repl-for-buffer)
 
 (define-minor-mode devtools-sql-query-mode

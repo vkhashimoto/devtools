@@ -1,0 +1,343 @@
+;;; devtools-sql-export.el --- Export query results to files  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; Writes the result of a query to a file, as CSV or as SQL INSERT
+;; statements:
+;;
+;;   C-c C-e  in a query file: run the query at point (or the region)
+;;            and export all of its rows; no result buffer is involved
+;;   e        in a result buffer: export its result.  When it shows only
+;;            the first `devtools-sql-result-max-rows' rows, the query
+;;            runs again for all of them, if
+;;            `devtools-sql-result-allow-rerun' allows it; C-u e exports
+;;            the rows already fetched instead
+;;
+;; Running the query for an export, devtools-server writes the file
+;; itself (query/export), so the rows never come to Emacs; it writes the
+;; rows of the last statement that returns rows.  Rows a result buffer
+;; already holds are written from here, in the same formats.  A LIMIT in
+;; the query still applies.  Values are exported as Postgres sends them:
+;; | and newlines stay as they are, unlike in the result table.
+;;
+;; CSV has a header line, quotes fields as RFC 4180 does, writes NULL as
+;; nothing and an empty string as "".  SQL writes one INSERT per row, into
+;; the table the query reads from unless another is given; numbers and
+;; booleans are left unquoted.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'devtools-sql)
+
+(defcustom devtools-sql-export-directory "~/"
+  "Directory offered for the first export.
+Later exports offer the directory of the previous one."
+  :type 'directory
+  :group 'devtools)
+
+(defvar devtools-sql-export--last-directory nil
+  "Directory of the previous export.")
+
+(defvar devtools-sql-export--last-format nil
+  "Format of the previous export.")
+
+(defconst devtools-sql-export--formats
+  '(("csv" . devtools-sql-export--csv)
+    ("sql" . devtools-sql-export--inserts))
+  "Export formats: the name, also the file extension, and a function
+called with a result set and a table name that returns the text.")
+
+;;; CSV
+
+(defun devtools-sql-export--csv-field (value)
+  "Return VALUE as a CSV field; nil (NULL) is an empty field."
+  (cond ((null value) "")
+        ;; Quoted, so it differs from NULL.
+        ((string-empty-p value) "\"\"")
+        ((string-match-p "[,\"\n\r]" value)
+         (concat "\"" (string-replace "\"" "\"\"" value) "\""))
+        (t value)))
+
+(defun devtools-sql-export--csv (set _table)
+  "Return the result SET as CSV text, with a header line."
+  (mapconcat (lambda (row)
+               (concat (mapconcat #'devtools-sql-export--csv-field row ",") "\n"))
+             (cons (mapcar (lambda (column) (plist-get column :name))
+                           (plist-get set :columns))
+                   (append (plist-get set :rows) nil))
+             ""))
+
+;;; SQL
+
+(defconst devtools-sql-export--reserved-words
+  '("all" "analyse" "analyze" "and" "any" "array" "as" "asc" "asymmetric"
+    "authorization" "binary" "both" "case" "cast" "check" "collate" "collation"
+    "column" "concurrently" "constraint" "create" "cross" "current_catalog"
+    "current_date" "current_role" "current_schema" "current_time"
+    "current_timestamp" "current_user" "default" "deferrable" "desc" "distinct"
+    "do" "else" "end" "except" "false" "fetch" "for" "foreign" "freeze" "from"
+    "full" "grant" "group" "having" "ilike" "in" "initially" "inner" "intersect"
+    "into" "is" "isnull" "join" "lateral" "leading" "left" "like" "limit"
+    "localtime" "localtimestamp" "natural" "not" "notnull" "null" "offset" "on"
+    "only" "or" "order" "outer" "overlaps" "placing" "primary" "references"
+    "returning" "right" "select" "session_user" "similar" "some" "symmetric"
+    "system_user" "table" "tablesample" "then" "to" "trailing" "true" "union"
+    "unique" "user" "using" "variadic" "verbose" "when" "where" "window" "with")
+  "Postgres' reserved words, which column names must quote.")
+
+(defconst devtools-sql-export--unquoted-types
+  '("int2" "int4" "int8" "float4" "float8" "numeric" "oid")
+  "Column types whose values are written as numbers.")
+
+(defun devtools-sql-export--identifier (name)
+  "Return the column NAME, double-quoted when Postgres needs it."
+  (if (and (let ((case-fold-search nil))
+             (string-match-p "\\`[a-z_][a-z0-9_$]*\\'" name))
+           (not (member name devtools-sql-export--reserved-words)))
+      name
+    (concat "\"" (string-replace "\"" "\"\"" name) "\"")))
+
+(defun devtools-sql-export--literal (value type)
+  "Return VALUE, of the Postgres TYPE, as an SQL literal."
+  (cond ((null value) "NULL")
+        ((equal type "bool") (if (equal value "t") "TRUE" "FALSE"))
+        ;; NaN and Infinity are numbers only as strings.
+        ((and (member type devtools-sql-export--unquoted-types)
+              (string-match-p "\\`[-+0-9.eE]+\\'" value))
+         value)
+        (t (concat "'" (string-replace "'" "''" value) "'"))))
+
+(defun devtools-sql-export--inserts (set table)
+  "Return the result SET as INSERT statements into TABLE, one per row."
+  (let* ((columns (append (plist-get set :columns) nil))
+         (types (mapcar (lambda (column) (plist-get column :type)) columns))
+         (prefix (format "INSERT INTO %s (%s) VALUES (" table
+                         (mapconcat (lambda (column)
+                                      (devtools-sql-export--identifier (plist-get column :name)))
+                                    columns ", "))))
+    (mapconcat (lambda (row)
+                 (concat prefix
+                         (string-join (cl-mapcar #'devtools-sql-export--literal row types) ", ")
+                         ");\n"))
+               (plist-get set :rows) "")))
+
+(defconst devtools-sql-export--name-regexp
+  "\\(?:\"\\(?:[^\"]\\|\"\"\\)+\"\\|[[:alpha:]_][[:alnum:]_$]*\\)"
+  "A table, schema or database name, plain or double-quoted.")
+
+(defun devtools-sql-export--query-table (sql)
+  "Return the table SQL reads from: the name after its first FROM.
+A FROM outside parentheses comes before one inside, as in a subquery or
+extract(year from ...).  Return nil if no FROM is followed by a name."
+  (let ((sql (replace-regexp-in-string "--[^\n]*\\|/\\*\\(?:.\\|\n\\)*?\\*/" " " sql))
+        (regexp (concat "\\bfrom[ \t\n]+\\(" devtools-sql-export--name-regexp
+                        "\\(?:\\." devtools-sql-export--name-regexp "\\)\\{0,2\\}\\)"))
+        (case-fold-search t)
+        (start 0)
+        (depth 0)
+        (scanned 0)
+        nested top)
+    (while (and (not top) (string-match regexp sql start))
+      (let ((name (match-string 1 sql))
+            (from (match-beginning 0)))
+        (setq start (match-end 0))
+        (while (< scanned from)
+          (pcase (aref sql scanned)
+            (?\( (setq depth (1+ depth)))
+            (?\) (setq depth (1- depth))))
+          (setq scanned (1+ scanned)))
+        (if (<= depth 0)
+            (setq top name)
+          (setq nested (or nested name)))))
+    (or top nested)))
+
+;;; Exporting
+
+(defun devtools-sql-export--rows-text (count)
+  "Return \"COUNT rows\", or \"1 row\"."
+  (format "%d row%s" count (if (= count 1) "" "s")))
+
+(defun devtools-sql-export--read-target (conn profile name sql what)
+  "Ask for the format, the file and, for SQL, the table of an export.
+CONN, PROFILE and NAME (the query file's name, nil for the default
+file) make the file's default name; SQL, the query, the table's default.
+WHAT, such as \"all rows (on the pool)\", says in the prompts what is
+exported.  Return (FORMAT FILE TABLE)."
+  (let* ((kind (completing-read
+                  (format-prompt (format "Export %s as" what)
+                                 (or devtools-sql-export--last-format "csv"))
+                  (mapcar #'car devtools-sql-export--formats) nil t nil nil
+                  (or devtools-sql-export--last-format "csv")))
+         (default-name (format "%s-%s%s.%s" profile (plist-get conn :name)
+                               (if name (concat "-" (string-replace "/" "-" name)) "")
+                               kind))
+         (directory (or devtools-sql-export--last-directory devtools-sql-export-directory))
+         (file (expand-file-name (read-file-name (format "Export %s to: " what)
+                                                 directory nil nil default-name)
+                                 directory))
+         (file (if (file-directory-p file) (expand-file-name default-name file) file))
+         (table (when (equal kind "sql")
+                  (let ((default (devtools-sql-export--query-table sql)))
+                    (read-string (format-prompt "INSERT INTO table" default) nil nil default)))))
+    (when (and (equal kind "sql") (string-blank-p (or table "")))
+      (user-error "A table name is needed for INSERT statements"))
+    (when (and (file-exists-p file)
+               (not (y-or-n-p (format "%s exists; overwrite it? " (abbreviate-file-name file)))))
+      (user-error "Export cancelled"))
+    (setq devtools-sql-export--last-format kind
+          devtools-sql-export--last-directory (file-name-directory file))
+    (list kind file (and table (string-trim table)))))
+
+(defun devtools-sql-export--exported-message (rows file)
+  "Return the message saying ROWS rows were exported to FILE."
+  (format "Exported %s to %s" (devtools-sql-export--rows-text rows) (abbreviate-file-name file)))
+
+(defun devtools-sql-export--write (set target)
+  "Write the result SET to a file as TARGET, (FORMAT FILE TABLE), says.
+For rows Emacs already holds; else devtools-server writes the file."
+  (pcase-let ((`(,kind ,file ,table) target))
+    (make-directory (file-name-directory file) t)
+    (let ((coding-system-for-write 'utf-8-unix))
+      (write-region (funcall (cdr (assoc kind devtools-sql-export--formats)) set table)
+                    nil file nil 'silent))
+    (message "%s" (devtools-sql-export--exported-message (length (plist-get set :rows)) file))))
+
+(defun devtools-sql-export--run (conn profile sql target &optional source use-session)
+  "Run SQL on CONN in PROFILE and have devtools-server export its rows.
+The server writes all rows of the last statement that returns rows to
+the file of TARGET, (FORMAT FILE TABLE).  With USE-SESSION, run on the
+session of SOURCE, a query buffer; else on the pool."
+  (let ((session-buffer (and use-session (buffer-live-p source) source)))
+    (when (and session-buffer
+               (buffer-local-value 'devtools-sql--session-busy session-buffer))
+      (user-error "The session is still running a query; export when it is done"))
+    (devtools-server)
+    (setq conn (devtools-sql--current-connection conn profile))
+    (devtools-sql--refresh-connection conn profile)
+    (when session-buffer
+      (with-current-buffer session-buffer
+        (setq devtools-sql--session-busy t)))
+    (message "Exporting from %s..." (devtools-sql--server-id conn profile))
+    (pcase-let ((`(,kind ,file ,table) target))
+      (devtools-sql-server-run
+       conn profile "query/export"
+       (append (list :sql sql :format kind :file file)
+               (and table (list :table table)))
+       (lambda (response error)
+         (when (buffer-live-p session-buffer)
+           (with-current-buffer session-buffer
+             (setq devtools-sql--session-busy nil)))
+         (let ((commands (append (plist-get response :commands) nil)))
+           (cond
+            (error (message "Export failed: %s" (plist-get error :message)))
+            ((eq (plist-get response :exported) t)
+             (message "%s" (devtools-sql-export--exported-message (plist-get response :rows) file)))
+            (t (message "Nothing exported: no statement returned rows (%s)"
+                        (if commands (string-join commands ", ") "no statements"))))
+           (run-hook-with-args 'devtools-sql-after-execute-functions conn profile
+                               (and response commands))))
+       session-buffer))))
+
+;;;###autoload
+(defun devtools-sql-export-query (start end target &optional other)
+  "Run the query between START and END and export all of its rows.
+devtools-server writes the rows of its last statement that returns rows
+to the file.  Interactively, the region if active, else the paragraph
+at point, as for `devtools-sql-run'.  It runs on the buffer's session,
+or on the pool with a prefix argument OTHER, the same way.  TARGET is
+\(FORMAT FILE TABLE): `csv' or `sql', the file to write and, for `sql',
+the table of the INSERT statements, asked for interactively."
+  (interactive
+   (progn
+     (unless devtools-sql-connection
+       (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+     (pcase-let ((`(,start ,end) (devtools-sql--query-bounds)))
+       (when (string-blank-p (buffer-substring-no-properties start end))
+         (user-error "No query at point"))
+       (list start end
+             (devtools-sql-export--read-target
+              devtools-sql-connection devtools-sql-profile devtools-sql-query-name
+              (buffer-substring-no-properties start end)
+              (format "all rows (on the %s)"
+                      (if (devtools-sql--use-session-p current-prefix-arg) "session" "pool")))
+             current-prefix-arg))))
+  (unless devtools-sql-connection
+    (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (let ((query (string-trim (buffer-substring-no-properties start end))))
+    (when (string-empty-p query)
+      (user-error "No query at point"))
+    (pulse-momentary-highlight-region start end)
+    (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
+                              (current-buffer) (devtools-sql--use-session-p other))))
+
+(defun devtools-sql-export--result-complete-p ()
+  "Return non-nil if this result buffer holds all rows of its result."
+  (let ((set (plist-get devtools-sql-result--info :result)))
+    (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0))))
+
+(defun devtools-sql-export--result-description (fetched)
+  "Say which rows `devtools-sql-export-result' exports, for its prompts.
+FETCHED is its prefix argument."
+  (let* ((set (plist-get devtools-sql-result--info :result))
+         (shown (length (plist-get set :rows)))
+         (total (or (plist-get set :totalRows) shown)))
+    (cond ((devtools-sql-export--result-complete-p)
+           (concat "all " (devtools-sql-export--rows-text shown)))
+          (fetched (format "only the %d fetched of %d rows" shown total))
+          (t (format "all %d rows (runs the query again)" total)))))
+
+(defun devtools-sql-export--check-result (fetched)
+  "Signal an error if this result buffer's result cannot be exported.
+FETCHED non-nil means only the rows already fetched are wanted."
+  (let ((info devtools-sql-result--info))
+    (unless info
+      (user-error "Not in a result buffer"))
+    (unless (eq (plist-get info :state) 'done)
+      (user-error "No result to export%s"
+                  (if (eq (plist-get info :state) 'running) " yet" "")))
+    (unless (plist-get (plist-get info :result) :columns)
+      (user-error "No statement of the query returned rows to export"))
+    (unless (or fetched (devtools-sql-export--result-complete-p))
+      (let ((other (substitute-command-keys
+                    "\\[universal-argument] \\[devtools-sql-export-result] exports the rows already fetched")))
+        (cond
+         ((null devtools-sql-result-allow-rerun)
+          (user-error "Getting all rows means running the query again, which is off (see `devtools-sql-result-allow-rerun'); %s"
+                      other))
+         ((and (eq devtools-sql-result-allow-rerun 'reads)
+               (not (devtools-sql-read-only-query-p (plist-get info :sql))))
+          (user-error "Not running again for all rows: the query may change data; %s, or export it from its file"
+                      other)))))))
+
+;;;###autoload
+(defun devtools-sql-export-result (target &optional fetched)
+  "Export the result of this result buffer to a file.
+That is the rows of the last statement that returned rows.  When the
+buffer holds only the first of them, the query runs again, on the
+same session or pool, for all of them; `devtools-sql-result-allow-rerun'
+says which queries may run again.  With a prefix argument FETCHED, only
+the rows already fetched are exported.  TARGET is as for
+`devtools-sql-export-query'."
+  (interactive
+   (progn
+     (devtools-sql-export--check-result current-prefix-arg)
+     (let ((info devtools-sql-result--info))
+       (list (devtools-sql-export--read-target (plist-get info :connection)
+                                               (plist-get info :profile)
+                                               (plist-get info :name)
+                                               (plist-get info :sql)
+                                               (devtools-sql-export--result-description
+                                                current-prefix-arg))
+             current-prefix-arg))))
+  (devtools-sql-export--check-result fetched)
+  (let ((info devtools-sql-result--info))
+    (if (or fetched (devtools-sql-export--result-complete-p))
+        (devtools-sql-export--write (plist-get info :result) target)
+      (devtools-sql-export--run (plist-get info :connection) (plist-get info :profile)
+                                (plist-get info :sql) target
+                                (plist-get info :source)
+                                (eq (plist-get info :target) 'session)))))
+
+(provide 'devtools-sql-export)
+;;; devtools-sql-export.el ends here

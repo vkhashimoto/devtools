@@ -14,6 +14,7 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
+;;   e    export the result to a CSV or SQL file (devtools-sql-export.el)
 ;;   ?    menu with all of the above
 ;;
 ;; NULL cells show as [NULL]; an empty string shows as an empty cell.
@@ -104,8 +105,9 @@ for instance); those are not detected."
 (defvar-local devtools-sql-result--info nil
   "Plist describing the result: :connection :profile :name :sql :location
 :state :run
-:target (`session' or `pool') :tx :elapsed :statements :shown-rows
-:total-rows.")
+:target (`session' or `pool') :source (the query buffer) :tx :elapsed
+:statements :shown-rows :total-rows
+:result (the last result set with rows, as the server sent it).")
 (put 'devtools-sql-result--info 'permanent-local t)
 
 (defvar-local devtools-sql-result--query-expanded nil
@@ -211,7 +213,10 @@ The last statement's result is shown.  ELAPSED is in seconds."
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (setq devtools-sql-result--info
-              (plist-put devtools-sql-result--info :statements (length results)))))
+              (thread-first devtools-sql-result--info
+                            (plist-put :statements (length results))
+                            (plist-put :result (seq-find (lambda (set) (plist-get set :columns))
+                                                         (reverse results)))))))
     (devtools-sql-result--render
      buffer 'done elapsed
      (lambda ()
@@ -776,7 +781,8 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
     ("U" "Clear all" devtools-sql-result-unmark-all)]
    ["Copy"
     ("w" "Marked cells (or cell)" devtools-sql-result-copy)
-    ("W" "Row" devtools-sql-result-copy-row)]]
+    ("W" "Row" devtools-sql-result-copy-row)
+    ("e" "Export to a file" devtools-sql-export-result)]]
   [["Copy options"
     ("N" devtools-sql-result-toggle-copy-null
      :description devtools-sql-result--copy-null-description :transient t)
@@ -793,6 +799,8 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
 
 ;;; Mode
 
+(autoload 'devtools-sql-export-result "devtools-sql-export" nil t)
+
 (defvar-keymap devtools-sql-result-mode-map
   "?" #'devtools-sql-result-dispatch
   "TAB" #'devtools-sql-result-toggle-query
@@ -807,6 +815,7 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
   "U" #'devtools-sql-result-unmark-all
   "w" #'devtools-sql-result-copy
   "W" #'devtools-sql-result-copy-row
+  "e" #'devtools-sql-export-result
   "N" #'devtools-sql-result-toggle-copy-null
   "H" #'devtools-sql-result-toggle-copy-header
   "D" #'devtools-sql-result-set-copy-delimiter

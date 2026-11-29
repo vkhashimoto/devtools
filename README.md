@@ -101,6 +101,7 @@ In a query file (`devtools-sql-query-mode`):
 |-------------|--------------------------------------------------------------|
 | `C-c C-c`   | Run the query at point (blank-line separated), or the region, on the file's session |
 | `C-u C-c C-c` | The same, on the connection pool                           |
+| `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |
@@ -207,6 +208,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `N`       | Copy NULL as nothing / as `NULL`                              |
 | `H`       | Copy column names too                                         |
 | `D`       | Choose the delimiter between copied cells                     |
+| `e`       | Export the result to a file; `C-u e`: only the rows fetched   |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `TAB`     | Show or hide the whole query                                  |
 | `RET`     | On the query: go to it in its file                            |
@@ -215,6 +217,35 @@ In a result buffer (`devtools-sql-result-mode`):
 
 NULL shows as `[NULL]`, an empty string as an empty cell.  Org tables cannot
 hold `|` or newlines, so those show (and copy) as `¦` and `↵`.
+
+### Exporting results
+
+`C-c C-e` in a query file and `e` in a result buffer ask for a format, a file
+(`<environment>-<datasource>[-<name>].<format>`, in `devtools-sql-export-directory`
+at first, then where the previous export went) and, for SQL, a table:
+
+- **csv**: a header line, then one line per row, quoted as RFC 4180 says.  NULL
+  is an empty field, an empty string `""`.
+- **sql**: one `INSERT INTO <table> (...) VALUES (...);` per row.  The table
+  offered is the one after the query's `FROM`.  Numbers and booleans are left
+  unquoted, everything else is a string literal.
+
+Values are written as Postgres sent them, `|` and newlines included.  With
+several statements, the rows of the last one that returns rows are exported:
+`begin; select ...; commit` exports the `SELECT`.
+
+From a query file, the query runs with no result buffer, and devtools-server
+writes the rows to the file as they arrive (`query/export`), so they never pass
+through Emacs.  `devtools-sql-result-max-rows` does not apply, a `LIMIT` in the
+query does.  The server writes a temporary file next to the target and renames
+it once the query succeeded: a failed run, or one with no statement returning
+rows, leaves the file as it was.
+
+From a result buffer that holds all rows, Emacs writes them as they are.  One
+that holds only the first rows runs the query again through `query/export`, on
+the same session or pool, and only if `g` could run it
+(`devtools-sql-result-allow-rerun`); `C-u e` writes the rows already fetched
+instead.
 
 ## devtools-server
 
@@ -230,6 +261,7 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `session/close`    | Close a session                                            |
 | `session/state`    | What a session holds: transaction state, SET changes, temp tables, prepared statements, cursors, LISTEN channels, advisory locks |
 | `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions |
+| `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus` |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
 
 Errors carry Postgres' SQLSTATE, detail, hint and position in `data` (and
@@ -259,6 +291,7 @@ The server's own log is in `*devtools-server stderr*`.
   SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE without a write inside), `all`, or nil
   (off).  A function called from a SELECT can still have side effects (`nextval`).
 - `devtools-sql-result-copy-delimiter`, `-copy-header`, `-copy-null-as`: copy defaults.
+- `devtools-sql-export-directory`: where the first export of a session is offered.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 

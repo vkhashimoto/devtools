@@ -27,6 +27,7 @@ const (
 	codeSessionNotFound    = -32003
 	codeSessionBusy        = -32004
 	codeSessionLost        = -32005
+	codeFileError          = -32006
 )
 
 type request struct {

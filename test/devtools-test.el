@@ -1298,4 +1298,175 @@
           (should (eq (get-text-property (1- (point)) 'font-lock-face) 'error)))
       (kill-buffer buffer))))
 
+;;; Export
+
+(require 'devtools-sql-export)
+
+(defun devtools-test--file-text (file)
+  (with-temp-buffer
+    (insert-file-contents file)
+    (buffer-string)))
+
+(defmacro devtools-test--with-export-file (var &rest body)
+  "Bind VAR to the name of a file that does not exist yet and run BODY."
+  (declare (indent 1))
+  `(let* ((dir (make-temp-file "devtools-export" t))
+          (,var (expand-file-name "out" dir)))
+     (unwind-protect (progn ,@body)
+       (delete-directory dir t))))
+
+(ert-deftest devtools-test-export-csv ()
+  (should (equal (devtools-sql-export--csv
+                  (devtools-test--table '("id" "note, text")
+                                        '(("1" nil) ("2" "") ("3" "a,\"b\"\nc|d")))
+                  nil)
+                 (concat "id,\"note, text\"\n"
+                         "1,\n"
+                         "2,\"\"\n"
+                         "3,\"a,\"\"b\"\"\nc|d\"\n"))))
+
+(ert-deftest devtools-test-export-inserts ()
+  (let ((set (list :columns [(:name "id" :type "int4") (:name "order" :type "text")
+                             (:name "Paid" :type "bool") (:name "total" :type "numeric")]
+                   :rows [["1" "it's" "t" "NaN"] ["2" nil "f" "-1.5e3"]])))
+    (should (equal (devtools-sql-export--inserts set "public.orders")
+                   (concat "INSERT INTO public.orders (id, \"order\", \"Paid\", total) VALUES (1, 'it''s', TRUE, 'NaN');\n"
+                           "INSERT INTO public.orders (id, \"order\", \"Paid\", total) VALUES (2, NULL, FALSE, -1.5e3);\n")))))
+
+(ert-deftest devtools-test-export-query-table ()
+  (should (equal (devtools-sql-export--query-table "select * from orders where id = 1") "orders"))
+  (should (equal (devtools-sql-export--query-table "SELECT 1\nFROM\n  sales.\"Big Orders\" o")
+                 "sales.\"Big Orders\""))
+  ;; A FROM in a comment, a function call or a subquery comes after the main one.
+  (should (equal (devtools-sql-export--query-table
+                  "-- revenue from customers\nselect extract(year from created_at), (select 1 from x)\nfrom orders")
+                 "orders"))
+  (should (equal (devtools-sql-export--query-table "select * from (select * from orders) t") "orders"))
+  (should-not (devtools-sql-export--query-table "update orders set status = 'x'")))
+
+(ert-deftest devtools-test-export-result ()
+  (devtools-test--with-export-file file
+    (devtools-test--with-result
+        (devtools-test--response (devtools-test--table '("id" "note") '(("1" "a|b") ("2" nil))))
+      (should (equal (devtools-sql-export--result-description nil) "all 2 rows"))
+      (should (equal (devtools-sql-export--result-description t) "all 2 rows"))
+      (devtools-sql-export-result (list "csv" file nil))
+      ;; The values as the server sent them, not as the table shows them.
+      (should (equal (devtools-test--file-text file) "id,note\n1,a|b\n2,\n"))
+      (devtools-sql-export-result (list "sql" file "t"))
+      (should (equal (devtools-test--file-text file)
+                     (concat "INSERT INTO t (id, note) VALUES ('1', 'a|b');\n"
+                             "INSERT INTO t (id, note) VALUES ('2', NULL);\n"))))))
+
+(ert-deftest devtools-test-export-last-result-with-rows ()
+  ;; The buffer shows COMMIT; the rows exported are the SELECT's.
+  (devtools-test--with-export-file file
+    (devtools-test--with-result
+        (devtools-test--response (list :totalRows 0 :command "BEGIN")
+                                 (devtools-test--table '("n") '(("1") ("2")))
+                                 (list :totalRows 0 :command "COMMIT"))
+      (should (equal (devtools-test--body) "COMMIT"))
+      (devtools-sql-export-result (list "csv" file nil))
+      (should (equal (devtools-test--file-text file) "n\n1\n2\n")))))
+
+(ert-deftest devtools-test-export-truncated-result ()
+  (devtools-test--with-export-file file
+    (devtools-test--with-result
+        (devtools-test--response (devtools-test--table '("n") '(("1") ("2")) 3))
+      ;; Getting all rows needs a run again, which a write may not do.
+      (setq devtools-sql-result--info
+            (plist-put devtools-sql-result--info :sql "delete from orders returning id"))
+      (let ((devtools-sql-result-allow-rerun 'reads))
+        (should-error (devtools-sql-export-result (list "csv" file nil)) :type 'user-error))
+      (let ((devtools-sql-result-allow-rerun nil))
+        (setq devtools-sql-result--info (plist-put devtools-sql-result--info :sql "select 1"))
+        (should-error (devtools-sql-export-result (list "csv" file nil)) :type 'user-error))
+      (should-not (file-exists-p file))
+      ;; The prompts say which rows are exported.
+      (let ((devtools-sql-result-allow-rerun 'all)
+            (devtools-sql-export--last-format nil)
+            prompts)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt &rest _) (push prompt prompts) (user-error "Stop"))))
+          (should-error (call-interactively #'devtools-sql-export-result) :type 'user-error)
+          (let ((current-prefix-arg '(4)))
+            (should-error (call-interactively #'devtools-sql-export-result) :type 'user-error)))
+        (should (equal (reverse prompts)
+                       '("Export all 3 rows (runs the query again) as (default csv): "
+                         "Export only the 2 fetched of 3 rows as (default csv): "))))
+      ;; With a prefix argument, the rows already fetched.
+      (devtools-sql-export-result (list "csv" file nil) t)
+      (should (equal (devtools-test--file-text file) "n\n1\n2\n")))))
+
+(ert-deftest devtools-test-export-nothing-to-export ()
+  (devtools-test--with-result (devtools-test--response (list :totalRows 0 :command "UPDATE 3"))
+    (should-error (devtools-sql-export-result (list "csv" "/nonexistent/x" nil)) :type 'user-error))
+  (let ((buffer (save-window-excursion
+                  (devtools-sql-result-start '(:name "app") 'local #'ignore "select 1"))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should-error (devtools-sql-export-result (list "csv" "/nonexistent/x" nil))
+                        :type 'user-error))
+      (kill-buffer buffer))))
+
+(ert-deftest devtools-test-export-query-prompt ()
+  ;; The prompt says where the query runs, which the prefix argument swaps.
+  (with-temp-buffer
+    (insert "select 1\n")
+    (goto-char (point-min))
+    (setq-local devtools-sql-connection '(:name "app")
+                devtools-sql-profile 'local)
+    (let ((devtools-sql-query-files-use-session t)
+          (devtools-sql-export--last-format nil)
+          prompts)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt &rest _) (push prompt prompts) (user-error "Stop"))))
+        (should-error (call-interactively #'devtools-sql-export-query) :type 'user-error)
+        (let ((current-prefix-arg '(4)))
+          (should-error (call-interactively #'devtools-sql-export-query) :type 'user-error)))
+      (should (equal (reverse prompts)
+                     '("Export all rows (on the session) as (default csv): "
+                       "Export all rows (on the pool) as (default csv): "))))))
+
+(ert-deftest devtools-test-export-keys ()
+  (with-temp-buffer
+    (devtools-sql-query-mode 1)
+    (should (eq (key-binding (kbd "C-c C-e")) #'devtools-sql-export-query)))
+  (devtools-test--with-result (devtools-test--response (devtools-test--table '("n") '(("1"))))
+    (should (eq (key-binding "e") #'devtools-sql-export-result))))
+
+(defun devtools-test--wait-for-file (file)
+  "Wait up to 10s for FILE to exist."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (not (file-exists-p file)) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (file-exists-p file)))
+
+(ert-deftest devtools-test-postgres-export-query ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-export-file file
+    (devtools-test--with-query-file
+      (let ((devtools-sql-result-max-rows 2))
+        (insert "select id, customer from orders order by id\n\nselect 1\n")
+        (devtools-sql-export-query (point-min) 45 (list "csv" file nil))
+        (should (devtools-test--wait-for-file file))
+        ;; Every row, past `devtools-sql-result-max-rows'; no result buffer.
+        (should (equal (devtools-test--file-text file)
+                       "id,customer\n1,acme\n2,globex\n3,initech\n"))
+        (should-not (get-buffer "*SQL Result: local/app*"))))))
+
+(ert-deftest devtools-test-postgres-export-truncated-result ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-export-file file
+    (devtools-test--with-query-file
+      (let* ((devtools-sql-result-max-rows 2)
+             (devtools-sql-result-allow-rerun 'reads)
+             (result (devtools-test--run "select customer from orders order by id limit 3")))
+        (with-current-buffer result
+          (should (string-match-p "first 2 of 3 rows" (devtools-sql-result--header-line)))
+          ;; Runs again for all rows, which the query's LIMIT still bounds.
+          (devtools-sql-export-result (list "csv" file nil))
+          (should (devtools-test--wait-for-file file))
+          (should (equal (devtools-test--file-text file) "customer\nacme\nglobex\ninitech\n")))))))
+
 ;;; devtools-test.el ends here

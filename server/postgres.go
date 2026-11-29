@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -234,23 +235,63 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 	if params.MaxRows <= 0 {
 		params.MaxRows = defaultMaxRows
 	}
-	if params.Session != "" {
-		return s.executeOnSession(ctx, params.Session, params.SQL, params.MaxRows)
-	}
-	conn, err := s.connection(params.Connection)
+	var result executeResult
+	tx, err := s.run(ctx, params.Connection, params.Session, func(conn *pgx.Conn) error {
+		var err error
+		result, err = runQuery(ctx, conn, params.SQL, params.MaxRows)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
+	result.TxStatus = tx
+	return result, nil
+}
+
+// run calls fn with the connection of session when given, else with
+// one from the pool of connection, and returns the session's
+// transaction status after it ("" on the pool).  An error is a reply:
+// an *rpcError from fn as it is, others as database errors.
+func (s *server) run(ctx context.Context, connection, session string, fn func(*pgx.Conn) error) (string, error) {
+	if session != "" {
+		return s.runOnSession(ctx, session, fn)
+	}
+	conn, err := s.connection(connection)
+	if err != nil {
+		return "", err
+	}
 	pooled, err := conn.pool.Acquire(ctx)
 	if err != nil {
-		return nil, databaseError(err)
+		return "", databaseError(err)
 	}
 	defer pooled.Release()
-	result, err := runQuery(ctx, pooled.Conn(), params.SQL, params.MaxRows)
-	if err != nil {
-		return nil, databaseError(err)
+	if err := fn(pooled.Conn()); err != nil {
+		return "", replyError(err)
 	}
-	return result, nil
+	return "", nil
+}
+
+// replyError returns err as a reply: as it is if it is one already,
+// else as a database error.
+func replyError(err error) *rpcError {
+	var rpcErr *rpcError
+	if errors.As(err, &rpcErr) {
+		return rpcErr
+	}
+	return databaseError(err)
+}
+
+// columns describes fields, naming their types as Postgres does.
+func columns(types *pgtype.Map, fields []pgconn.FieldDescription) []column {
+	var cols []column
+	for _, field := range fields {
+		typeName := strconv.FormatUint(uint64(field.DataTypeOID), 10)
+		if t, ok := types.TypeForOID(field.DataTypeOID); ok {
+			typeName = t.Name
+		}
+		cols = append(cols, column{Name: field.Name, Type: typeName})
+	}
+	return cols
 }
 
 // runQuery runs sql on conn with the simple protocol, so it may hold
@@ -262,14 +303,7 @@ func runQuery(ctx context.Context, conn *pgx.Conn, sql string, maxRows int) (exe
 	reader := conn.PgConn().Exec(ctx, sql)
 	for reader.NextResult() {
 		rows := reader.ResultReader()
-		var set resultSet
-		for _, field := range rows.FieldDescriptions() {
-			typeName := strconv.FormatUint(uint64(field.DataTypeOID), 10)
-			if t, ok := types.TypeForOID(field.DataTypeOID); ok {
-				typeName = t.Name
-			}
-			set.Columns = append(set.Columns, column{Name: field.Name, Type: typeName})
-		}
+		set := resultSet{Columns: columns(types, rows.FieldDescriptions())}
 		for rows.NextRow() {
 			set.TotalRows++
 			if len(set.Rows) >= maxRows {

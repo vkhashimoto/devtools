@@ -171,8 +171,8 @@ there (`local/app/report.sql` → `prod/app/report.sql`, opened or created): aft
 the query at point if the file was open, else at its end.  You are left on the
 copy, highlighted, ready for `C-c C-c`.
 
-Queries run through devtools-server; with several statements, the result of
-the last one is shown.
+Queries run through devtools-server; with several statements, every
+statement's result is shown, in order (see the result buffer below).
 
 - **Session** (default): each query file has a connection of its own, opened on
   its first run and closed when the buffer is killed.  `SET`, temp tables and
@@ -341,21 +341,49 @@ highlighting) or hides it again, and `RET` on it goes to the query in its file:
 |  1 | acme     | 120.50 |
 ```
 
+With several statements, every result follows, in order, each under a heading
+with its position and command tag; one without rows is its heading alone.  When
+a result holds more than `devtools-sql-result-max-rows` rows (which applies to
+each result), its heading says how many show:
+
+```
+▸ select count(*) from orders; update orders set status = status; select…
+
+1/3  SELECT 1
+| count |
+|-------|
+|     3 |
+
+2/3  UPDATE 3
+
+3/3  SELECT 1500  (first 1000 rows shown)
+| id | customer |
+...
+```
+
+`]` and `[` move between them.  The table keys (moving, marking, copying) work
+on the table at point; point starts on the first row of the first table, so the
+results read from the top.  Marks belong to their table: `w` copies the marked
+cells of the table at point, and the header line counts them, along with the
+rows of the result at point (`result 3/3: first 1000 of 1500 rows`).  If a
+statement fails, the run shows only the error, as with one statement.
+
 In a result buffer (`devtools-sql-result-mode`):
 
 | Key       | Action                                                        |
 |-----------|---------------------------------------------------------------|
 | `n` / `p` | Down / up one row, same column                                |
 | `f` / `b` | Right / left one column                                       |
+| `]` / `[` | Next / previous result, with several statements: its first row, or its heading if it has no rows |
 | `m`       | Toggle the mark on the cell; with a region, mark the block    |
 | `C`       | Mark the column (header excluded)                             |
-| `U`       | Clear all marks                                               |
-| `w`       | Copy the marked cells, or the cell at point; after an error, the error message |
+| `U`       | Clear all marks, in every table                               |
+| `w`       | Copy the marked cells of the table, or the cell at point; after an error, the error message |
 | `W`       | Copy the row                                                  |
 | `N`       | Copy NULL as nothing / as `NULL`                              |
 | `H`       | Copy column names too                                         |
 | `D`       | Choose the delimiter between copied cells                     |
-| `e`       | Export the result to a file; `C-u e`: only the rows fetched   |
+| `e`       | Export the result (the last one with rows) to a file; `C-u e`: only the rows fetched |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
 | `TAB`     | Show or hide the whole query                                  |
@@ -488,7 +516,7 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-sql-read-only-in-production`: production sessions start read-only.
 - `devtools-sql-query-files-use-session`: query files run on a session (default) or the pool.
 - `devtools-sql-query-directory`: where query files are saved.
-- `devtools-sql-result-max-rows`: rows shown in a result buffer (default 1000).
+- `devtools-sql-result-max-rows`: rows shown for each result in a result buffer (default 1000).
 - `devtools-sql-result-query-expanded`: show the whole query at first (default: its first line).
 - `devtools-sql-result-allow-rerun`: which queries `g` runs again: `reads` (default:
   SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE without a write inside), `all`, or nil

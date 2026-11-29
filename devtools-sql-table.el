@@ -21,6 +21,11 @@
   "What this table buffer describes, a plist (:connection :profile :schema :name).
 :schema is nil when the name was to be found through the search_path.")
 
+(defvar-local devtools-sql-table--return nil
+  "Where `devtools-sql-table-quit' goes back to: (BUFFER WINDOW QUIT-RESTORE).
+Set when this table was described from BUFFER, another table shown in
+WINDOW, replacing it there; QUIT-RESTORE is the window's parameter then.")
+
 (defvar-local devtools-sql-table--state nil
   "State of this table buffer: `loading', `done' or `failed'.")
 
@@ -202,10 +207,37 @@ one, offering the connection's tables."
             (list :connection conn :profile profile :schema schema :name name))
       (devtools-sql-table--load))
     ;; Following a foreign key replaces the table shown; q goes back.
-    (if from-table
+    (if (not from-table)
+        (pop-to-buffer buffer)
+      (let ((previous (current-buffer))
+            (window (selected-window))
+            (quit-restore (window-parameter (selected-window) 'quit-restore)))
         (pop-to-buffer-same-window buffer)
-      (pop-to-buffer buffer))
+        (unless (eq previous buffer)
+          (with-current-buffer buffer
+            (setq devtools-sql-table--return (list previous window quit-restore))))))
     buffer))
+
+(defun devtools-sql-table-quit ()
+  "Go back to the table described before this one, or quit the window.
+After RET on a foreign key, the table it described replaced this one in
+the window: going back shows the earlier table, and restores what
+quitting that window does, so quitting the first table closes the
+window it opened in, as `quit-window' would have."
+  (interactive)
+  (pcase-let ((`(,previous ,window ,quit-restore) devtools-sql-table--return)
+              (current (current-buffer)))
+    (if (not (and (buffer-live-p previous) (eq window (selected-window))))
+        (quit-window)
+      (setq devtools-sql-table--return nil)
+      (switch-to-buffer previous nil t)
+      (set-window-parameter window 'quit-restore quit-restore)
+      ;; Forgotten by the window too, or quitting the earlier table
+      ;; would show this one there rather than close the window.
+      (set-window-prev-buffers window (seq-remove (lambda (entry) (eq (car entry) current))
+                                                  (window-prev-buffers window)))
+      (set-window-next-buffers window (remq current (window-next-buffers window)))
+      (bury-buffer current))))
 
 (defun devtools-sql-table--load ()
   "Load the details of this buffer's table and show them once they arrive."
@@ -405,11 +437,12 @@ With neither, the table is loading."
             "   "
             (devtools-sql-table--shadow
              (substitute-command-keys
-              "\\<devtools-sql-table-mode-map>\\[devtools-sql-table-visit]: describe the referenced table   \\[revert-buffer]: refresh   \\[quit-window]: quit")))))
+              "\\<devtools-sql-table-mode-map>\\[devtools-sql-table-visit]: describe the referenced table   \\[revert-buffer]: refresh   \\[devtools-sql-table-quit]: back or quit")))))
 
 (defvar-keymap devtools-sql-table-mode-map
   :parent special-mode-map
-  "RET" #'devtools-sql-table-visit)
+  "RET" #'devtools-sql-table-visit
+  "q" #'devtools-sql-table-quit)
 
 (define-derived-mode devtools-sql-table-mode special-mode "SQL Table"
   "The columns, keys and indexes of a table, see `devtools-sql-describe-table'.

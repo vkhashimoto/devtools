@@ -15,6 +15,7 @@
 (require 'devtools-sql)
 (require 'devtools-sql-schema)
 (require 'devtools-sql-history)
+(require 'devtools-sql-expand-region)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules

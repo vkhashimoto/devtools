@@ -204,6 +204,26 @@ Tables outside `public` are offered qualified (`sales.leads`).  Annotations show
 the column type, or whether a name is a table or a view.  Only tables your user
 can see in `information_schema` are listed.
 
+### expand-region
+
+With [expand-region](https://github.com/magnars/expand-region.el) installed,
+`er/expand-region` knows SQL's structure in every `sql-mode` buffer.  After
+words, names, strings and parentheses it selects the **item** (a list element or
+condition, between commas, `AND`/`OR`, `ON`/`USING` and clause keywords), the
+**clause** (`where ...`, `left join ... on ...`, `group by ...`), the
+**statement** (up to its `;`, without the comments above it), then the **block**
+`C-c C-c` runs, then the buffer.  From `customer_id`:
+
+```
+customer_id → o.customer_id → c.id = o.customer_id
+→ left join customers c on c.id = o.customer_id → the statement → the block
+```
+
+Items and clauses work inside parentheses too, so a subquery has its own.
+Keywords in strings and comments don't count, nor the `AND` of a `BETWEEN` or the
+`WITH` of `timestamp with time zone`.  `CASE ... END` is not treated as a unit.
+devtools doesn't load expand-region: the steps are added once it is loaded.
+
 The result buffer starts with the query that ran, collapsed to its first line
 and followed by where it is in its file; `TAB` shows the whole query (with SQL
 highlighting) or hides it again, and `RET` on it goes to the query in its file:

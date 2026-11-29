@@ -1749,4 +1749,117 @@
           (should (equal (devtools-test--file-text export-file)
                          "customer\nacme\nglobex\ninitech\n")))))))
 
+;;; expand-region
+
+(defconst devtools-test--er-sql
+  (concat "-- orders\n"
+          "select o.id, c.name, sum(o.total) as total -- with tax\n"
+          "from orders o\n"
+          "left join customers c on c.id = o.customer_id\n"
+          "where o.status = 'paid, from cart' and o.total between 10 and 20\n"
+          "  and o.id in (select order_id from items where qty > 1)\n"
+          "  and o.created_at::timestamp with time zone > now()\n"
+          "group by o.id, c.name;\n"
+          "select 2;\n"
+          "\n"
+          "select 3;\n"))
+
+(defun devtools-test--er (needle mark &optional region-end)
+  "In `devtools-test--er-sql', select from NEEDLE to REGION-END and call MARK.
+With no REGION-END, start from point at NEEDLE's start.  Return the
+text selected after, or nil if nothing was."
+  (with-temp-buffer
+    (insert devtools-test--er-sql)
+    (sql-mode)
+    (transient-mark-mode 1)
+    (goto-char (point-min))
+    (search-forward needle)
+    (goto-char (match-beginning 0))
+    (deactivate-mark)
+    (when region-end
+      (set-mark (+ (point) (length region-end)))
+      (activate-mark))
+    (let ((before (and (use-region-p) (cons (region-beginning) (region-end)))))
+      (funcall mark)
+      (when (and (use-region-p)
+                 (not (equal before (cons (region-beginning) (region-end)))))
+        (buffer-substring-no-properties (region-beginning) (region-end))))))
+
+(ert-deftest devtools-test-er-item ()
+  (should (equal (devtools-test--er "customer_id" #'devtools-sql-er-mark-item)
+                 "c.id = o.customer_id"))
+  ;; A separator inside a string is not one.
+  (should (equal (devtools-test--er "cart" #'devtools-sql-er-mark-item "cart")
+                 "o.status = 'paid, from cart'"))
+  ;; Up to the comment, not into it.
+  (should (equal (devtools-test--er "sum" #'devtools-sql-er-mark-item)
+                 "sum(o.total) as total"))
+  (should (equal (devtools-test--er "10" #'devtools-sql-er-mark-item)
+                 "o.total between 10 and 20"))
+  (should (equal (devtools-test--er "o.created_at" #'devtools-sql-er-mark-item)
+                 "o.created_at::timestamp with time zone > now()"))
+  ;; Inside parentheses, then around them once the inside is selected.
+  (should (equal (devtools-test--er "qty" #'devtools-sql-er-mark-item) "qty > 1"))
+  (should (equal (devtools-test--er "(select order_id" #'devtools-sql-er-mark-item
+                                    "(select order_id from items where qty > 1)")
+                 "o.id in (select order_id from items where qty > 1)"))
+  ;; A selected clause is not an item.
+  (should-not (devtools-test--er "left join" #'devtools-sql-er-mark-item
+                                 "left join customers c on c.id = o.customer_id")))
+
+(ert-deftest devtools-test-er-clause ()
+  (should (equal (devtools-test--er "customer_id" #'devtools-sql-er-mark-clause)
+                 "left join customers c on c.id = o.customer_id"))
+  (should (equal (devtools-test--er "c.name;" #'devtools-sql-er-mark-clause)
+                 "group by o.id, c.name"))
+  (should (equal (devtools-test--er "qty" #'devtools-sql-er-mark-clause) "where qty > 1"))
+  ;; The WHERE of the statement: neither the subquery's keywords, nor a
+  ;; keyword in a string, nor WITH in a type end it.
+  (should (string-prefix-p "where o.status"
+                           (devtools-test--er "'paid" #'devtools-sql-er-mark-clause)))
+  (should (string-suffix-p "with time zone > now()"
+                           (devtools-test--er "'paid" #'devtools-sql-er-mark-clause)))
+  ;; Spanning the subquery's clauses: the clause around the subquery.
+  (should (string-prefix-p "where o.status"
+                           (devtools-test--er "order_id" #'devtools-sql-er-mark-clause
+                                              "order_id from items where qty > 1"))))
+
+(ert-deftest devtools-test-er-statement-and-block ()
+  (let ((statement (devtools-test--er "customer_id" #'devtools-sql-er-mark-statement)))
+    ;; Without the comment above it, up to its ;.
+    (should (string-prefix-p "select o.id" statement))
+    (should (string-suffix-p "group by o.id, c.name;" statement)))
+  (should (equal (devtools-test--er "2;" #'devtools-sql-er-mark-statement) "select 2;"))
+  (let ((block (devtools-test--er "customer_id" #'devtools-sql-er-mark-block)))
+    (should (string-prefix-p "-- orders" block))
+    (should (string-suffix-p "select 2;" block)))
+  (should (equal (devtools-test--er "3;" #'devtools-sql-er-mark-block) "select 3;")))
+
+(ert-deftest devtools-test-er-expand-region ()
+  (skip-unless (require 'expand-region nil t))
+  (with-temp-buffer
+    (insert devtools-test--er-sql)
+    (sql-mode)
+    (transient-mark-mode 1)
+    (should (memq 'devtools-sql-er-mark-clause er/try-expand-list))
+    (should-not (memq 'er/mark-defun er/try-expand-list))
+    (goto-char (point-min))
+    (search-forward "customer_id")
+    (goto-char (match-beginning 0))
+    (let ((last-command nil)
+          (steps nil))
+      (dotimes (_ 8)
+        (setq this-command 'er/expand-region)
+        (let ((inhibit-message t)) (er/expand-region 1))
+        (setq last-command 'er/expand-region)
+        (let ((text (buffer-substring-no-properties (region-beginning) (region-end))))
+          (unless (equal text (car steps)) (push text steps))))
+      (setq steps (nreverse steps))
+      (should (equal (seq-take steps 5)
+                     '("customer" "customer_id" "o.customer_id" "c.id = o.customer_id"
+                       "left join customers c on c.id = o.customer_id")))
+      (should (string-prefix-p "select o.id" (nth 5 steps)))
+      (should (string-prefix-p "-- orders" (nth 6 steps)))
+      (should (string-suffix-p "select 2;" (nth 6 steps))))))
+
 ;;; devtools-test.el ends here

@@ -256,9 +256,27 @@ customer_id → o.customer_id → c.id = o.customer_id
 ```
 
 Items and clauses work inside parentheses too, so a subquery has its own.
-Keywords in strings and comments don't count, nor the `AND` of a `BETWEEN` or the
-`WITH` of `timestamp with time zone`.  `CASE ... END` is not treated as a unit.
-devtools doesn't load expand-region: the steps are added once it is loaded.
+
+`CASE ... END` is a unit too.  Outside, nothing in it splits an item or ends a
+clause, like parentheses.  Inside, it has its own steps: the item (between
+`CASE`, `WHEN`, `THEN`, `ELSE`, `END`, commas and `AND`/`OR`), the condition or
+result, the branch (`WHEN ... THEN ...` or `ELSE ...`), then the whole
+`CASE ... END`, then the item around it.  From `'paid'` in
+`case when o.status = 'paid' and o.total > 10 then 'ok' else 'no' end as label`:
+
+```
+'paid' → o.status = 'paid' → o.status = 'paid' and o.total > 10
+→ when o.status = 'paid' and o.total > 10 then 'ok' → case ... end
+→ case ... end as label → the clause → the statement → the block
+```
+
+A `CASE` nested in another, in parentheses, or holding them works the same; an
+`END` closes the last `CASE` still open.
+
+Keywords in strings, comments and `"quoted"` names don't count, nor after a dot
+(`t.end`), nor the `AND` of a `BETWEEN` or the `WITH` of
+`timestamp with time zone`.  devtools doesn't load expand-region: the steps are
+added once it is loaded.
 
 The result buffer starts with the query that ran, collapsed to its first line
 and followed by where it is in its file; `TAB` shows the whole query (with SQL

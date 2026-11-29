@@ -15,7 +15,8 @@
 ;; query at point (or the region) through devtools-server and shows the
 ;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-e
 ;; exports all of its rows to a file, see devtools-sql-export.el;
-;; C-c C-w copies it to another query file, of another environment say.
+;; C-c C-k cancels what the file is running; C-c C-w copies the query
+;; to another query file, of another environment say.
 
 ;;; Code:
 
@@ -760,22 +761,96 @@ OPERATION is the kind of change, see `add-variable-watcher'."
 
 ;;; Running queries
 
-(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer)
+(defvar devtools-sql--runs (make-hash-table :test #'equal)
+  "Runs that have not ended, by run id, for cancelling them.
+Each is a plist (:state STATE :source BUFFER).  STATE is `waiting'
+until the run is sent to the server, then `sent'; `cancelled' if it
+was cancelled while waiting, so it is not sent.  BUFFER is the query
+buffer that started it, or nil.")
+
+(defvar devtools-sql--run-count 0
+  "Number of run ids made so far.")
+
+(defconst devtools-sql--cancelled-error
+  '(:message "Cancelled before it started")
+  "The error of a run cancelled before it was sent to the server.")
+
+(defun devtools-sql-new-run-id (&optional source)
+  "Return the id of a new run, started from the query buffer SOURCE if any.
+Given as the :runId of `devtools-sql-server-run', it lets
+`devtools-sql-cancel-run' cancel the run."
+  (let ((id (format "r%d" (cl-incf devtools-sql--run-count))))
+    (puthash id (list :state 'waiting :source source) devtools-sql--runs)
+    id))
+
+(defun devtools-sql-cancel-run (id)
+  "Cancel the run ID; return nil if it has ended.
+A run the server has is cancelled there and ends with Postgres' error;
+one not sent yet is not sent."
+  (when-let* ((run (gethash id devtools-sql--runs)))
+    (pcase (plist-get run :state)
+      ('waiting (puthash id (plist-put run :state 'cancelled) devtools-sql--runs) t)
+      ('cancelled t)
+      ('sent (when (devtools-server-running-p)
+               (devtools-server-request "query/cancel" (list :runId id) #'ignore)
+               t)))))
+
+(defun devtools-sql--source-runs (buffer)
+  "Return the ids of the runs started from BUFFER that have not ended."
+  (let (ids)
+    (maphash (lambda (id run)
+               (when (eq (plist-get run :source) buffer)
+                 (push id ids)))
+             devtools-sql--runs)
+    ids))
+
+(defun devtools-sql-cancel ()
+  "Cancel the queries and exports this query file is running.
+That is the run on its session and the runs on the pool it started.  A
+cancelled query fails with Postgres' error, and a session in a
+transaction is left with a failed one, to roll back."
+  (interactive)
+  (let ((ids (seq-filter #'devtools-sql-cancel-run
+                         (devtools-sql--source-runs (current-buffer)))))
+    (unless ids
+      (user-error "No query of this file is running"))
+    (message "Cancelling %s..."
+             (if (cdr ids) (format "%d queries" (length ids)) "the query"))))
+
+(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id)
   "Run SQL on CONN in PROFILE through devtools-server.
 With SESSION-BUFFER, a query buffer, run on its session; else on the
-pool.  CALLBACK is called with the server's result and nil, or with nil
-and the error plist."
+pool.  RUN-ID, from `devtools-sql-new-run-id', lets the run be
+cancelled.  CALLBACK is called with the server's result and nil, or
+with nil and the error plist."
   (devtools-sql-server-run conn profile "query/execute"
-                           (list :sql sql :maxRows devtools-sql-result-max-rows)
+                           (append (list :sql sql :maxRows devtools-sql-result-max-rows)
+                                   (and run-id (list :runId run-id)))
                            callback session-buffer))
 
 (defun devtools-sql-server-run (conn profile method params callback &optional session-buffer)
   "Send METHOD with PARAMS, a query to run, about CONN in PROFILE.
 With SESSION-BUFFER, a query buffer, it runs on its session (PARAMS
-get its :session); else on the pool.  PARAMS get the :connection.
-CALLBACK is called with the server's result and nil, or with nil and
-the error plist."
-  (let ((id (devtools-sql--server-id conn profile)))
+get its :session); else on the pool.  PARAMS get the :connection.  A
+:runId in PARAMS, from `devtools-sql-new-run-id', lets
+`devtools-sql-cancel-run' cancel it.  CALLBACK is called with the
+server's result and nil, or with nil and the error plist."
+  (let* ((id (devtools-sql--server-id conn profile))
+         (run-id (plist-get params :runId))
+         (done callback)
+         (callback (lambda (result error)
+                     (when run-id
+                       (remhash run-id devtools-sql--runs))
+                     (funcall done result error)))
+         (send (lambda (params callback)
+                 (let ((run (and run-id (gethash run-id devtools-sql--runs))))
+                   (if (eq (plist-get run :state) 'cancelled)
+                       (funcall callback nil devtools-sql--cancelled-error)
+                     (when run-id
+                       (puthash run-id (plist-put run :state 'sent) devtools-sql--runs))
+                     (devtools-server-request method params callback))))))
+    (when (and run-id (not (gethash run-id devtools-sql--runs)))
+      (puthash run-id (list :state 'waiting) devtools-sql--runs))
     (devtools-server-ensure-open
      id (devtools-sql--server-params conn profile)
      (lambda (error)
@@ -788,13 +863,12 @@ the error plist."
             (if error
                 (progn (devtools-sql--note-session-run session-buffer nil nil error)
                        (funcall callback nil error))
-              (devtools-server-request
-               method (append (list :connection id :session session) params)
-               (lambda (result error)
-                 (devtools-sql--note-session-run session-buffer session result error)
-                 (funcall callback result error)))))))
+              (funcall send (append (list :connection id :session session) params)
+                       (lambda (result error)
+                         (devtools-sql--note-session-run session-buffer session result error)
+                         (funcall callback result error)))))))
         (t
-         (devtools-sql-server-request conn profile method params callback)))))))
+         (funcall send (append (list :connection id) params) callback)))))))
 
 (defun devtools-sql-execute (conn profile query &optional source use-session location)
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
@@ -808,7 +882,8 @@ statement is shown."
          (name (and source (buffer-local-value 'devtools-sql-query-name source))))
     (when (and session-buffer
                (buffer-local-value 'devtools-sql--session-busy session-buffer))
-      (user-error "The session is still running a query; %s runs on the pool instead"
+      (user-error "The session is still running a query; %s cancels it, %s runs on the pool instead"
+                  (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")
                   (substitute-command-keys "\\[universal-argument] \\[devtools-sql-run]")))
     ;; Fail before touching the result buffer if the server cannot start.
     (devtools-server)
@@ -823,13 +898,16 @@ statement is shown."
                    query name location))
           (target (if session-buffer 'session 'pool))
           (started (float-time))
-          (run (list 'run)))
+          (run (list 'run))
+          (run-id (devtools-sql-new-run-id source)))
       (with-current-buffer result
         (setq devtools-sql-result--info
               (thread-first devtools-sql-result--info
                             (plist-put :run run)
                             (plist-put :target target)
-                            (plist-put :source source))))
+                            (plist-put :source source))
+              devtools-sql-result--cancel-function
+              (lambda () (devtools-sql-cancel-run run-id))))
       (when session-buffer
         (with-current-buffer session-buffer
           (setq devtools-sql--session-busy t)))
@@ -867,7 +945,7 @@ statement is shown."
                                 conn profile name location query target started
                                 :rows (plist-get rows :totalRows) :commands commands
                                 :error (plist-get error :message)))))
-       session-buffer))))
+       session-buffer run-id))))
 
 (defun devtools-sql--result-run (conn profile &optional name)
   "Return the token of the latest run in a result buffer of CONN in PROFILE.
@@ -1085,6 +1163,7 @@ end.  You are left on the copy, in its file."
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
   "C-c C-e" #'devtools-sql-export-query
+  "C-c C-k" #'devtools-sql-cancel
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query)
 

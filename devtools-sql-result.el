@@ -14,6 +14,7 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
+;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result to a CSV or SQL file (devtools-sql-export.el)
 ;;   ?    menu with all of the above
 ;;
@@ -102,6 +103,11 @@ for instance); those are not detected."
   "Function called with no arguments to run the query again.")
 (put 'devtools-sql-result--rerun-function 'permanent-local t)
 
+(defvar-local devtools-sql-result--cancel-function nil
+  "Function called with no arguments to cancel the running query.
+It returns nil if the query has ended.")
+(put 'devtools-sql-result--cancel-function 'permanent-local t)
+
 (defvar-local devtools-sql-result--info nil
   "Plist describing the result: :connection :profile :name :sql :location
 :state :run
@@ -140,6 +146,7 @@ Return the buffer."
     (unless (local-variable-p 'devtools-sql-result--query-expanded)
       (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
     (setq devtools-sql-result--rerun-function rerun
+          devtools-sql-result--cancel-function nil
           devtools-sql-result--info (list :connection connection :profile profile
                                           :name name :sql sql :location location
                                           :state 'running))
@@ -148,6 +155,7 @@ Return the buffer."
       (devtools-sql-result--clear-overlays)
       (erase-buffer)
       (org-mode)
+      (devtools-sql-result-running-mode 1)
       (devtools-sql-result--insert-query)
       (insert (propertize "Running..." 'font-lock-face 'shadow)))
     (setq header-line-format '(:eval (devtools-sql-result--header-line))
@@ -185,6 +193,7 @@ the result's (SHOWN-ROWS . TOTAL-ROWS), or nil when it is no table."
                             (plist-put :shown-rows (car rows))
                             (plist-put :total-rows (cdr rows))))
         (set-buffer-modified-p nil)
+        (devtools-sql-result-running-mode -1)
         (devtools-sql-result-mode 1)))))
 
 (defun devtools-sql-result--insert-table (set)
@@ -748,6 +757,17 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
     (user-error "Not running again: the query may change data; run it from its file instead"))
    (t (funcall devtools-sql-result--rerun-function))))
 
+(defun devtools-sql-result-cancel ()
+  "Cancel the query this result buffer is waiting for.
+It fails with Postgres' error, which the buffer then shows; a session
+in a transaction is left with a failed one, to roll back."
+  (interactive)
+  (unless (and (eq (plist-get devtools-sql-result--info :state) 'running)
+               devtools-sql-result--cancel-function
+               (funcall devtools-sql-result--cancel-function))
+    (user-error "No query is running for this result"))
+  (message "Cancelling the query..."))
+
 ;;; Menu
 
 (defun devtools-sql-result--copy-null-description ()
@@ -795,6 +815,7 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
     ("RET" "Go to the query in its file" devtools-sql-result-visit-query)
     ("g" "Run again" devtools-sql-result-rerun
      :if (lambda () devtools-sql-result-allow-rerun))
+    ("k" "Cancel the running query" devtools-sql-result-cancel)
     ("q" "Close window" quit-window)]])
 
 ;;; Mode
@@ -820,6 +841,7 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
   "H" #'devtools-sql-result-toggle-copy-header
   "D" #'devtools-sql-result-set-copy-delimiter
   "g" #'devtools-sql-result-rerun
+  "k" #'devtools-sql-result-cancel
   "q" #'quit-window)
 
 (define-minor-mode devtools-sql-result-mode
@@ -844,6 +866,16 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
         ;; Keeps the marked-cell count current after every command.
         (add-hook 'post-command-hook #'force-mode-line-update nil t))
     (remove-hook 'post-command-hook #'force-mode-line-update t)))
+
+(defvar-keymap devtools-sql-result-running-mode-map
+  "?" #'devtools-sql-result-dispatch
+  "k" #'devtools-sql-result-cancel)
+
+;; `devtools-sql-result-mode' is off until the result arrives, as its
+;; keys need the table.
+(define-minor-mode devtools-sql-result-running-mode
+  "Keys of a result buffer while its query runs, to cancel it."
+  :keymap devtools-sql-result-running-mode-map)
 
 (provide 'devtools-sql-result)
 ;;; devtools-sql-result.el ends here

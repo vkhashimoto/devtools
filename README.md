@@ -151,6 +151,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
+| `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
@@ -173,12 +174,18 @@ the last one is shown.
   transactions carry over between runs, like a psql session; the header lines
   show "in transaction" or "transaction failed", so an open transaction on
   prod is hard to miss.  A session runs one query at a time: while it is busy,
-  `C-c C-c` refuses and `C-u C-c C-c` runs on the pool instead.  If the server
+  `C-c C-c` refuses and `C-u C-c C-c` runs on the pool instead, or `C-c C-k`
+  cancels it.  If the server
   stops, the session and its state are gone; the next run says so and starts
   a new one.
 - **Pool**: each run borrows a connection, which is reset (`DISCARD ALL`)
   before going back, so `SET`, temp tables and read-only changes last for that
   run only, and a transaction left open is rolled back.
+
+`C-c C-k` in a query file, or `k` in its result buffer, cancels a running query:
+Postgres stops the statement, which fails with "canceling statement due to user
+request".  The connection stays, so a session keeps its temp tables and `SET`
+changes; a transaction it was in is left failed, for you to roll back.
 
 ### When the profile or password changes
 
@@ -306,6 +313,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `D`       | Choose the delimiter between copied cells                     |
 | `e`       | Export the result to a file; `C-u e`: only the rows fetched   |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
+| `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
 | `TAB`     | Show or hide the whole query                                  |
 | `RET`     | On the query: go to it in its file                            |
 | `q`       | Close the window                                              |
@@ -335,7 +343,7 @@ writes the rows to the file as they arrive (`query/export`), so they never pass
 through Emacs.  `devtools-sql-result-max-rows` does not apply, a `LIMIT` in the
 query does.  The server writes a temporary file next to the target and renames
 it once the query succeeded: a failed run, or one with no statement returning
-rows, leaves the file as it was.
+rows, leaves the file as it was; so does cancelling it with `C-c C-k`.
 
 From a result buffer that holds all rows, Emacs writes them as they are.  One
 that holds only the first rows runs the query again through `query/export`, on
@@ -392,8 +400,9 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `session/open`     | Open a session on a connection: a connection of its own, with the pool's settings |
 | `session/close`    | Close a session                                            |
 | `session/state`    | What a session holds: transaction state, SET changes, temp tables, prepared statements, cursors, LISTEN channels, advisory locks |
-| `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions |
-| `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus` |
+| `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions.  An optional `runId`, chosen by the client, lets `query/cancel` stop it |
+| `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
+| `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
 
 Errors carry Postgres' SQLSTATE, detail, hint and position in `data` (and

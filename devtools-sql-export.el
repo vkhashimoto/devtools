@@ -13,6 +13,9 @@
 ;;            `devtools-sql-result-allow-rerun' allows it; C-u e exports
 ;;            the rows already fetched instead
 ;;
+;; C-c C-k in the query file the export came from cancels it, leaving
+;; the file as it was.
+;;
 ;; Running the query for an export, devtools-server writes the file
 ;; itself (query/export), so the rows never come to Emacs; it writes the
 ;; rows of the last statement that returns rows.  Rows a result buffer
@@ -219,7 +222,8 @@ file's name, and LOCATION, where SQL is in it (see
         (started (float-time)))
     (when (and session-buffer
                (buffer-local-value 'devtools-sql--session-busy session-buffer))
-      (user-error "The session is still running a query; export when it is done"))
+      (user-error "The session is still running a query; export when it is done, or cancel it with %s"
+                  (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")))
     (devtools-server)
     (setq conn (devtools-sql--current-connection conn profile))
     (devtools-sql--refresh-connection conn profile)
@@ -230,7 +234,8 @@ file's name, and LOCATION, where SQL is in it (see
     (pcase-let ((`(,kind ,file ,table) target))
       (devtools-sql-server-run
        conn profile "query/export"
-       (append (list :sql sql :format kind :file file)
+       (append (list :sql sql :format kind :file file
+                     :runId (devtools-sql-new-run-id (and (buffer-live-p source) source)))
                (and table (list :table table)))
        (lambda (response error)
          (when (buffer-live-p session-buffer)

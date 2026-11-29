@@ -33,7 +33,8 @@ type exportResult struct {
 // it and renames it only once every statement succeeded, so a failed
 // run leaves params.File as it was.  It runs on params.Session when
 // given, else on a connection from the pool.  query/cancel with
-// params.RunID cancels it.
+// params.RunID cancels it, and params.TimeoutMs limits it, as for
+// query/execute.
 func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
@@ -44,8 +45,12 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 		Table      string `json:"table"`
 		Result     int    `json:"result"`
 		RunID      string `json:"runId"`
+		TimeoutMs  int64  `json:"timeoutMs"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if err := checkTimeout(params.TimeoutMs); err != nil {
 		return nil, err
 	}
 	ctx, done := s.startRun(ctx, params.RunID)
@@ -77,9 +82,11 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 
 	var result exportResult
 	tx, err := s.run(ctx, params.Connection, params.Session, func(conn *pgx.Conn) error {
+		ctx, cancel := withTimeout(ctx, params.TimeoutMs)
+		defer cancel()
 		var err error
 		result, err = writeExport(ctx, conn, params.SQL, tmp, params.Format, params.Table, params.Result)
-		return err
+		return timeoutError(ctx, err, params.TimeoutMs)
 	})
 	if err != nil {
 		return nil, err

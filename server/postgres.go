@@ -227,7 +227,8 @@ type executeResult struct {
 // skipping the first skipRows of each: a client showing those already
 // asks only for the next ones.  It runs on params.Session when given,
 // else on a connection from the pool.  query/cancel with params.RunID
-// cancels it.
+// cancels it.  With params.TimeoutMs, the statements are cancelled once
+// they have run that long.
 func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
@@ -236,8 +237,12 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 		MaxRows    int    `json:"maxRows"`
 		SkipRows   int    `json:"skipRows"`
 		RunID      string `json:"runId"`
+		TimeoutMs  int64  `json:"timeoutMs"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if err := checkTimeout(params.TimeoutMs); err != nil {
 		return nil, err
 	}
 	ctx, done := s.startRun(ctx, params.RunID)
@@ -250,9 +255,12 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 	}
 	var result executeResult
 	tx, err := s.run(ctx, params.Connection, params.Session, func(conn *pgx.Conn) error {
+		// The timeout counts from here, not while waiting for a connection.
+		ctx, cancel := withTimeout(ctx, params.TimeoutMs)
+		defer cancel()
 		var err error
 		result, err = runQuery(ctx, conn, params.SQL, params.MaxRows, params.SkipRows)
-		return err
+		return timeoutError(ctx, err, params.TimeoutMs)
 	})
 	if err != nil {
 		return nil, err

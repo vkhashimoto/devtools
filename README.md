@@ -185,8 +185,53 @@ select * from invoices where customer = :customer and issued >= now() - interval
   that, even after the file changed or a value was unbound.  The history also
   keeps the text as written, for `RET` to find it in the file.
 
-`--@@ name = value` lines are reserved for settings of devtools itself, kept
-apart from parameters so that a setting and a parameter can share a name.
+`--@@ name = value` lines are settings of devtools itself, kept apart from
+parameters so that a setting and a parameter can share a name.  The one setting
+so far is `timeout`, below.
+
+**Timeouts** stop a query that runs too long.  The timeout of a run is, from
+the strongest:
+
+1. the one typed for that run with `C-c C-t`, which asks
+   `Timeout for this run (default 30s): ` (the default being the one that would
+   apply otherwise) and runs the query at point, or the region, once, as
+   `C-c C-c` would (`C-u C-c C-t` for the pool);
+2. a `--@@ timeout = 10min` line, scoped like a parameter: for the queries below
+   it in the file, or for its `--#`…`--!` block only;
+3. the connection's `:statement-timeout`, in its plist under `:postgres`;
+4. the environment's `:statement-timeout`, in its profile (see
+   [Customizing](#customizing));
+5. otherwise, no limit.
+
+A value is a duration as Postgres writes them, `500ms`, `30s`, `10min`, `2h`
+or `1d`, or a number of seconds (`30`).  `0` or `none` means no limit, at any of
+these levels: `--@@ timeout = none` lifts the environment's limit for the
+queries below it, as `:statement-timeout "none"` does for one connection.  An
+invalid value stops the run before anything is sent (or asked, for an export).
+
+```sql
+--@@ timeout = 2min
+select * from orders where ...;
+
+--# Yearly report: takes a while
+--@@ timeout = 1h
+select ...
+--!
+```
+
+The timeout applies to `C-c C-c`, `C-c C-t`, `C-c C-e`, and to what runs again:
+`g` and `e` in a result buffer, and the history's `r` and `e`, repeat the
+timeout the run had, even if the file or profile changed since.
+`devtools-sql-run-string` uses the connection's or environment's.  The result
+buffer's header line shows it (`session  timeout 30s`), and the history keeps
+it.
+
+Once the time is up, devtools-server has Postgres cancel the statement, as
+`C-c C-k` does, so the connection stays: a session keeps its temp tables and
+`SET` changes, and a transaction it was in is left failed, for you to roll back.
+The error says it was the timeout: `canceling statement due to statement timeout
+(devtools timeout 30s)`.  Nothing is `SET` on the session for this, so its
+`statement_timeout` stays as you left it.
 
 A bar beside the lines of the query at point shows what would run, in the
 environment's color (red in production unless set otherwise, see `:color`
@@ -203,6 +248,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session; on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
+| `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
@@ -492,8 +538,8 @@ session or pool, and only if `g` could run it (`devtools-sql-result-allow-rerun`
 
 With `devtools-mode` on, every query run (`C-c C-c`, `g`,
 `devtools-sql-run-string`) and every export is recorded: when, where (environment,
-datasource, query file and line, session or pool), how long, how many rows, the
-statements' command tags or the error, the query itself and, for exports, the
+datasource, query file and line, session or pool), how long, its timeout, how
+many rows, the statements' command tags or the error, the query itself and, for exports, the
 format, file and table.  `C-c d h` lists them, newest first, in `*SQL History*`:
 
 | Key   | Action                                                              |
@@ -513,7 +559,8 @@ format, file and table.  `C-c d h` lists them, newest first, in `*SQL History*`:
 | `?`   | Menu with all of the above                                          |
 
 `r` and `e` run only what `g` would (`devtools-sql-result-allow-rerun`): by
-default, not a query that may change data; `RET` takes you to it instead.
+default, not a query that may change data; `RET` takes you to it instead.  They
+run with the timeout the entry had, if any (`v` shows it).
 
 In the buffer `v` opens, `RET` goes to the query in its file and `n` / `p` (or `M-n` / `M-p`)
 show the next (older) / previous (newer) entry of the list, filters included;
@@ -577,6 +624,17 @@ The server's own log is in `*devtools-server stderr*`.
   in the background of their `:face` (its foreground if it has none); the others
   stay plain.  Only `:production` makes an environment production
   (read-only sessions, the red `production` tag when picking one); colors don't.
+
+  `:statement-timeout` limits how long a query of the environment may run, and
+  the same key in a connection plist overrides it for that connection (`0` or
+  `"none"` there: no limit); a `--@@ timeout` line or `C-c C-t` overrides both
+  (see Timeouts under [Keys](#keys)):
+
+  ```elisp
+  (prod :production t :statement-timeout "30s"
+        :postgres ((:name "app" ...)
+                   (:name "warehouse" :statement-timeout "10min" ...)))
+  ```
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-sql-read-only-in-production`: production sessions start read-only.
 - `devtools-sql-query-files-use-session`: query files run on a session (default) or the pool.

@@ -7,13 +7,14 @@
 ;;
 ;;   C-c C-e  in a query file: run the query at point (or the region)
 ;;            and export all of its rows; no result buffer is involved.
-;;            Its parameters are replaced as for C-c C-c
+;;            Its parameters are replaced, and its timeout applies, as
+;;            for C-c C-c
 ;;   e        in a result buffer: export the result at point (on the
 ;;            query, the last one with rows), as if it were alone.  When
 ;;            it shows only the first `devtools-sql-result-max-rows'
-;;            rows, the query runs again for all of them, if
-;;            `devtools-sql-result-allow-rerun' allows it; C-u e exports
-;;            the rows already fetched instead
+;;            rows, the query runs again for all of them, with the
+;;            timeout it ran with, if `devtools-sql-result-allow-rerun'
+;;            allows it; C-u e exports the rows already fetched instead
 ;;
 ;; C-c C-k in the query file the export came from cancels it, leaving
 ;; the file as it was.
@@ -216,14 +217,16 @@ RESULT is the number of the statement whose rows are exported, if one."
     (append (list :format kind :file file :table table)
             (and result (list :result result)))))
 
-(defun devtools-sql-export--run (conn profile sql target &optional source use-session name location result)
+(defun devtools-sql-export--run (conn profile sql target &optional source use-session name location
+                                       result timeout)
   "Run SQL on CONN in PROFILE and have devtools-server export its rows.
 The server writes all rows of the last statement that returns rows to
 the file of TARGET, (FORMAT FILE TABLE), or of statement RESULT (from
 1) when given.  With USE-SESSION, run on the session of SOURCE, a query
 buffer; else on the pool.  NAME, the query file's name, and LOCATION,
 where SQL is in it (see `devtools-sql-execute'), are recorded in
-`devtools-sql-run-functions'."
+`devtools-sql-run-functions'.  TIMEOUT, in milliseconds, stops the
+query once it has run that long; nil means no limit."
   (let ((session-buffer (and use-session (buffer-live-p source) source))
         (started (float-time)))
     (when (and session-buffer
@@ -243,7 +246,8 @@ where SQL is in it (see `devtools-sql-execute'), are recorded in
        (append (list :sql sql :format kind :file file
                      :runId (devtools-sql-new-run-id (and (buffer-live-p source) source)))
                (and table (list :table table))
-               (and result (list :result result)))
+               (and result (list :result result))
+               (and timeout (list :timeoutMs timeout)))
        (lambda (response error)
          (when (buffer-live-p session-buffer)
            (with-current-buffer session-buffer
@@ -266,6 +270,7 @@ where SQL is in it (see `devtools-sql-execute'), are recorded in
                                 :rows (and (eq (plist-get response :exported) t)
                                            (plist-get response :rows))
                                 :commands commands :error (plist-get error :message)
+                                :timeout timeout
                                 :export (devtools-sql-export--entry-export target result)))))
        session-buffer))))
 
@@ -279,7 +284,8 @@ or on the pool with a prefix argument OTHER, the same way.  TARGET is
 \(FORMAT FILE TABLE): `csv' or `sql', the file to write and, for `sql',
 the table of the INSERT statements, asked for interactively.
 Parameters set in the file are replaced first, as for `devtools-sql-run';
-if one has no value, nothing is asked and nothing runs."
+if one has no value, nothing is asked and nothing runs.  The timeout
+that applies stops it, see `devtools-sql-query-timeout'."
   (interactive
    (progn
      (unless devtools-sql-connection
@@ -288,6 +294,8 @@ if one has no value, nothing is asked and nothing runs."
                   (query (devtools-sql-resolve-query start end)))
        (when (string-empty-p query)
          (user-error "No query at point"))
+       ;; An invalid timeout stops it before any question.
+       (devtools-sql-query-timeout start end)
        (list start end
              (devtools-sql-export--read-target
               devtools-sql-connection devtools-sql-profile devtools-sql-query-name query
@@ -296,14 +304,16 @@ if one has no value, nothing is asked and nothing runs."
              current-prefix-arg))))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (let ((query (devtools-sql-resolve-query start end)))
+  (let ((query (devtools-sql-resolve-query start end))
+        (timeout (devtools-sql-query-timeout start end)))
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
                               (current-buffer) (devtools-sql--use-session-p other)
                               devtools-sql-query-name
-                              (devtools-sql--query-location start end query))))
+                              (devtools-sql--query-location start end query)
+                              nil timeout)))
 
 (defun devtools-sql-export--result-number ()
   "Return the number (from 1) of the result `devtools-sql-export-result' exports.
@@ -370,7 +380,8 @@ FETCHED non-nil means only the rows already fetched are wanted."
 With several results, that is the one point is in; on the query, the
 last one with rows.  Each behaves as if it were alone in the buffer:
 when the buffer holds only its first rows, the query runs again, on
-the same session or pool, and that result's rows are all written;
+the same session or pool and with the same timeout, and that result's
+rows are all written;
 `devtools-sql-result-allow-rerun' says which queries may run again.
 With a prefix argument FETCHED, only the rows already fetched are
 exported.  TARGET is as for `devtools-sql-export-query'."
@@ -406,7 +417,8 @@ exported.  TARGET is as for `devtools-sql-export-query'."
                                 (plist-get info :source)
                                 (eq (plist-get info :target) 'session)
                                 (plist-get info :name) (plist-get info :location)
-                                number))))
+                                number
+                                (plist-get info :timeout)))))
 
 (provide 'devtools-sql-export)
 ;;; devtools-sql-export.el ends here

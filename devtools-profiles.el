@@ -23,6 +23,13 @@ An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
   :face        a face, or face attributes such as (:foreground \"white\"
                :background \"purple\"), for its name instead of :color.
   :postgres    list of connection plists, see `devtools-sql-connect'.
+  :statement-timeout
+               how long a query may run before it is cancelled: a
+               duration such as \"500ms\", \"30s\", \"10min\" or \"2h\",
+               or a number of seconds.  A connection plist's own
+               :statement-timeout overrides it (0 or \"none\" there for
+               no limit), and a --@@ timeout line in a query file
+               overrides both, see `devtools-sql-query-timeout'.
 
 Without :color or :face, the name uses `devtools-profile', or
 `devtools-production' in production."

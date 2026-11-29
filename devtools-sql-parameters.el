@@ -30,10 +30,11 @@
 ;;   or the buffer goes.  Every query referring to it uses that value.
 ;; - A block's own lines win over what is bound.
 ;;
-;; `--@@ NAME = VALUE' lines are settings rather than parameters (such
-;; as a statement timeout), kept apart so that a setting and a
-;; parameter can share a name; they apply from outside blocks too.
-;; `devtools-sql-query-settings' returns either kind for a query.
+;; `--@@ NAME = VALUE' lines are settings rather than parameters, kept
+;; apart so that a setting and a parameter can share a name; they apply
+;; from outside blocks too.  `devtools-sql-query-settings' returns
+;; either kind for a query.  The one setting so far is `timeout', see
+;; `devtools-sql-query-timeout'.
 
 ;;; Code:
 

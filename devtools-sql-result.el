@@ -116,6 +116,8 @@ for instance); those are not detected."
 
 (defvar devtools-sql-result-mode)
 
+(declare-function devtools-sql-format-timeout "devtools-sql" (ms))
+
 (defvar-local devtools-sql-result--rerun-function nil
   "Function that runs the query again.
 With no argument, it keeps the row limit of the run it repeats; with a
@@ -132,6 +134,7 @@ It returns nil if the query has ended.")
 :state :run
 :target (`session' or `pool') :source (the query buffer) :tx :elapsed
 :max-rows (the most rows of each result the run asked for)
+:timeout (the run's timeout in milliseconds, nil for none)
 :statements :shown-rows :total-rows (of the last result)
 :results (every statement's result set, a list, as the server sent them)
 :result (the last result set with rows, one of :results)
@@ -411,12 +414,14 @@ ELAPSED is in seconds."
              (concat (funcall off "  session")
                      (pcase (plist-get info :tx)
                        ("transaction" (propertize " · in transaction" 'face 'warning))
-                       ("failed" (propertize " · transaction failed" 'face 'error))))))))
+                       ("failed" (propertize " · transaction failed" 'face 'error)))))))
+         (timeout (when-let* ((ms (plist-get info :timeout)))
+                    (funcall off (format "  timeout %s" (devtools-sql-format-timeout ms))))))
     (concat
      (devtools-profile-label (plist-get info :profile))
      " " (plist-get connection :name)
      (when-let* ((name (plist-get info :name))) (concat "/" name))
-     "  " summary target
+     "  " summary target timeout
      (when (and devtools-sql-result-mode
                 (> (or (cdr devtools-sql-result--table-size) 0) 0))
        (let* ((marks (devtools-sql-result--table-marks devtools-sql-result--current))

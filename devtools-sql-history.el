@@ -19,8 +19,9 @@
 ;;
 ;; r and e run only what `g' in a result buffer would run again, see
 ;; `devtools-sql-result-allow-rerun'.  They run the query as it ran, its
-;; parameters replaced (see `devtools-sql-resolve-query'); the entry
-;; also keeps the query as written in its file, for RET to find it.
+;; parameters replaced (see `devtools-sql-resolve-query') and with the
+;; timeout it had; the entry also keeps the query as written in its
+;; file, for RET to find it.
 ;;
 ;; In the buffer v opens, RET goes to the query in its file, and n/p (or M-n/M-p)
 ;; show the next/previous entry of the list, moving the list along.
@@ -316,18 +317,21 @@ were replaced); if it changed since, the line it was on."
 (defun devtools-sql-history-run (entry)
   "Run the query of ENTRY again, from its file if it came from one.
 It runs on that file's session if it ran on a session, else on the pool.
-The query runs as it ran, with the parameter values it had then."
+The query runs as it ran, with the parameter values and the timeout it
+had then."
   (interactive (list (devtools-sql-history--entry)))
   (devtools-sql-history--check-rerun entry)
   (let* ((conn (devtools-sql-history--connection entry))
          (source (devtools-sql-history--source entry conn)))
     (devtools-sql-execute conn (plist-get entry :profile) (plist-get entry :sql)
                           source (and source (eq (plist-get entry :target) 'session))
-                          (devtools-sql-history--location entry))))
+                          (devtools-sql-history--location entry)
+                          nil nil (plist-get entry :timeout))))
 
 (defun devtools-sql-history-export-again (entry)
   "Export ENTRY's query again, to the same file, format and table.
-The query runs again for all its rows, as `devtools-sql-export-query'."
+The query runs again for all its rows, as `devtools-sql-export-query',
+with the timeout it had."
   (interactive (list (devtools-sql-history--entry)))
   (let ((export (or (plist-get entry :export) (user-error "This entry is not an export"))))
     (devtools-sql-history--check-rerun entry)
@@ -342,7 +346,8 @@ The query runs again for all its rows, as `devtools-sql-export-query'."
                                 source (and source (eq (plist-get entry :target) 'session))
                                 (plist-get entry :name) (devtools-sql-history--location entry)
                                 ;; The same result of several, if one was picked.
-                                (plist-get export :result)))))
+                                (plist-get export :result)
+                                (plist-get entry :timeout)))))
 
 (defun devtools-sql-history-open-export (entry)
   "Open the file ENTRY exported to."
@@ -399,6 +404,8 @@ The query runs again for all its rows, as `devtools-sql-export-query'."
                                   (_ "nothing ran: rows of the result buffer")))
         (funcall field "Elapsed" (when-let* ((elapsed (plist-get entry :elapsed)))
                                    (format "%.2fs" elapsed)))
+        (funcall field "Timeout" (when-let* ((timeout (plist-get entry :timeout)))
+                                   (devtools-sql-format-timeout timeout)))
         (funcall field "Rows" (when-let* ((rows (plist-get entry :rows))) (number-to-string rows)))
         (funcall field "Statements" (when-let* ((commands (plist-get entry :commands)))
                                       (string-join commands ", ")))

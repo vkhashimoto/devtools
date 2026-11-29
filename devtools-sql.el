@@ -6,7 +6,8 @@
 ;;
 ;;   (:name "app" :host "localhost" :port 5432 :user "dev" :database "app")
 ;;
-;; Optional :read-only overrides `devtools-sql-read-only-in-production'.
+;; Optional :read-only overrides `devtools-sql-read-only-in-production',
+;; and :statement-timeout the environment's (see `devtools-profiles').
 ;; Passwords come from auth-source (~/.authinfo.gpg), matched on host,
 ;; port and user.  Without one, psql asks for it in the minibuffer.
 ;;
@@ -18,8 +19,13 @@
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
 ;; describes the table at point, see devtools-sql-table.el.
-;; Parameters set in the file (--@ name = value, or DBeaver's @set) are
-;; replaced before a query runs, see devtools-sql-parameters.el.
+;; Parameters (:name, set with @set or --@ lines) are replaced before a
+;; query runs, see devtools-sql-parameters.el.
+;;
+;; A run stops after its timeout, if it has one, see
+;; `devtools-sql-query-timeout': a --@@ timeout = 10min line in the
+;; file, else the connection's or environment's :statement-timeout.
+;; C-c C-t runs the query at point once with a timeout typed in.
 
 ;;; Code:
 
@@ -514,7 +520,8 @@ file) :file and :line (from LOCATION, where SQL is in its file, if it
 came from one) :sql (SQL, as it ran) :target (TARGET, `session' or
 `pool', nil when nothing ran) :elapsed (seconds since STARTED), then
 PROPS: :rows (rows of the last statement that returned rows, nil if
-none) :commands (command tags) :error (its message, on failure) and,
+none) :commands (command tags) :error (its message, on failure)
+:timeout (the run's timeout in milliseconds, left out when nil) and,
 for an export, :export, a plist (:format :file :table).  When the
 query as written in its file differs from SQL (parameters replaced,
 see `devtools-sql-resolve-query'), :file-sql has it, from LOCATION's
@@ -525,7 +532,9 @@ see `devtools-sql-resolve-query'), :file-sql has it, from LOCATION's
                 :elapsed (and target (- (float-time) started)))
           (when-let* ((text (plist-get location :text)))
             (list :file-sql text))
-          props))
+          (cl-loop for (key value) on props by #'cddr
+                   unless (and (eq key :timeout) (null value))
+                   append (list key value))))
 
 (defun devtools-sql--server-settings (conn profile)
   "Return the server's connection settings for CONN in PROFILE.
@@ -771,6 +780,89 @@ OPERATION is the kind of change, see `add-variable-watcher'."
     ;; Watchers run before the new value is in place.
     (run-at-time 0 nil #'devtools-sql--report-profile-changes)))
 
+;;; Timeouts
+
+(defconst devtools-sql--timeout-units
+  '(("ms" . 1) ("s" . 1000) ("min" . 60000) ("h" . 3600000) ("d" . 86400000))
+  "Units of a timeout as Postgres writes them, in milliseconds.")
+
+(defun devtools-sql-parse-timeout (value &optional where)
+  "Return the timeout VALUE in milliseconds, or nil for no limit.
+VALUE is a duration as Postgres writes them, such as \"500ms\",
+\"30s\", \"10min\", \"2h\" or \"1d\", or a number of seconds, as a
+number or a string.  0, \"none\" and nil mean no limit.  Signal a
+`user-error' if VALUE is none of these, saying it came from WHERE,
+such as \"--@@ timeout\"."
+  (let ((text (string-trim (format "%s" (or value 0))))
+        (case-fold-search t))
+    (cond
+     ((string-equal-ignore-case text "none") nil)
+     ((string-match "\\`\\([0-9]+\\(?:\\.[0-9]*\\)?\\|\\.[0-9]+\\)[ \t]*\\([[:alpha:]]*\\)\\'" text)
+      (let* ((number (string-to-number (match-string 1 text)))
+             (unit (match-string 2 text))
+             (factor (if (string-empty-p unit)
+                         1000
+                       (cdr (assoc-string unit devtools-sql--timeout-units t))))
+             (ms (and factor (round (* number factor)))))
+        (cond ((null factor) (devtools-sql--bad-timeout text where))
+              ((zerop number) nil)
+              ((< ms 1) (devtools-sql--bad-timeout text where))
+              (t ms))))
+     (t (devtools-sql--bad-timeout text where)))))
+
+(defun devtools-sql--bad-timeout (text where)
+  "Signal a `user-error' for the invalid timeout TEXT, from WHERE."
+  (user-error "Invalid timeout `%s'%s: use a duration such as 500ms, 30s, 10min or 2h, a number of seconds, or 0 or none for no limit"
+              text (if where (format " (%s)" where) "")))
+
+(defun devtools-sql-format-timeout (ms)
+  "Return the timeout MS, in milliseconds, as text: 500ms, 30s, 10min, 2h.
+The largest unit that divides it is used, as devtools-server does.
+Nil, no limit, is \"none\"."
+  (if (null ms)
+      "none"
+    (or (seq-some (pcase-lambda (`(,name . ,factor))
+                    (and (zerop (% ms factor)) (format "%d%s" (/ ms factor) name)))
+                  '(("h" . 3600000) ("min" . 60000) ("s" . 1000)))
+        (format "%dms" ms))))
+
+(defun devtools-sql--default-timeout (conn profile)
+  "Return the timeout of runs on CONN in PROFILE, in milliseconds, or nil.
+That is the :statement-timeout of CONN, as PROFILE defines it now, else
+PROFILE's; 0, \"none\" or nil in CONN means no limit, whatever PROFILE says."
+  ;; Not `devtools-env': a profile gone from the profiles has no timeout,
+  ;; and the run reports it is gone.
+  (let* ((plist (cdr (assq profile devtools-profiles)))
+         (conn (or (seq-find (lambda (c) (equal (plist-get c :name) (plist-get conn :name)))
+                             (plist-get plist :postgres))
+                   conn)))
+    (if (plist-member conn :statement-timeout)
+        (devtools-sql-parse-timeout (plist-get conn :statement-timeout)
+                                    (format ":statement-timeout of %s/%s"
+                                            profile (plist-get conn :name)))
+      (devtools-sql-parse-timeout (plist-get plist :statement-timeout)
+                                  (format ":statement-timeout of %s" profile)))))
+
+(defun devtools-sql-query-timeout (start end)
+  "Return the timeout of the query between START and END, or nil for none.
+It is in milliseconds.  A --@@ timeout = VALUE line that applies to the
+query (see `devtools-sql-query-settings') wins; else the connection's
+:statement-timeout, else its environment's.  Signal a `user-error' if
+the value that applies is not a timeout, see `devtools-sql-parse-timeout'."
+  (if-let* ((setting (assoc-string "timeout" (devtools-sql-query-settings start end 'setting) t)))
+      (devtools-sql-parse-timeout (cdr setting) "--@@ timeout")
+    (devtools-sql--default-timeout devtools-sql-connection devtools-sql-profile)))
+
+(defun devtools-sql--read-timeout (default)
+  "Ask for the timeout of a run, offering DEFAULT, in milliseconds or nil.
+Return it in milliseconds, or 0 for no limit."
+  (let ((answer (read-string (format-prompt "Timeout for this run"
+                                            (devtools-sql-format-timeout default)))))
+    (or (if (string-blank-p answer)
+            default
+          (devtools-sql-parse-timeout answer))
+        0)))
+
 ;;; Running queries
 
 (defvar devtools-sql--runs (make-hash-table :test #'equal)
@@ -829,18 +921,21 @@ transaction is left with a failed one, to roll back."
     (message "Cancelling %s..."
              (if (cdr ids) (format "%d queries" (length ids)) "the query"))))
 
-(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id max-rows skip-rows)
+(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id
+                                          max-rows skip-rows timeout)
   "Run SQL on CONN in PROFILE through devtools-server.
 With SESSION-BUFFER, a query buffer, run on its session; else on the
 pool.  RUN-ID, from `devtools-sql-new-run-id', lets the run be
 cancelled.  The server sends at most MAX-ROWS rows of each result, by
 default `devtools-sql-result-max-rows', after its first SKIP-ROWS.
-CALLBACK is called with the server's result and nil, or with nil and
-the error plist."
+TIMEOUT, in milliseconds, has the server cancel it once it has run
+that long.  CALLBACK is called with the server's result and nil, or
+with nil and the error plist."
   (devtools-sql-server-run conn profile "query/execute"
                            (append (list :sql sql :maxRows (or max-rows devtools-sql-result-max-rows))
                                    (and skip-rows (> skip-rows 0) (list :skipRows skip-rows))
-                                   (and run-id (list :runId run-id)))
+                                   (and run-id (list :runId run-id))
+                                   (and timeout (list :timeoutMs timeout)))
                            callback session-buffer))
 
 (defun devtools-sql-server-run (conn profile method params callback &optional session-buffer)
@@ -885,7 +980,8 @@ server's result and nil, or with nil and the error plist."
         (t
          (funcall send (append (list :connection id) params) callback)))))))
 
-(defun devtools-sql-execute (conn profile query &optional source use-session location max-rows skip-rows)
+(defun devtools-sql-execute (conn profile query &optional source use-session location
+                                   max-rows skip-rows timeout)
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
@@ -893,9 +989,10 @@ the pool.  LOCATION, a plist (:file :line :marker :text), is where
 QUERY is in its file, if it came from one; :text is the query as
 written there when QUERY differs, its parameters replaced.  Every
 statement's result is shown, up to MAX-ROWS rows of each, by default
-`devtools-sql-result-max-rows'; running it again from the result
-buffer keeps that limit, and runs QUERY as it is, without reading the
-file's parameters again.
+`devtools-sql-result-max-rows'.  TIMEOUT, in milliseconds, stops the
+query once it has run that long; nil means no limit.  Running it again
+from the result buffer keeps that limit and TIMEOUT, and runs QUERY as
+it is, without reading the file's parameters and settings again.
 
 With SKIP-ROWS, the result buffer shows that many rows of each result
 already (`devtools-sql-result-fetch-more'): only the rows after them
@@ -925,7 +1022,7 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                    ;; Without a LIMIT, a re-run (`g') keeps this run's.
                    (lambda (&optional limit skip)
                      (devtools-sql-execute conn profile query source use-session location
-                                           (or limit max-rows) skip))
+                                           (or limit max-rows) skip timeout))
                    query name location))
           (target (if session-buffer 'session 'pool))
           (started (float-time))
@@ -937,7 +1034,8 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                             (plist-put :run run)
                             (plist-put :target target)
                             (plist-put :source source)
-                            (plist-put :max-rows (or max-rows devtools-sql-result-max-rows)))
+                            (plist-put :max-rows (or max-rows devtools-sql-result-max-rows))
+                            (plist-put :timeout timeout))
               devtools-sql-result--cancel-function
               (lambda () (devtools-sql-cancel-run run-id))))
       (when session-buffer
@@ -972,7 +1070,8 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                 (- (float-time) started)))
               ((and skip-rows (not joined))
                ;; Not the results shown any more: all of them again.
-               (devtools-sql-execute conn profile query source use-session location max-rows))
+               (devtools-sql-execute conn profile query source use-session location
+                                     max-rows nil timeout))
               (t
                (devtools-sql-result-show
                 result
@@ -987,10 +1086,10 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                                (devtools-sql-run-entry
                                 conn profile name location query target started
                                 :rows (plist-get rows :totalRows) :commands commands
-                                :error (plist-get error :message)))))
+                                :error (plist-get error :message) :timeout timeout))))
        session-buffer run-id
        (if skip-rows (- (or max-rows devtools-sql-result-max-rows) skip-rows) max-rows)
-       skip-rows))))
+       skip-rows timeout))))
 
 (defun devtools-sql--result-run (conn profile &optional name)
   "Return the token of the latest run in a result buffer of CONN in PROFILE.
@@ -1055,7 +1154,7 @@ between blank lines, which starts at a --# line above POS or after a
             (setq end (line-beginning-position)))
           (list start (max start end))))))
 
-(defun devtools-sql-run (start end &optional other)
+(defun devtools-sql-run (start end &optional other timeout)
   "Run the query between START and END and show its rows.
 Interactively, the region if active, else the query at point: from a
 --# line to a --! line, or the paragraph, see
@@ -1063,7 +1162,9 @@ Interactively, the region if active, else the query at point: from a
 on the pool with a prefix argument OTHER;
 `devtools-sql-query-files-use-session' swaps the two.  Parameters are
 replaced first, see `devtools-sql-resolve-query'; if one has no value,
-nothing runs.
+nothing runs.  It stops after the timeout that applies, see
+`devtools-sql-query-timeout', or after TIMEOUT if given, in
+milliseconds, 0 meaning no limit.
 
 Interactively, on a parameter line (@set or --@ NAME = VALUE, or
 @unset NAME), or with a region holding only such lines, it binds (or
@@ -1076,18 +1177,40 @@ unbinds) those parameters for this file instead, see
                (if (use-region-p)
                    (devtools-sql-parameters-run-set start end)
                  (devtools-sql-parameters-run-set (line-beginning-position) (line-end-position))))
-    (devtools-sql--run-query start end other)))
+    (devtools-sql--run-query start end other timeout)))
 
-(defun devtools-sql--run-query (start end other)
+(defun devtools-sql--run-query (start end other &optional timeout)
   "Run the query between START and END, as `devtools-sql-run' does.
-OTHER is its prefix argument."
-  (let ((query (devtools-sql-resolve-query start end)))
+OTHER is its prefix argument, TIMEOUT its timeout."
+  (let ((query (devtools-sql-resolve-query start end))
+        (timeout (if timeout
+                     (and (> timeout 0) timeout)
+                   (devtools-sql-query-timeout start end))))
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-execute devtools-sql-connection devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
-                          (devtools-sql--query-location start end query))))
+                          (devtools-sql--query-location start end query)
+                          nil nil timeout)))
+
+(defun devtools-sql-run-with-timeout (start end timeout &optional other)
+  "Run the query between START and END once, stopping it after TIMEOUT.
+TIMEOUT is in milliseconds; nil or 0 means no limit.  Otherwise like
+`devtools-sql-run', OTHER being its prefix argument.  Interactively,
+it asks for the timeout, offering the one that would apply (see
+`devtools-sql-query-timeout'); 0 or none means no limit for this run."
+  (interactive
+   (progn
+     (unless devtools-sql-connection
+       (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+     (pcase-let ((`(,start ,end) (devtools-sql--query-bounds)))
+       ;; Whatever stops the run anyway does so before the question.
+       (when (string-empty-p (devtools-sql-resolve-query start end))
+         (user-error "No query at point"))
+       (list start end (devtools-sql--read-timeout (devtools-sql-query-timeout start end))
+             current-prefix-arg))))
+  (devtools-sql-run start end other (or timeout 0)))
 
 (defun devtools-sql--query-location (start &optional end query)
   "Return where the query from START is in this buffer's file, or nil.
@@ -1108,13 +1231,18 @@ between START and END, when that differs from QUERY."
   "Run QUERY and show its rows.
 In a query file, like `devtools-sql-run' (OTHER is the prefix
 argument); elsewhere, on the pool of a connection of the environment
-of `devtools-sql-command-profile'."
+of `devtools-sql-command-profile'.  The connection's or environment's
+:statement-timeout applies, not the file's --@@ timeout lines."
   (interactive (list (read-string "Query: ") current-prefix-arg))
   (if devtools-sql-connection
       (devtools-sql-execute devtools-sql-connection devtools-sql-profile query
-                            (current-buffer) (devtools-sql--use-session-p other))
-    (let ((profile (devtools-sql-command-profile)))
-      (devtools-sql-execute (devtools-sql--read-connection profile) profile query))))
+                            (current-buffer) (devtools-sql--use-session-p other) nil nil nil
+                            (devtools-sql--default-timeout devtools-sql-connection
+                                                           devtools-sql-profile))
+    (let* ((profile (devtools-sql-command-profile))
+           (conn (devtools-sql--read-connection profile)))
+      (devtools-sql-execute conn profile query nil nil nil nil nil
+                            (devtools-sql--default-timeout conn profile)))))
 
 (defun devtools-sql-repl-for-buffer ()
   "Open the psql REPL for the connection of the current buffer."
@@ -1234,6 +1362,7 @@ end.  You are left on the copy, in its file."
   "C-c C-k" #'devtools-sql-cancel
   "C-c C-d" #'devtools-sql-describe-table
   "C-c C-u" #'devtools-sql-parameters-clear
+  "C-c C-t" #'devtools-sql-run-with-timeout
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query)
 

@@ -1862,6 +1862,72 @@ text selected after, or nil if nothing was."
       (should (string-prefix-p "-- orders" (nth 6 steps)))
       (should (string-suffix-p "select 2;" (nth 6 steps))))))
 
+;;; The bar beside the query that would run
+
+(defmacro devtools-test--with-block-buffer (profile &rest body)
+  "Run BODY in a query buffer of PROFILE holding three queries."
+  (declare (indent 1))
+  `(let ((devtools-profiles '((local) (prod :production t)))
+         (devtools-sql-block-indicator 'margin))
+     (with-temp-buffer
+       (insert "select 1;\n\n-- orders\nselect *\nfrom orders\n\n\nselect 3;")
+       (delay-mode-hooks (sql-mode))
+       (setq-local devtools-sql-connection '(:name "app")
+                   devtools-sql-profile ,profile)
+       (transient-mark-mode 1)
+       (let ((devtools-sql-query-mode-hook '(devtools-sql-block--setup)))
+         (devtools-sql-query-mode 1))
+       ,@body)))
+
+(defun devtools-test--block-lines ()
+  "Return the line numbers the bar is on, and its display spec."
+  (let ((overlays (seq-filter (lambda (o) (overlay-get o 'before-string))
+                              (overlays-in (point-min) (point-max)))))
+    (list (sort (mapcar (lambda (o) (line-number-at-pos (overlay-start o))) overlays) #'<)
+          (and overlays (get-text-property 0 'display (overlay-get (car overlays) 'before-string))))))
+
+(ert-deftest devtools-test-block-bar ()
+  (devtools-test--with-block-buffer 'local
+    (should (= left-margin-width 1))
+    (should (memq #'devtools-sql-block-update post-command-hook))
+    (goto-char (point-min))
+    (search-forward "orders")
+    (devtools-sql-block-update)
+    ;; The comment and the query, not the blank lines around them.
+    (should (equal (devtools-test--block-lines)
+                   (list '(3 4 5)
+                         (list '(margin left-margin) (propertize "▎" 'face 'devtools-sql-block)))))
+    ;; It follows point, and covers the region when there is one.
+    (goto-char (point-max))
+    (devtools-sql-block-update)
+    (should (equal (car (devtools-test--block-lines)) '(8)))
+    (goto-char (point-min))
+    (set-mark (point))
+    (search-forward "select *")
+    (activate-mark)
+    (devtools-sql-block-update)
+    (should (equal (car (devtools-test--block-lines)) '(1 2 3 4)))
+    (deactivate-mark)
+    ;; Off: no bar, no margin.
+    (let ((devtools-sql-block-indicator nil))
+      (devtools-sql-block--setup)
+      (should-not (car (devtools-test--block-lines)))
+      (should-not (local-variable-p 'left-margin-width))))
+  (devtools-test--with-block-buffer 'prod
+    (goto-char (point-min))
+    (devtools-sql-block-update)
+    (should (eq (get-text-property 0 'face (nth 1 (cadr (devtools-test--block-lines))))
+                'devtools-sql-block-production))
+    ;; In the fringe on a graphical display; a terminal gets the margin.
+    (let ((devtools-sql-block-indicator 'fringe))
+      (devtools-sql-block--setup)
+      (should (equal (car (cadr (devtools-test--block-lines))) '(margin left-margin)))
+      (cl-letf (((symbol-function 'display-graphic-p) #'always))
+        (devtools-sql-block--setup)
+        (should (equal (cadr (devtools-test--block-lines))
+                       '(left-fringe devtools-sql-block devtools-sql-block-production)))
+        (should-not (local-variable-p 'left-margin-width))))))
+
 ;;; The query at point: --# ... --! blocks and paragraphs
 
 (defconst devtools-test--marked-sql
@@ -1909,5 +1975,31 @@ text selected after, or nil if nothing was."
   ;; A --# with no --!: up to the blank line, as before.
   (should (equal (devtools-test--query-lines 14) '(13 14)))
   (should (equal (devtools-test--query-lines 16) '(16 16))))
+
+(ert-deftest devtools-test-marked-query-runs-whole ()
+  ;; What C-c C-c runs, the bar and expand-region's block step agree.
+  (devtools-test--with-block-buffer 'local
+    (erase-buffer)
+    (insert devtools-test--marked-sql)
+    (goto-char (point-min))
+    (forward-line 9)
+    (should (equal (apply #'buffer-substring-no-properties (devtools-sql--query-bounds))
+                   (concat "--# Monthly revenue\nwith paid as (\n  select * from invoices where paid\n"
+                           ")\n\nselect sum(total) from paid\n--!")))
+    (devtools-sql-block-update)
+    (should (equal (car (devtools-test--block-lines)) '(5 6 7 8 9 10 11)))
+    (search-forward "sum")
+    (deactivate-mark)
+    (devtools-sql-er-mark-block)
+    (should (string-prefix-p "--# Monthly revenue" (buffer-substring (region-beginning) (region-end))))
+    (should (string-suffix-p "--!" (buffer-substring (region-beginning) (region-end))))
+    ;; The statement ends before the --! when it has no ;.
+    (goto-char (point-min))
+    (search-forward "sum")
+    (deactivate-mark)
+    (devtools-sql-er-mark-statement)
+    (should (equal (buffer-substring (region-beginning) (region-end))
+                   (concat "with paid as (\n  select * from invoices where paid\n"
+                           ")\n\nselect sum(total) from paid")))))
 
 ;;; devtools-test.el ends here

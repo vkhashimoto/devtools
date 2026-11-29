@@ -17,6 +17,6 @@ if command -v go >/dev/null; then
 fi
 emacs -Q --batch "${load_path[@]}" --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile devtools-profiles.el devtools-server.el devtools-sql-result.el \
-  devtools-sql.el devtools-sql-export.el devtools-sql-history.el devtools-sql-expand-region.el devtools-sql-schema.el devtools-menu.el devtools.el
+  devtools-sql.el devtools-sql-export.el devtools-sql-history.el devtools-sql-expand-region.el devtools-sql-block.el devtools-sql-schema.el devtools-menu.el devtools.el
 rm -f ./*.elc
 emacs -Q --batch "${load_path[@]}" -l test/devtools-test.el -f ert-run-tests-batch-and-exit

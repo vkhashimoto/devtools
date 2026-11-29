@@ -117,10 +117,10 @@ Unpaid invoices of the month  app:12
 Orders stuck in pending       app/cleanup:4
 ```
 
-**The query at point** is what `C-c C-c` runs and `C-c C-e` exports, unless a
-region is active: the text between blank lines.  A query with blank lines in it
-ends with a `--!` line; from its `--#` line to there, it is one query wherever
-point is in it:
+**The query at point** is what `C-c C-c` runs, `C-c C-e` exports and the bar
+below marks, unless a region is active: the text between blank lines.  A query
+with blank lines in it ends with a `--!` line; from its `--#` line to there, it
+is one query wherever point is in it:
 
 ```sql
 --# Monthly revenue
@@ -135,6 +135,12 @@ select date_trunc('month', issued), sum(total) from paid group by 1;
 Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
 `--#` line also starts a new query and a `--!` line ends one, so queries written
 right next to them don't run together.
+
+A bar beside the lines of the query at point shows what would run, and turns
+red in production.  `devtools-sql-block-indicator` says where: `margin` (a column
+of its own, the default), `fringe` (beside the line numbers, shared with
+diff-hl, flymake and the like; terminals, having none, get the margin) or nil.
+`M-x devtools-sql-block-cycle-indicator` switches every query file between them.
 
 In a query file (`devtools-sql-query-mode`):
 
@@ -391,7 +397,10 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-sql-export-directory`: where the first export of a session is offered.
 - `devtools-sql-history-file`, `devtools-sql-history-size`: where the history is
   saved and how many entries it keeps.
-- Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*`.
+- `devtools-sql-block-indicator`: where the bar beside the query at point is
+  drawn (`margin`, `fringe` or nil).
+- Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
+  `devtools-sql-block` / `devtools-sql-block-production`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 
 ## Nix

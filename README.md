@@ -153,6 +153,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-z`   | psql REPL for this file's connection                         |
+| `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |
@@ -246,6 +247,41 @@ before point:
 Tables outside `public` are offered qualified (`sales.leads`).  Annotations show
 the column type, or whether a name is a table or a view.  Only tables your user
 can see in `information_schema` are listed.
+
+### Describing a table
+
+`C-c C-d` describes the table whose name is at point: `orders`, `sales.leads`,
+`"Mixed Case"`, or an alias (`o` in `from orders o`), which stands for its table
+as in completion; on a column (`o.total`), its table.  With no table name at point,
+it asks for one, offering the connection's tables.  `*SQL Table: local/app/orders*`
+shows its kind and comment, its columns (type, nullable, default, comment), primary
+key, indexes and the foreign keys going out of it and pointing at it:
+
+```
+public.orders  table
+One per checkout
+
+Columns
+  Column       Type                      Nullable  Default                             Comment
+  id           integer                   not null  nextval('orders_id_seq'::regclass)
+  customer_id  integer                                                                 Who ordered
+
+Primary key
+  (id)  orders_pkey
+
+Indexes
+  CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)
+
+Foreign keys
+  orders_customer_id_fkey  (customer_id)  →  customers (id)  ON DELETE CASCADE
+
+Referenced by
+  lines_order_id_fkey  lines (order_id)  →  (id)
+```
+
+There, `RET` on a foreign key describes the other table in its place, `g` reloads
+and `q` closes the window, or goes back to the table shown before.  A view shows
+its definition instead of keys and indexes.
 
 ### expand-region
 
@@ -404,6 +440,7 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
 | `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
+| `schema/table`     | One table or view of a connection, by schema (none: the search_path) and name: kind, comment, columns (type, nullable, default, comment), primary key, indexes, foreign keys going out and pointing in, a view's definition |
 
 Errors carry Postgres' SQLSTATE, detail, hint and position in `data` (and
 `txStatus` for sessions).  A session runs one query at a time (a second one

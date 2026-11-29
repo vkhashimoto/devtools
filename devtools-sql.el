@@ -16,7 +16,8 @@
 ;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-e
 ;; exports all of its rows to a file, see devtools-sql-export.el;
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
-;; to another query file, of another environment say.
+;; to another query file, of another environment say; C-c C-d
+;; describes the table at point, see devtools-sql-table.el.
 
 ;;; Code:
 
@@ -1159,11 +1160,13 @@ end.  You are left on the copy, in its file."
         (message "Copied the query to %s" (devtools-sql--buffer-label target))))))
 
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
+(autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
   "C-c C-e" #'devtools-sql-export-query
   "C-c C-k" #'devtools-sql-cancel
+  "C-c C-d" #'devtools-sql-describe-table
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query)
 

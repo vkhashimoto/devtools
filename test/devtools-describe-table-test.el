@@ -111,6 +111,8 @@
                       (:name "orders_customer"
                              :definition "CREATE INDEX orders_customer ON public.orders USING btree (customer_id)"
                              :primary :json-false :unique :json-false)]
+            :checks [(:name "orders_created_recent" :definition "CHECK ((created_at > '2020-01-01 00:00:00+00'::timestamp with time zone))")
+                     (:name "orders_id_positive" :definition "CHECK ((id > 0))")]
             :foreignKeys [(:name "orders_customer_id_fkey" :columns ["customer_id"]
                                  :refSchema "public" :refTable "customers" :refColumns ["id"]
                                  :definition "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE")
@@ -155,6 +157,10 @@
                     "Indexes\n"
                     "  CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)\n"
                     "  CREATE INDEX orders_customer ON public.orders USING btree (customer_id)\n"
+                    "\n"
+                    "Check constraints\n"
+                    "  orders_created_recent  CHECK ((created_at > '2020-01-01 00:00:00+00'::timestamp with time zone))\n"
+                    "  orders_id_positive     CHECK ((id > 0))\n"
                     "\n"
                     "Foreign keys\n"
                     "  orders_customer_id_fkey  (customer_id)      →  customers (id)                    ON DELETE CASCADE\n"

@@ -255,7 +255,8 @@ can see in `information_schema` are listed.
 as in completion; on a column (`o.total`), its table.  With no table name at point,
 it asks for one, offering the connection's tables.  `*SQL Table: local/app/orders*`
 shows its kind and comment, its columns (type, nullable, default, comment), primary
-key, indexes and the foreign keys going out of it and pointing at it:
+key, indexes, check constraints and the foreign keys going out of it and pointing
+at it:
 
 ```
 public.orders  table
@@ -271,6 +272,9 @@ Primary key
 
 Indexes
   CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)
+
+Check constraints
+  orders_id_positive  CHECK ((id > 0))
 
 Foreign keys
   orders_customer_id_fkey  (customer_id)  →  customers (id)  ON DELETE CASCADE
@@ -440,7 +444,7 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
 | `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
-| `schema/table`     | One table or view of a connection, by schema (none: the search_path) and name: kind, comment, columns (type, nullable, default, comment), primary key, indexes, foreign keys going out and pointing in, a view's definition |
+| `schema/table`     | One table or view of a connection, by schema (none: the search_path) and name: kind, comment, columns (type, nullable, default, comment), primary key, indexes, check constraints, foreign keys going out and pointing in, a view's definition |
 
 Errors carry Postgres' SQLSTATE, detail, hint and position in `data` (and
 `txStatus` for sessions).  A session runs one query at a time (a second one

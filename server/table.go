@@ -45,6 +45,11 @@ type tableForeignKey struct {
 	Definition string   `json:"definition"`
 }
 
+type tableCheck struct {
+	Name       string `json:"name"`
+	Definition string `json:"definition"`
+}
+
 type tableDetails struct {
 	Schema       string            `json:"schema"`
 	Name         string            `json:"name"`
@@ -54,6 +59,7 @@ type tableDetails struct {
 	Columns      []tableColumn     `json:"columns"`
 	PrimaryKey   *tableKey         `json:"primaryKey"`
 	Indexes      []tableIndex      `json:"indexes"`
+	Checks       []tableCheck      `json:"checks"`
 	ForeignKeys  []tableForeignKey `json:"foreignKeys"`
 	ReferencedBy []tableForeignKey `json:"referencedBy"`
 }
@@ -102,7 +108,7 @@ var tableConstraintsQuery = `select con.conname, con.contype::text, pg_get_const
 from pg_constraint con
 left join pg_class f on f.oid = con.confrelid
 left join pg_namespace fn on fn.oid = f.relnamespace
-where con.conrelid = $1 and con.contype in ('p', 'f')
+where con.conrelid = $1 and con.contype in ('p', 'f', 'c')
 order by con.conname`
 
 var tableReferencedByQuery = `select con.conname, pg_get_constraintdef(con.oid), n.nspname, c.relname,
@@ -121,8 +127,8 @@ where i.indrelid = $1
 order by i.indisprimary desc, c.relname`
 
 // describeTable returns a table's or view's columns, primary key,
-// indexes and foreign keys, those going out of it and those pointing at
-// it.
+// indexes, check constraints and foreign keys, those going out of it and
+// those pointing at it.
 func (s *server) describeTable(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
@@ -150,7 +156,7 @@ func (s *server) describeTable(ctx context.Context, raw json.RawMessage) (any, e
 // readTable reads the details of the relation name in schema, or found
 // through the search_path when schema is empty.
 func readTable(ctx context.Context, conn *pgx.Conn, schema, name string) (*tableDetails, error) {
-	t := &tableDetails{Columns: []tableColumn{}, Indexes: []tableIndex{},
+	t := &tableDetails{Columns: []tableColumn{}, Indexes: []tableIndex{}, Checks: []tableCheck{},
 		ForeignKeys: []tableForeignKey{}, ReferencedBy: []tableForeignKey{}}
 	var oid uint32
 	var kind string
@@ -188,9 +194,12 @@ func readTable(ctx context.Context, conn *pgx.Conn, schema, name string) (*table
 		&key.RefSchema, &key.RefTable, &key.RefColumns}, func() error {
 		// pgx may reuse the slices it scans into.
 		key.Columns, key.RefColumns = slices.Clone(key.Columns), slices.Clone(key.RefColumns)
-		if contype == "p" {
+		switch contype {
+		case "p":
 			t.PrimaryKey = &tableKey{Name: key.Name, Columns: key.Columns}
-		} else {
+		case "c":
+			t.Checks = append(t.Checks, tableCheck{Name: key.Name, Definition: key.Definition})
+		default:
 			t.ForeignKeys = append(t.ForeignKeys, key)
 		}
 		return nil

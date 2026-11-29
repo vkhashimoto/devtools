@@ -82,7 +82,8 @@ create table %[1]s."Lines" (
   code int,
   qty int default 1,
   double_qty int generated always as (qty * 2) stored,
-  constraint lines_customer foreign key (code, region) references %[1]s.customers (code, region)
+  constraint lines_customer foreign key (code, region) references %[1]s.customers (code, region),
+  constraint lines_qty_positive check (qty > 0)
 );
 create index lines_qty on %[1]s."Lines" (qty) where qty > 1;
 create view %[1]s.big_lines as select id, qty from %[1]s."Lines" where qty > 10;`, schema)
@@ -124,6 +125,13 @@ create view %[1]s.big_lines as select id, qty from %[1]s."Lines" where qty > 10;
 		Definition: wantIn[0].Definition}}
 	if !reflect.DeepEqual(lines.ForeignKeys, wantOut) || len(lines.ReferencedBy) != 0 {
 		t.Errorf("foreign keys: %+v, referenced by %+v", lines.ForeignKeys, lines.ReferencedBy)
+	}
+	// Check constraints, NOT NULL aside; none is an empty list.
+	if want := []tableCheck{{Name: "lines_qty_positive", Definition: "CHECK ((qty > 0))"}}; !reflect.DeepEqual(lines.Checks, want) {
+		t.Errorf("checks: %+v", lines.Checks)
+	}
+	if customers.Checks == nil || len(customers.Checks) != 0 {
+		t.Errorf("customers checks: %#v", customers.Checks)
 	}
 	if id := lines.Columns[0]; id.Default == nil || *id.Default != "generated always as identity" {
 		t.Errorf("identity: %+v", id)

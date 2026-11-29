@@ -8,9 +8,9 @@
 ;; tables of the connection.  The details come from devtools-server
 ;; (schema/table) and show in a buffer such as *SQL Table: prod/app/orders*:
 ;; columns with their type, nullability, default and comment, the primary
-;; key, indexes, and the foreign keys going out of the table and pointing
-;; at it.  There, RET on a foreign key describes the other table, g
-;; reloads and q quits.
+;; key, indexes, check constraints, and the foreign keys going out of the
+;; table and pointing at it.  There, RET on a foreign key describes the
+;; other table, g reloads and q quits.
 
 ;;; Code:
 
@@ -185,9 +185,9 @@ CONN and PROFILE are its connection and environment."
 ;;;###autoload
 (defun devtools-sql-describe-table (conn profile schema name)
   "Describe the table NAME of SCHEMA on CONN in PROFILE.
-Show its columns, primary key, indexes and foreign keys in a buffer of
-its own.  SCHEMA nil finds NAME through the search_path, as a query
-would.
+Show its columns, primary key, indexes, check constraints and foreign
+keys in a buffer of its own.  SCHEMA nil finds NAME through the
+search_path, as a query would.
 
 Interactively, in a query file, the table whose name is at point:
 orders, sales.leads, \"Mixed Case\", or the table of an alias (o in
@@ -358,6 +358,14 @@ That is its ON DELETE/ON UPDATE actions, MATCH and the like, or \"\"."
       (devtools-sql-table--heading "Indexes")
       (dolist (index indexes)
         (insert "  " (devtools-sql-result--fontify-sql (plist-get index :definition)) "\n")))
+
+    (when-let* ((checks (append (plist-get details :checks) nil)))
+      (devtools-sql-table--heading "Check constraints")
+      (insert (devtools-sql-table--align
+               (mapcar (lambda (check)
+                         (list (devtools-sql-table--shadow (plist-get check :name))
+                               (devtools-sql-result--fontify-sql (plist-get check :definition))))
+                       checks))))
 
     (when-let* ((keys (append (plist-get details :foreignKeys) nil)))
       (devtools-sql-table--heading "Foreign keys")

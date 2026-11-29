@@ -18,7 +18,9 @@
 ;;   g    refresh          ?  menu with all of the above
 ;;
 ;; r and e run only what `g' in a result buffer would run again, see
-;; `devtools-sql-result-allow-rerun'.
+;; `devtools-sql-result-allow-rerun'.  They run the query as it ran, its
+;; parameters replaced (see `devtools-sql-resolve-query'); the entry
+;; also keeps the query as written in its file, for RET to find it.
 ;;
 ;; In the buffer v opens, RET goes to the query in its file, and n/p (or M-n/M-p)
 ;; show the next/previous entry of the list, moving the list along.
@@ -193,6 +195,8 @@ It is appended to the file, which is trimmed to the newest
     (and (or (null text)
              (let ((case-fold-search t))
                (or (string-search (downcase text) (downcase (plist-get entry :sql)))
+                   (when-let* ((written (plist-get entry :file-sql)))
+                     (string-search (downcase text) (downcase written)))
                    (string-search (downcase text)
                                   (downcase (devtools-sql-history--datasource entry)))
                    (when-let* ((file (plist-get (plist-get entry :export) :file)))
@@ -288,11 +292,14 @@ Nil if it came from no file, or the file is gone."
 (defun devtools-sql-history--location (entry)
   "Return ENTRY's location in its file, as `devtools-sql-execute' takes it."
   (when (plist-get entry :file)
-    (list :file (plist-get entry :file) :line (plist-get entry :line))))
+    (append (list :file (plist-get entry :file) :line (plist-get entry :line))
+            (when-let* ((written (plist-get entry :file-sql)))
+              (list :text written)))))
 
 (defun devtools-sql-history-visit (entry)
   "Go to the query of ENTRY in its file.
-It is looked for by its text; if it changed since, the line it was on."
+It is looked for by its text as written there (before its parameters
+were replaced); if it changed since, the line it was on."
   (interactive (list (devtools-sql-history--entry)))
   (let ((file (plist-get entry :file)))
     (unless file
@@ -300,7 +307,7 @@ It is looked for by its text; if it changed since, the line it was on."
     (pop-to-buffer (or (devtools-sql-history--file-buffer entry)
                        (user-error "%s no longer exists" file)))
     (goto-char (point-min))
-    (if (search-forward (plist-get entry :sql) nil t)
+    (if (search-forward (or (plist-get entry :file-sql) (plist-get entry :sql)) nil t)
         (goto-char (match-beginning 0))
       (forward-line (1- (or (plist-get entry :line) 1)))
       (message "The query changed since; this is the line it was on"))
@@ -308,7 +315,8 @@ It is looked for by its text; if it changed since, the line it was on."
 
 (defun devtools-sql-history-run (entry)
   "Run the query of ENTRY again, from its file if it came from one.
-It runs on that file's session if it ran on a session, else on the pool."
+It runs on that file's session if it ran on a session, else on the pool.
+The query runs as it ran, with the parameter values it had then."
   (interactive (list (devtools-sql-history--entry)))
   (devtools-sql-history--check-rerun entry)
   (let* ((conn (devtools-sql-history--connection entry))

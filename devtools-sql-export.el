@@ -6,7 +6,8 @@
 ;; statements:
 ;;
 ;;   C-c C-e  in a query file: run the query at point (or the region)
-;;            and export all of its rows; no result buffer is involved
+;;            and export all of its rows; no result buffer is involved.
+;;            Its parameters are replaced as for C-c C-c
 ;;   e        in a result buffer: export the result at point (on the
 ;;            query, the last one with rows), as if it were alone.  When
 ;;            it shows only the first `devtools-sql-result-max-rows'
@@ -276,30 +277,33 @@ to the file.  Interactively, the region if active, else the query at
 point, as for `devtools-sql-run'.  It runs on the buffer's session,
 or on the pool with a prefix argument OTHER, the same way.  TARGET is
 \(FORMAT FILE TABLE): `csv' or `sql', the file to write and, for `sql',
-the table of the INSERT statements, asked for interactively."
+the table of the INSERT statements, asked for interactively.
+Parameters set in the file are replaced first, as for `devtools-sql-run';
+if one has no value, nothing is asked and nothing runs."
   (interactive
    (progn
      (unless devtools-sql-connection
        (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-     (pcase-let ((`(,start ,end) (devtools-sql--query-bounds)))
-       (when (string-blank-p (buffer-substring-no-properties start end))
+     (pcase-let* ((`(,start ,end) (devtools-sql--query-bounds))
+                  (query (devtools-sql-resolve-query start end)))
+       (when (string-empty-p query)
          (user-error "No query at point"))
        (list start end
              (devtools-sql-export--read-target
-              devtools-sql-connection devtools-sql-profile devtools-sql-query-name
-              (buffer-substring-no-properties start end)
+              devtools-sql-connection devtools-sql-profile devtools-sql-query-name query
               (format "all rows (on the %s)"
                       (if (devtools-sql--use-session-p current-prefix-arg) "session" "pool")))
              current-prefix-arg))))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (let ((query (string-trim (buffer-substring-no-properties start end))))
+  (let ((query (devtools-sql-resolve-query start end)))
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-export--run devtools-sql-connection devtools-sql-profile query target
                               (current-buffer) (devtools-sql--use-session-p other)
-                              devtools-sql-query-name (devtools-sql--query-location start))))
+                              devtools-sql-query-name
+                              (devtools-sql--query-location start end query))))
 
 (defun devtools-sql-export--result-number ()
   "Return the number (from 1) of the result `devtools-sql-export-result' exports.

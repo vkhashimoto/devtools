@@ -18,6 +18,8 @@
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
 ;; describes the table at point, see devtools-sql-table.el.
+;; Parameters set in the file (--@ name = value, or DBeaver's @set) are
+;; replaced before a query runs, see devtools-sql-parameters.el.
 
 ;;; Code:
 
@@ -28,6 +30,7 @@
 (require 'devtools-profiles)
 (require 'devtools-sql-result)
 (require 'devtools-server)
+(require 'devtools-sql-parameters)
 
 (defcustom devtools-sql-psql-program "psql"
   "Name or path of the psql executable.
@@ -317,11 +320,12 @@ Files are PROFILE/CONNECTION.sql or PROFILE/CONNECTION/NAME.sql; for
 
 (defun devtools-sql--file-description (file)
   "Return the description of the query FILE: its first line, if a comment.
-A --# line names the query below it instead, see `devtools-sql-find-query'."
+A --# line names the query below it instead, see `devtools-sql-find-query';
+a --@ line sets a parameter, see `devtools-sql-resolve-query'."
   (with-temp-buffer
     (insert-file-contents file nil 0 4096)
     (goto-char (point-min))
-    (when (and (not (looking-at "[ \t]*--#"))
+    (when (and (not (looking-at "[ \t]*--[#@]"))
                (looking-at "[ \t]*--+[ \t]*\\(.*?\\)[ \t]*$"))
       (let ((text (match-string 1)))
         (unless (string-empty-p text) text)))))
@@ -505,15 +509,20 @@ Each is called with a plist describing it, made by
 It has :time (STARTED, a float time) :profile (PROFILE) :connection
 \(CONN's name) :name (NAME, the query file's name, nil for the default
 file) :file and :line (from LOCATION, where SQL is in its file, if it
-came from one) :sql (SQL) :target (TARGET, `session' or `pool', nil
-when nothing ran) :elapsed (seconds since STARTED), then PROPS:
-:rows (rows of the last statement that returned rows, nil if none)
-:commands (command tags) :error (its message, on failure) and, for an
-export, :export, a plist (:format :file :table)."
+came from one) :sql (SQL, as it ran) :target (TARGET, `session' or
+`pool', nil when nothing ran) :elapsed (seconds since STARTED), then
+PROPS: :rows (rows of the last statement that returned rows, nil if
+none) :commands (command tags) :error (its message, on failure) and,
+for an export, :export, a plist (:format :file :table).  When the
+query as written in its file differs from SQL (parameters replaced,
+see `devtools-sql-resolve-query'), :file-sql has it, from LOCATION's
+:text."
   (append (list :time started :profile profile :connection (plist-get conn :name)
                 :name name :file (plist-get location :file) :line (plist-get location :line)
                 :sql sql :target target
                 :elapsed (and target (- (float-time) started)))
+          (when-let* ((text (plist-get location :text)))
+            (list :file-sql text))
           props))
 
 (defun devtools-sql--server-settings (conn profile)
@@ -878,10 +887,13 @@ server's result and nil, or with nil and the error plist."
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
-the pool.  LOCATION, a plist (:file :line :marker), is where QUERY is
-in its file, if it came from one.  Every statement's result is shown,
-up to MAX-ROWS rows of each, by default `devtools-sql-result-max-rows';
-running it again from the result buffer keeps that limit.
+the pool.  LOCATION, a plist (:file :line :marker :text), is where
+QUERY is in its file, if it came from one; :text is the query as
+written there when QUERY differs, its parameters replaced.  Every
+statement's result is shown, up to MAX-ROWS rows of each, by default
+`devtools-sql-result-max-rows'; running it again from the result
+buffer keeps that limit, and runs QUERY as it is, without reading the
+file's parameters again.
 
 With SKIP-ROWS, the result buffer shows that many rows of each result
 already (`devtools-sql-result-fetch-more'): only the rows after them
@@ -1047,28 +1059,34 @@ Interactively, the region if active, else the query at point: from a
 --# line to a --! line, or the paragraph, see
 `devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
 on the pool with a prefix argument OTHER;
-`devtools-sql-query-files-use-session' swaps the two."
+`devtools-sql-query-files-use-session' swaps the two.  Parameters set
+in the file are replaced first, see `devtools-sql-resolve-query'; if
+one has no value, nothing runs."
   (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (let ((query (string-trim (buffer-substring-no-properties start end))))
+  (let ((query (devtools-sql-resolve-query start end)))
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
     (devtools-sql-execute devtools-sql-connection devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
-                          (devtools-sql--query-location start))))
+                          (devtools-sql--query-location start end query))))
 
-(defun devtools-sql--query-location (start)
+(defun devtools-sql--query-location (start &optional end query)
   "Return where the query from START is in this buffer's file, or nil.
-That is a plist (:file :line :marker), its first line skipping blanks."
+That is a plist (:file :line :marker), its first line skipping blanks.
+Given END and QUERY, the text that runs, it has :text too, the text
+between START and END, when that differs from QUERY."
   (when buffer-file-name
     (let ((query-start (save-excursion (goto-char start)
                                        (skip-chars-forward " \t\n")
-                                       (point))))
-      (list :file buffer-file-name
-            :line (line-number-at-pos query-start)
-            :marker (copy-marker query-start)))))
+                                       (point)))
+          (text (and end (string-trim (buffer-substring-no-properties start end)))))
+      (append (list :file buffer-file-name
+                    :line (line-number-at-pos query-start)
+                    :marker (copy-marker query-start))
+              (and text (not (equal text query)) (list :text text))))))
 
 (defun devtools-sql-run-string (query &optional other)
   "Run QUERY and show its rows.
@@ -1162,7 +1180,9 @@ It goes after the query at point, or at the end with AT-END."
 
 (defun devtools-sql-copy-query (start end &optional ask)
   "Copy the query between START and END into another query file.
-Interactively, the region if active, else the query at point.  It goes
+Interactively, the region if active, else the query at point.  The text
+is copied as written: parameters are not replaced, and only the
+parameter lines between START and END go with it.  It goes
 to the query file shown in another window, after the query at point
 there; with several shown, you pick one.  With none, or with a prefix
 argument ASK, you pick an environment and it goes to the same query

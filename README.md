@@ -140,6 +140,49 @@ Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
 `--#` line also starts a new query and a `--!` line ends one, so queries written
 right next to them don't run together.
 
+**Parameters** are set in the file itself, on lines of their own: `--@ name =
+value` (a comment, so the file stays plain SQL), or DBeaver's `@set name =
+value`.  A query refers to them as `:name` or `${name}`, and they are replaced
+before it runs (`C-c C-c`, `C-c C-e`):
+
+```sql
+--@ customer = 'acme'
+--@ since = date '2024-01-01'
+
+select * from invoices where customer = :customer and issued >= ${since};
+
+--# Last week's invoices of globex
+@set customer = 'globex'
+select * from invoices where customer = :customer and issued >= now() - interval '7 days';
+--!
+```
+
+- **The value is pasted as written**, the rest of the line after `=`: a string
+  needs its quotes (`'acme'`), and an expression works too.  A trailing
+  `-- comment` would be part of the value.  Names ignore case.
+- **Where they apply.**  A line inside a `--#`…`--!` block applies to that block
+  only, and wins over the file's.  Anywhere else it applies to the query it is
+  in and to every query below it, until a line further down sets the same name
+  again, as when DBeaver runs a script from the top.  Within one query or block,
+  the last line for a name wins.
+- **What is replaced.**  `:name` only in the SQL itself: not in string literals,
+  quoted names or comments, and never in a `::` cast or an `a[lo:hi]` slice.
+  `${name}` is replaced inside literals and quoted names too, as DBeaver does
+  (`'${name}'`), but not in comments.
+- The `--@` and `@set` lines are not sent to Postgres.
+- **A parameter without a value stops the run**: nothing is sent, and the
+  message names what is missing.  There is no prompt: values only come from the
+  file, where you can see them.
+- `C-c C-w` copies the text as written: the parameter lines inside what is
+  copied go with it, those above it don't.
+- The result buffer, the history and re-runs (`g`, the history's `r` and `e`)
+  hold the query that ran, values in place, so running again repeats exactly
+  that, even after the file changed.  The history also keeps the text as written,
+  for `RET` to find it in the file.
+
+`--@@ name = value` lines are reserved for settings of devtools itself, kept
+apart from parameters so that a setting and a parameter can share a name.
+
 A bar beside the lines of the query at point shows what would run, in the
 environment's color (red in production unless set otherwise, see `:color`
 under [Customizing](#customizing)).  `devtools-sql-block-indicator` says where:

@@ -1013,7 +1013,7 @@ being non-nil if a buffer visited the file already."
          (profile (intern (let ((completion-extra-properties
                                  '(:annotation-function devtools--annotate-profile)))
                             (completing-read "Copy to environment: "
-                                             (or (mapcar #'symbol-name others)
+                                             (or (mapcar #'devtools-profile-candidate others)
                                                  (user-error "No other environment"))
                                              nil t))))
          (name devtools-sql-query-name)

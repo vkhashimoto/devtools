@@ -2168,4 +2168,40 @@ text selected after, or nil if nothing was."
                              tabulated-list-entries)))
           (should (equal faces (list 'devtools-profile (devtools-profile-face 'local)))))))))
 
+(ert-deftest devtools-test-profile-colors-in-completion ()
+  (let ((devtools-profiles '((local) (staging :color "orange") (prod :production t :color "red")))
+        (devtools--current-profile 'local)
+        collections)
+    ;; Underlined in the :color only; the rest plain.
+    (should (equal (get-text-property 0 'face (devtools-profile-candidate 'staging))
+                   '(:underline (:color "orange" :style line))))
+    (should-not (text-properties-at 0 (devtools-profile-candidate 'local)))
+    ;; With :face, its background, else its foreground; :face wins over :color.
+    (let ((devtools-profiles '((demo :face (:foreground "white" :background "purple"))
+                               (fg :face (:foreground "gold") :color "blue")
+                               (named :face devtools-test--env-face))))
+      (face-spec-set 'devtools-test--env-face '((t :background "navy")))
+      (should (equal (get-text-property 0 'face (devtools-profile-candidate 'demo))
+                     '(:underline (:color "purple" :style line))))
+      (should (equal (get-text-property 0 'face (devtools-profile-candidate 'fg))
+                     '(:underline (:color "gold" :style line))))
+      (should (equal (get-text-property 0 'face (devtools-profile-candidate 'named))
+                     '(:underline (:color "navy" :style line)))))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt collection &rest _)
+                 (push collection collections)
+                 (car (last collection)))))
+      ;; Switching, -e in the menu and copying to an environment.
+      (call-interactively #'devtools-switch-profile)
+      (should (eq (devtools-current-profile) 'prod))
+      (should (equal (get-text-property 0 'face (nth 1 (car collections)))
+                     '(:underline (:color "orange" :style line))))
+      (let ((value (devtools-menu--read-environment "Environment: " nil nil)))
+        (should (equal value "prod"))
+        (should-not (text-properties-at 0 value)))
+      (should (equal (get-text-property 0 'face (nth 2 (car collections)))
+                     '(:underline (:color "red" :style line))))
+      ;; The production tag stays red.
+      (should (eq (get-text-property 2 'face (devtools--annotate-profile "prod")) 'error)))))
+
 ;;; devtools-test.el ends here

@@ -504,9 +504,9 @@ Empty TEXT removes this filter."
   "Show the entries of ENVIRONMENT, a profile name, or all if empty."
   (interactive
    (list (completing-read "Environment (empty for all): "
-                          (delete-dups (mapcar (lambda (entry)
-                                                 (symbol-name (plist-get entry :profile)))
-                                               devtools-sql-history--entries))
+                          (mapcar #'devtools-profile-candidate
+                                  (delete-dups (mapcar (lambda (entry) (plist-get entry :profile))
+                                                       devtools-sql-history--entries)))
                           nil t)))
   (devtools-sql-history--set-filter :profile (unless (string-empty-p environment)
                                                (intern environment))))

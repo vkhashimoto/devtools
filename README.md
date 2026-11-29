@@ -407,7 +407,10 @@ The server's own log is in `*devtools-server stderr*`.
   ```
 
   Without either, the names use the faces `devtools-profile` and
-  `devtools-production`.  Only `:production` makes an environment production
+  `devtools-production`.  Where you pick an environment (`C-c d e`, `-e`,
+  `C-u C-c C-w`, the history's `E`), names are underlined in their `:color`, or
+  in the background of their `:face` (its foreground if it has none); the others
+  stay plain.  Only `:production` makes an environment production
   (read-only sessions, the red `production` tag when picking one); colors don't.
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-sql-read-only-in-production`: production sessions start read-only.

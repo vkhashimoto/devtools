@@ -104,6 +104,26 @@ A profile no longer in `devtools-profiles' gets `devtools-profile'."
   (let ((name (or profile (devtools-current-profile))))
     (propertize (format " %s " name) 'face (devtools-profile-face name))))
 
+(defun devtools--profile-underline-color (profile)
+  "Return the colour underlining PROFILE's name in completion, or nil.
+That is the background of its :face (its foreground if it has none),
+else its :color."
+  (let* ((plist (cdr (assq profile devtools-profiles)))
+         (face (plist-get plist :face)))
+    (cond ((and face (symbolp face))
+           (or (face-background face nil t) (face-foreground face nil t)))
+          (face (or (plist-get face :background) (plist-get face :foreground)))
+          (t (plist-get plist :color)))))
+
+(defun devtools-profile-candidate (profile)
+  "Return PROFILE's name for completion, underlined in its colour.
+See `devtools--profile-underline-color'; with none, the name is plain."
+  (let ((name (symbol-name profile))
+        (color (devtools--profile-underline-color profile)))
+    (if color
+        (propertize name 'face `(:underline (:color ,color :style line)))
+      name)))
+
 (defun devtools--annotate-profile (name)
   "Completion annotation for profile NAME."
   (when (devtools-production-p (intern name))
@@ -116,7 +136,7 @@ A profile no longer in `devtools-profiles' gets `devtools-profile'."
           '(:annotation-function devtools--annotate-profile)))
      (list (intern (completing-read
                     (format "Environment (current %s): " (devtools-current-profile))
-                    (mapcar (lambda (p) (symbol-name (car p))) devtools-profiles)
+                    (mapcar (lambda (p) (devtools-profile-candidate (car p))) devtools-profiles)
                     nil t)))))
   (unless (assq profile devtools-profiles)
     (user-error "Unknown profile `%s'" profile))

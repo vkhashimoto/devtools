@@ -37,9 +37,10 @@
 (defun devtools-menu--read-environment (prompt initial-input history)
   "Read an environment for the -e option; see `transient-infix-read'.
 PROMPT, INITIAL-INPUT and HISTORY are passed to `completing-read'."
-  (completing-read prompt (mapcar (lambda (profile) (symbol-name (car profile)))
-                                  devtools-profiles)
-                   nil t initial-input history))
+  (substring-no-properties
+   (completing-read prompt (mapcar (lambda (profile) (devtools-profile-candidate (car profile)))
+                                   devtools-profiles)
+                    nil t initial-input history)))
 
 (transient-define-argument devtools-menu--environment ()
   "Environment for the next command only."

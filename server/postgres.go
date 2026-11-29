@@ -114,6 +114,9 @@ func (s *server) openConnection(ctx context.Context, raw json.RawMessage) (any, 
 		cc.Database = params.Database
 	}
 	cc.RuntimeParams["application_name"] = "devtools"
+	// Sessions are opened with this config too: query/cancel must not
+	// close them.
+	cc.BuildContextWatcherHandler = cancelRequestHandler
 	if params.ReadOnly {
 		cc.RuntimeParams["default_transaction_read_only"] = "on"
 	}
@@ -222,16 +225,20 @@ type executeResult struct {
 // execute runs every statement of params.SQL and returns all results,
 // each limited to maxRows rows (TotalRows counts all of them).  It runs
 // on params.Session when given, else on a connection from the pool.
+// query/cancel with params.RunID cancels it.
 func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
 		Session    string `json:"session"`
 		SQL        string `json:"sql"`
 		MaxRows    int    `json:"maxRows"`
+		RunID      string `json:"runId"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
+	ctx, done := s.startRun(ctx, params.RunID)
+	defer done()
 	if params.MaxRows <= 0 {
 		params.MaxRows = defaultMaxRows
 	}

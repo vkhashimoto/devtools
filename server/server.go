@@ -21,6 +21,8 @@ type server struct {
 	conns       map[string]*pgConnection
 	sessions    map[string]*session
 	nextSession int
+	// runs are the query/execute and query/export runs going on, by runId.
+	runs map[string]*run
 
 	inflight sync.WaitGroup
 }
@@ -30,6 +32,7 @@ func newServer(out io.Writer) *server {
 		out:      &messageWriter{w: out},
 		conns:    map[string]*pgConnection{},
 		sessions: map[string]*session{},
+		runs:     map[string]*run{},
 	}
 	s.methods = map[string]handlerFunc{
 		"initialize":       s.initialize,
@@ -37,6 +40,7 @@ func newServer(out io.Writer) *server {
 		"connection/close": s.closeConnection,
 		"query/execute":    s.execute,
 		"query/export":     s.export,
+		"query/cancel":     s.cancelRun,
 		"session/open":     s.openSession,
 		"session/close":    s.closeSession,
 		"session/state":    s.describeSession,

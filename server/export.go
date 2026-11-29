@@ -31,7 +31,8 @@ type exportResult struct {
 // statements into params.Table.  It writes to a temporary file next to
 // it and renames it only once every statement succeeded, so a failed
 // run leaves params.File as it was.  It runs on params.Session when
-// given, else on a connection from the pool.
+// given, else on a connection from the pool.  query/cancel with
+// params.RunID cancels it.
 func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
@@ -40,10 +41,13 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 		Format     string `json:"format"`
 		File       string `json:"file"`
 		Table      string `json:"table"`
+		RunID      string `json:"runId"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
+	ctx, done := s.startRun(ctx, params.RunID)
+	defer done()
 	if params.Format != "csv" && params.Format != "sql" {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "format must be csv or sql"}
 	}

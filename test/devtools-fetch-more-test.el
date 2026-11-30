@@ -11,11 +11,15 @@
 (defvar devtools-fetch-more-test--limits nil
   "Row limits the stand-in re-run was called with, latest first.")
 
-(defun devtools-fetch-more-test--rerun (&optional limit)
+(defvar devtools-fetch-more-test--skips nil
+  "Rows to skip the stand-in re-run was called with, latest first.")
+
+(defun devtools-fetch-more-test--rerun (&optional limit skip)
   "Stand in for running the query again with LIMIT rows of each result.
-It records LIMIT and starts the run, as `devtools-sql-execute' does; the
-test shows the reply."
+It records LIMIT and SKIP, the rows shown already, and starts the run,
+as `devtools-sql-execute' does; the test shows the reply, all its rows."
   (push limit devtools-fetch-more-test--limits)
+  (push skip devtools-fetch-more-test--skips)
   (let ((sql (plist-get devtools-sql-result--info :sql)))
     (with-current-buffer (save-window-excursion
                            (devtools-sql-result-start '(:name "app") 'local
@@ -29,7 +33,8 @@ Running again goes through `devtools-fetch-more-test--rerun'."
   (declare (indent 1))
   `(let ((devtools-sql-result-max-rows 2)
          (devtools-sql-result-allow-rerun 'reads)
-         (devtools-fetch-more-test--limits nil))
+         (devtools-fetch-more-test--limits nil)
+         (devtools-fetch-more-test--skips nil))
      (devtools-test--with-result ,response
        (setq devtools-sql-result--rerun-function #'devtools-fetch-more-test--rerun
              devtools-sql-result--info (plist-put devtools-sql-result--info :max-rows 2))
@@ -53,6 +58,8 @@ Running again goes through `devtools-fetch-more-test--rerun'."
     (devtools-sql-result-mark)
     (devtools-sql-result-fetch-more)
     (should (equal devtools-fetch-more-test--limits '(4)))
+    ;; Only the rows after the 2 shown are asked for.
+    (should (equal devtools-fetch-more-test--skips '(2)))
     (should (eq (plist-get devtools-sql-result--info :state) 'running))
     (should (member "Up to 4 rows of each result fetched; 1 marked cell cleared"
                     (devtools-fetch-more-test--show
@@ -208,5 +215,56 @@ Running again goes through `devtools-fetch-more-test--rerun'."
       (with-current-buffer result
         (should (eq (plist-get devtools-sql-result--info :max-rows) 10))
         (should (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line)))))))
+
+(ert-deftest devtools-fetch-more-test-join-rows ()
+  ;; The next rows go after those shown; counts and tags are the reply's.
+  (let ((shown (list (devtools-test--table '("n") '(("1") ("2")) 5)
+                     (list :totalRows 0 :command "UPDATE 3")
+                     (devtools-test--table '("m") '(("x")))))
+        (next (list (devtools-test--table '("n") '(("3") ("4")) 5)
+                    (list :totalRows 0 :command "UPDATE 3")
+                    (devtools-test--table '("m") '() 1))))
+    (let ((joined (devtools-sql-result-join-rows shown next)))
+      (should (equal (plist-get (nth 0 joined) :rows) [["1"] ["2"] ["3"] ["4"]]))
+      (should (eq (plist-get (nth 0 joined) :totalRows) 5))
+      (should (equal (plist-get (nth 1 joined) :command) "UPDATE 3"))
+      ;; A result shown whole gets no rows more.
+      (should (equal (plist-get (nth 2 joined) :rows) [["x"]])))
+    ;; Other statements or columns: they do not line up.
+    (should-not (devtools-sql-result-join-rows shown (butlast next)))
+    (should-not (devtools-sql-result-join-rows
+                 shown (cons (devtools-test--table '("other") '(("3")) 5) (cdr next))))))
+
+(ert-deftest devtools-fetch-more-test-asks-for-next-rows ()
+  ;; Through devtools-sql-execute: the server is asked for the next 2
+  ;; rows past the 2 shown, and they are added to them.
+  (devtools-test--with-profiles
+    (let* ((devtools-sql-result-max-rows 2)
+           (conn (devtools-test--conn 'local "app"))
+           (buffer (get-buffer-create (devtools-sql-result-buffer-name conn 'local)))
+           sent)
+      (unwind-protect
+          (cl-letf (((symbol-function 'devtools-server) #'ignore)
+                    ((symbol-function 'devtools-sql--refresh-connection) #'ignore)
+                    ((symbol-function 'devtools-sql-server-run)
+                     (lambda (_conn _profile _method params callback &rest _)
+                       (push params sent)
+                       (funcall callback
+                                (devtools-test--response
+                                 (if (plist-get params :skipRows)
+                                     (devtools-test--table '("n") '(("3") ("4")) 5)
+                                   (devtools-test--table '("n") '(("1") ("2")) 5)))
+                                nil))))
+            (save-window-excursion
+              (devtools-sql-execute conn 'local "select n"))
+            (with-current-buffer buffer
+              (devtools-sql-result-fetch-more)
+              (should (eq (plist-get (car sent) :skipRows) 2))
+              (should (eq (plist-get (car sent) :maxRows) 2))
+              (should (equal (plist-get (plist-get devtools-sql-result--info :result) :rows)
+                             [["1"] ["2"] ["3"] ["4"]]))
+              (should (eq (plist-get devtools-sql-result--info :max-rows) 4))
+              (should (string-match-p "first 4 of 5 rows" (devtools-sql-result--header-line)))))
+        (kill-buffer buffer)))))
 
 ;;; devtools-fetch-more-test.el ends here

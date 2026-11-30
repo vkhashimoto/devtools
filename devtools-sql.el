@@ -818,15 +818,17 @@ transaction is left with a failed one, to roll back."
     (message "Cancelling %s..."
              (if (cdr ids) (format "%d queries" (length ids)) "the query"))))
 
-(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id max-rows)
+(defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id max-rows skip-rows)
   "Run SQL on CONN in PROFILE through devtools-server.
 With SESSION-BUFFER, a query buffer, run on its session; else on the
 pool.  RUN-ID, from `devtools-sql-new-run-id', lets the run be
 cancelled.  The server sends at most MAX-ROWS rows of each result, by
-default `devtools-sql-result-max-rows'.  CALLBACK is called with the
-server's result and nil, or with nil and the error plist."
+default `devtools-sql-result-max-rows', after its first SKIP-ROWS.
+CALLBACK is called with the server's result and nil, or with nil and
+the error plist."
   (devtools-sql-server-run conn profile "query/execute"
                            (append (list :sql sql :maxRows (or max-rows devtools-sql-result-max-rows))
+                                   (and skip-rows (> skip-rows 0) (list :skipRows skip-rows))
                                    (and run-id (list :runId run-id)))
                            callback session-buffer))
 
@@ -872,17 +874,26 @@ server's result and nil, or with nil and the error plist."
         (t
          (funcall send (append (list :connection id) params) callback)))))))
 
-(defun devtools-sql-execute (conn profile query &optional source use-session location max-rows)
+(defun devtools-sql-execute (conn profile query &optional source use-session location max-rows skip-rows)
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
 the pool.  LOCATION, a plist (:file :line :marker), is where QUERY is
 in its file, if it came from one.  Every statement's result is shown,
 up to MAX-ROWS rows of each, by default `devtools-sql-result-max-rows';
-running it again from the result buffer keeps that limit."
+running it again from the result buffer keeps that limit.
+
+With SKIP-ROWS, the result buffer shows that many rows of each result
+already (`devtools-sql-result-fetch-more'): only the rows after them
+are fetched, and added to those.  Should the results no longer line up
+with the ones shown, the query runs again for all MAX-ROWS rows."
   (let* ((source (and (buffer-live-p source) source))
          (session-buffer (and use-session source))
-         (name (and source (buffer-local-value 'devtools-sql-query-name source))))
+         (name (and source (buffer-local-value 'devtools-sql-query-name source)))
+         (shown (and skip-rows
+                     (when-let* ((buffer (get-buffer (devtools-sql-result-buffer-name conn profile name))))
+                       (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :results))))
+         (skip-rows (and shown skip-rows)))
     (when (and session-buffer
                (buffer-local-value 'devtools-sql--session-busy session-buffer))
       (user-error "The session is still running a query; %s cancels it, %s runs on the pool instead"
@@ -898,9 +909,9 @@ running it again from the result buffer keeps that limit."
     (let ((result (devtools-sql-result-start
                    conn profile
                    ;; Without a LIMIT, a re-run (`g') keeps this run's.
-                   (lambda (&optional limit)
+                   (lambda (&optional limit skip)
                      (devtools-sql-execute conn profile query source use-session location
-                                           (or limit max-rows)))
+                                           (or limit max-rows) skip))
                    query name location))
           (target (if session-buffer 'session 'pool))
           (started (float-time))
@@ -932,7 +943,11 @@ running it again from the result buffer keeps that limit."
                      (plist-put devtools-sql-result--info :tx
                                 (or (plist-get response :txStatus)
                                     (plist-get (plist-get error :data) :txStatus))))))
-           (if error
+           (let ((joined (and skip-rows response
+                              (devtools-sql-result-join-rows
+                               shown (append (plist-get response :results) nil)))))
+             (cond
+              (error
                (devtools-sql-result-show-error
                 result
                 (if (devtools-sql--session-gone-p error)
@@ -940,8 +955,15 @@ running it again from the result buffer keeps that limit."
                                (concat (plist-get error :message)
                                        ".  Run again to start a new session."))
                   error)
-                (- (float-time) started))
-             (devtools-sql-result-show result response (- (float-time) started))))
+                (- (float-time) started)))
+              ((and skip-rows (not joined))
+               ;; Not the results shown any more: all of them again.
+               (devtools-sql-execute conn profile query source use-session location max-rows))
+              (t
+               (devtools-sql-result-show
+                result
+                (if joined (plist-put (copy-sequence response) :results (vconcat joined)) response)
+                (- (float-time) started))))))
          (let* ((results (append (plist-get response :results) nil))
                 (commands (mapcar (lambda (set) (plist-get set :command)) results))
                 (rows (seq-find (lambda (set) (plist-get set :columns)) (reverse results))))
@@ -952,7 +974,9 @@ running it again from the result buffer keeps that limit."
                                 conn profile name location query target started
                                 :rows (plist-get rows :totalRows) :commands commands
                                 :error (plist-get error :message)))))
-       session-buffer run-id max-rows))))
+       session-buffer run-id
+       (if skip-rows (- (or max-rows devtools-sql-result-max-rows) skip-rows) max-rows)
+       skip-rows))))
 
 (defun devtools-sql--result-run (conn profile &optional name)
   "Return the token of the latest run in a result buffer of CONN in PROFILE.

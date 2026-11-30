@@ -37,6 +37,7 @@
 (require 'org-table)
 (require 'pulse)
 (require 'sql)
+(require 'cl-lib)
 (require 'seq)
 (require 'text-property-search)
 (require 'transient)
@@ -1074,8 +1075,9 @@ result that is gone, the first row of the first table."
   "Show more rows of the results that show only their first rows.
 Each result may show `devtools-sql-result-max-rows' rows more, or COUNT
 times as many with a prefix argument.  The server holds no cursor, so
-the query runs again with the larger limit, on the same session or pool,
-when \\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] could run it (see `devtools-sql-result-allow-rerun').
+the query runs again, on the same session or pool, when
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] could run it (see `devtools-sql-result-allow-rerun'), as DBeaver
+does: only the rows after those shown are sent, and added to them.
 \\[devtools-sql-result-rerun] keeps the larger limit; a run from the file starts again from
 `devtools-sql-result-max-rows'.  Point stays on the same cell, or as
 near as it gets; the marks are cleared, as the rows may come back in
@@ -1099,13 +1101,35 @@ another order."
                                    (count-lines (window-start window) (line-beginning-position))
                                  0)
                          :marks (length devtools-sql-result--marks))))
-        (funcall devtools-sql-result--rerun-function
-                 (+ (or (plist-get info :max-rows) devtools-sql-result-max-rows)
-                    (* count devtools-sql-result-max-rows)))
+        ;; Each result showing fewer rows than the limit shows them all,
+        ;; so the next ones of every result start past the limit.
+        (let ((limit (or (plist-get info :max-rows) devtools-sql-result-max-rows)))
+          (funcall devtools-sql-result--rerun-function
+                   (+ limit (* count devtools-sql-result-max-rows))
+                   limit))
         ;; The run started a new plist; its result goes back to this place.
         (with-current-buffer buffer
           (setq devtools-sql-result--info
                 (plist-put devtools-sql-result--info :more more)))))))
+
+(defun devtools-sql-result-join-rows (shown next)
+  "Return the results SHOWN with the rows of NEXT added to theirs.
+NEXT are the same statements' results with only the rows after those
+shown (see `devtools-sql-result-fetch-more'); their row counts and
+command tags are kept.  Nil if they do not line up, statement for
+statement and column for column, as when the query or the data changed."
+  (let ((names (lambda (set) (mapcar (lambda (column) (plist-get column :name))
+                                     (plist-get set :columns)))))
+    (when (and (length= shown (length next))
+               (seq-every-p #'identity
+                            (cl-mapcar (lambda (old new) (equal (funcall names old) (funcall names new)))
+                                       shown next)))
+      (cl-mapcar (lambda (old new)
+                   (if (plist-get new :columns)
+                       (plist-put (copy-sequence new) :rows
+                                  (vconcat (plist-get old :rows) (plist-get new :rows)))
+                     new))
+                 shown next))))
 
 (defun devtools-sql-result-cancel ()
   "Cancel the query this result buffer is waiting for.

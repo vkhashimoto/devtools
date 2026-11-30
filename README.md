@@ -371,11 +371,13 @@ statement fails, the run shows only the error, as with one statement.
 
 `M` fetches more rows: each result may then show `devtools-sql-result-max-rows`
 rows more (`first 2000 of 2500 rows`), or N times as many with a prefix
-argument (`M-3 M`).  The server keeps no cursor, so the query runs again with
-the larger limit, on the same session or pool, and only if `g` could run it
+argument (`M-3 M`).  The server keeps no cursor, so the query runs again, on
+the same session or pool, and only if `g` could run it
 (`devtools-sql-result-allow-rerun`; a query that may change data is refused).
-Point stays on the same cell; marks are cleared, since the rows may come back
-in another order.  `g` keeps the larger limit; a run from the file starts again
+As in DBeaver, only the rows after those shown are sent, and added to them; if
+the results no longer line up (other statements or columns), the query runs
+again for all of them.  Point stays on the same cell; marks are cleared, since
+the rows may come back in another order.  `g` keeps the larger limit; a run from the file starts again
 from `devtools-sql-result-max-rows`.  When every result shows all its rows, `M`
 only says so.
 
@@ -486,7 +488,7 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `session/open`     | Open a session on a connection: a connection of its own, with the pool's settings |
 | `session/close`    | Close a session                                            |
 | `session/state`    | What a session holds: transaction state, SET changes, temp tables, prepared statements, cursors, LISTEN channels, advisory locks |
-| `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions.  An optional `runId`, chosen by the client, lets `query/cancel` stop it |
+| `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions.  At most `maxRows` rows of each, after its first `skipRows` (to fetch the next ones).  An optional `runId`, chosen by the client, lets `query/cancel` stop it |
 | `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows (or of statement `result`, from 1) to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
 | `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |

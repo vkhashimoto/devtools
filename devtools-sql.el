@@ -187,7 +187,9 @@ buffer's datasource, when of PROFILE, is the default choice."
               (propertize "  read-only" 'face 'warning))
             (pcase devtools-sql--tx-status
               ("transaction" (propertize "  in transaction" 'face 'warning))
-              ("failed" (propertize "  transaction failed" 'face 'error))))))
+              ("failed" (propertize "  transaction failed" 'face 'error)))
+            ;; Bound parameters, so their values are never a surprise.
+            (devtools-sql-parameters-header))))
 
 (defun devtools-sql--mark-buffer (conn profile)
   "Tag the current buffer as targeting CONN in PROFILE."
@@ -1059,12 +1061,26 @@ Interactively, the region if active, else the query at point: from a
 --# line to a --! line, or the paragraph, see
 `devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
 on the pool with a prefix argument OTHER;
-`devtools-sql-query-files-use-session' swaps the two.  Parameters set
-in the file are replaced first, see `devtools-sql-resolve-query'; if
-one has no value, nothing runs."
+`devtools-sql-query-files-use-session' swaps the two.  Parameters are
+replaced first, see `devtools-sql-resolve-query'; if one has no value,
+nothing runs.
+
+Interactively, on a parameter line (@set or --@ NAME = VALUE, or
+@unset NAME), or with a region holding only such lines, it binds (or
+unbinds) those parameters for this file instead, see
+`devtools-sql-parameters-bound'; nothing is sent."
   (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (unless (and (called-interactively-p 'any)
+               (if (use-region-p)
+                   (devtools-sql-parameters-run-set start end)
+                 (devtools-sql-parameters-run-set (line-beginning-position) (line-end-position))))
+    (devtools-sql--run-query start end other)))
+
+(defun devtools-sql--run-query (start end other)
+  "Run the query between START and END, as `devtools-sql-run' does.
+OTHER is its prefix argument."
   (let ((query (devtools-sql-resolve-query start end)))
     (when (string-empty-p query)
       (user-error "No query at point"))
@@ -1217,6 +1233,7 @@ end.  You are left on the copy, in its file."
   "C-c C-e" #'devtools-sql-export-query
   "C-c C-k" #'devtools-sql-cancel
   "C-c C-d" #'devtools-sql-describe-table
+  "C-c C-u" #'devtools-sql-parameters-clear
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query)
 

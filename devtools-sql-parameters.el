@@ -2,11 +2,12 @@
 
 ;;; Commentary:
 
-;; A query file can give values to parameters that its queries refer
-;; to, in lines of their own:
+;; Queries refer to parameters as :name; lines of their own give them
+;; values:
 ;;
-;;   --@ customer = 'acme'          devtools' syntax, an SQL comment
 ;;   @set since = date '2024-01-01' DBeaver's syntax
+;;   --@ customer = 'acme'          devtools' syntax, an SQL comment
+;;   @unset since                   unbinds since, see below
 ;;
 ;;   select * from orders where customer = :customer and issued >= :since
 ;;
@@ -18,17 +19,21 @@
 ;; cast.  The parameter lines themselves are not sent.  A query
 ;; referring to a parameter without a value does not run.
 ;;
-;; A line inside a --# ... --! block applies to that block only, and
-;; wins over the file's.  Elsewhere it applies to the query it is in
-;; and to every query below it in the file, as a DBeaver script run
-;; from the top would set it; one further down with the same name
-;; changes the value from there on.  Within one query or block, the last
-;; line for a name wins.
+;; Where a value comes from:
+;;
+;; - Inside a --# ... --! block, the block's lines apply to it when it
+;;   runs, and to nothing else; nothing is kept.
+;; - Outside blocks, a line applies to nothing by itself.  Run on its
+;;   own (C-c C-c on it, or on a region of such lines), it binds its
+;;   parameter for the query file (`devtools-sql-parameters-bound'),
+;;   shown in the header line, until @unset, C-c C-u (unbind them all)
+;;   or the buffer goes.  Every query referring to it uses that value.
+;; - A block's own lines win over what is bound.
 ;;
 ;; `--@@ NAME = VALUE' lines are settings rather than parameters (such
 ;; as a statement timeout), kept apart so that a setting and a
-;; parameter can share a name.  `devtools-sql-query-settings' returns
-;; either kind for a query; nothing uses settings yet.
+;; parameter can share a name; they apply from outside blocks too.
+;; `devtools-sql-query-settings' returns either kind for a query.
 
 ;;; Code:
 
@@ -48,6 +53,10 @@ Matched case-insensitively, at the start of a line.")
 (defconst devtools-sql--set-command-regexp "[ \t]*@set\\_>"
   "The start of a DBeaver @set line, well-formed or not.")
 
+(defconst devtools-sql--unset-line-regexp
+  "[ \t]*@unset[ \t]+\\([[:alpha:]_][[:alnum:]_]*\\)[ \t;]*$"
+  "An @unset NAME line, unbinding a parameter.  Matched ignoring case.")
+
 (defconst devtools-sql--colon-reference-regexp
   ":\\([[:alpha:]_][[:alnum:]_]*\\)"
   "A :NAME reference to a parameter, when not part of a cast or a name.")
@@ -66,7 +75,8 @@ Matched case-insensitively, at the start of a line.")
 VALUES is an alist of (NAME . VALUE), the first of a name winning.
 Return a plist:
   :lines    the parameter and setting lines, each (POSITION KIND NAME
-            VALUE), KIND being `parameter' or `setting'
+            VALUE), KIND being `parameter' (--@), `set' (@set) or
+            `setting' (--@@)
   :sql      the text with parameter lines removed and references
             replaced by their values
   :missing  the names referred to that VALUES has no value for
@@ -90,7 +100,9 @@ count, see `devtools-sql-resolve-query'."
           (while (not (eobp))
             (cond
              ((and (bolp) (looking-at devtools-sql--setting-line-regexp))
-              (let ((kind (if (equal (match-string 1) "--@@") 'setting 'parameter)))
+              (let ((kind (cond ((equal (match-string 1) "--@@") 'setting)
+                                ((equal (match-string 1) "--@") 'parameter)
+                                (t 'set))))
                 (push (list (point) kind (match-string-no-properties 2)
                             (match-string-no-properties 3))
                       lines)
@@ -99,6 +111,9 @@ count, see `devtools-sql-resolve-query'."
                   ;; Settings are comments Postgres can be sent.
                   (when (eq kind 'setting)
                     (copy from (point))))))
+             ((and (bolp) (looking-at devtools-sql--unset-line-regexp))
+              ;; Not SQL either; it unbinds only when run on its own.
+              (forward-line 1))
              ((and (bolp) (looking-at devtools-sql--set-command-regexp))
               (push (buffer-substring-no-properties (point) (line-end-position)) bad)
               (forward-line 1))
@@ -178,27 +193,100 @@ Those of --# ... --! blocks are left out: they belong to their block."
       (cl-delete-duplicates (seq-filter (lambda (line) (< (car line) limit)) lines)
                             :key #'car :from-end t))))
 
+(defvar-local devtools-sql-parameters-bound nil
+  "Parameters bound in this query file, an alist of (NAME . VALUE).
+Running an @set line on its own (\\[devtools-sql-run] on it, or on a
+region of such lines) binds its parameter until @unset, the end of the
+buffer or \\[devtools-sql-parameters-clear].  The header line shows them.")
+
+(defun devtools-sql--latest-values (lines kinds)
+  "Return the values of LINES of KINDS, latest first, one per name."
+  (let (values)
+    (pcase-dolist (`(,_ ,kind ,name ,value) (sort (copy-sequence lines) #'car-less-than-car))
+      (when (memq kind kinds)
+        (push (cons name value) values)))
+    values))
+
 (defun devtools-sql-query-settings (start end &optional kind)
   "Return the values that apply to the query between START and END.
-KIND is `parameter' (the default), set by --@ and @set lines, or
-`setting', set by --@@ lines.  They come from the lines outside --#
-... --! blocks above START, then from the block START is in, if any,
-then from the lines between START and END, a later line winning over
-an earlier one.  Return an alist of (NAME . VALUE), one per name
-\(compared ignoring case), the latest definition of each."
+KIND is `parameter' (the default) or `setting' (--@@ lines).
+
+Parameters come from the lines of the --# ... --! block START is in,
+if any, --@ and @set alike, then from those bound by running such a
+line on its own (`devtools-sql-parameters-bound').  A parameter line
+outside a block applies to nothing until run on its own.
+
+Settings come from the block's --@@ lines, then from those outside
+blocks above START and in the query.
+
+Within each, a later line wins over an earlier one.  Return an alist
+of (NAME . VALUE), one per name (compared ignoring case)."
   (let* ((kind (or kind 'parameter))
          (block (devtools-sql--marked-query-at start))
-         (own (sort (cl-delete-duplicates
-                     (append (and block (plist-get (apply #'devtools-sql--scan block) :lines))
-                             (plist-get (devtools-sql--scan start end) :lines))
-                     :key #'car)
-                    (lambda (a b) (< (car a) (car b)))))
-         (lines (append (devtools-sql--file-level-lines start) own))
-         values)
-    (pcase-dolist (`(,_ ,line-kind ,name ,value) lines)
-      (when (eq line-kind kind)
-        (push (cons name value) values)))
-    (seq-uniq values (lambda (a b) (string-equal-ignore-case (car a) (car b))))))
+         (block-lines (and block (plist-get (apply #'devtools-sql--scan block) :lines))))
+    (seq-uniq
+     (if (eq kind 'setting)
+         (append (devtools-sql--latest-values block-lines '(setting))
+                 (devtools-sql--latest-values
+                  (append (devtools-sql--file-level-lines start)
+                          (unless block (plist-get (devtools-sql--scan start end) :lines)))
+                  '(setting)))
+       (append (devtools-sql--latest-values block-lines '(parameter set))
+               devtools-sql-parameters-bound))
+     (lambda (a b) (string-equal-ignore-case (car a) (car b))))))
+
+(defun devtools-sql--set-lines (start end)
+  "Return the parameter lines between START and END, in order.
+That is @set and --@ NAME = VALUE lines, and @unset NAME ones.  Each
+is (NAME . VALUE), VALUE nil for @unset.  Nil if there is any other
+line there than those and blank ones."
+  (save-excursion
+    (goto-char start)
+    (forward-line 0)
+    (let ((case-fold-search t)
+          (ok t)
+          lines)
+      (while (and ok (< (point) end))
+        (cond ((looking-at "[ \t]*$"))
+              ((and (looking-at devtools-sql--setting-line-regexp)
+                    (not (equal (match-string 1) "--@@")))
+               (push (cons (match-string-no-properties 2) (match-string-no-properties 3)) lines))
+              ((looking-at devtools-sql--unset-line-regexp)
+               (push (cons (match-string-no-properties 1) nil) lines))
+              (t (setq ok nil)))
+        (forward-line 1))
+      (and ok (nreverse lines)))))
+
+(defun devtools-sql-parameters-run-set (start end)
+  "Bind the parameters of the @set and --@ lines between START and END.
+@unset NAME lines unbind theirs.  Do it only if those are the only
+lines there, blank ones aside, and return non-nil; else return nil."
+  (when-let* ((lines (devtools-sql--set-lines start end)))
+    (pcase-dolist (`(,name . ,value) lines)
+      (setq devtools-sql-parameters-bound
+            (seq-remove (lambda (bound) (string-equal-ignore-case (car bound) name))
+                        devtools-sql-parameters-bound))
+      (when value
+        (push (cons name value) devtools-sql-parameters-bound)))
+    (force-mode-line-update)
+    (message "%s" (mapconcat (pcase-lambda (`(,name . ,value))
+                               (if value (format "Bound %s = %s" name value) (format "Unbound %s" name)))
+                             lines "; "))
+    t))
+
+(defun devtools-sql-parameters-clear ()
+  "Unbind every parameter bound in this query file."
+  (interactive)
+  (setq devtools-sql-parameters-bound nil)
+  (force-mode-line-update)
+  (message "No parameters bound"))
+
+(defun devtools-sql-parameters-header ()
+  "Return the bound parameters as shown in the header line, or nil."
+  (when devtools-sql-parameters-bound
+    (propertize (concat "  " (mapconcat (pcase-lambda (`(,name . ,value)) (format "%s=%s" name value))
+                                        (reverse devtools-sql-parameters-bound) " "))
+                'face 'font-lock-constant-face)))
 
 (defun devtools-sql-resolve-query (start end)
   "Return the query between START and END as it is to be run, trimmed.
@@ -219,11 +307,23 @@ parameter has no value or an @set line is not NAME = VALUE."
     (when-let* ((bad (plist-get scan :bad)))
       (user-error "Not a parameter line (@set NAME = VALUE): %s" (string-trim (car bad))))
     (when missing
-      (user-error "No value for the parameter%s %s; set %s in the file, with a line such as --@ %s = value"
-                  (if (cdr missing) "s" "")
-                  (string-join missing ", ")
-                  (if (cdr missing) "them" "it")
-                  (car missing)))
+      (let* ((run (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]"))
+             (unbound (seq-filter
+                       (lambda (name)
+                         (seq-some (pcase-lambda (`(,_ ,kind ,line-name))
+                                     (and (memq kind '(parameter set))
+                                          (string-equal-ignore-case line-name name)))
+                                   (devtools-sql--file-level-lines (point-max))))
+                       missing)))
+        (user-error "No value for the parameter%s %s; %s"
+                    (if (cdr missing) "s" "")
+                    (string-join missing ", ")
+                    (if unbound
+                        (format "its line outside a --# ... --! block (@set %s = ...) binds it only once run on its own, with %s on it"
+                                (car unbound) run)
+                      (format "bind %s with %s on a line @set %s = value, or set %s in the query's --# ... --! block"
+                              (if (cdr missing) "them" "it") run (car missing)
+                              (if (cdr missing) "them" "it"))))))
     (string-trim (plist-get scan :sql))))
 
 (provide 'devtools-sql-parameters)

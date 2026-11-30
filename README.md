@@ -140,18 +140,29 @@ Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
 `--#` line also starts a new query and a `--!` line ends one, so queries written
 right next to them don't run together.
 
-**Parameters** are set in the file itself, on lines of their own: `--@ name =
-value` (a comment, so the file stays plain SQL), or DBeaver's `@set name =
-value`.  A query refers to them as `:name`, and they are replaced before it
-runs (`C-c C-c`, `C-c C-e`):
+**Parameters**: a query refers to them as `:name`, and they are replaced before it
+runs (`C-c C-c`, `C-c C-e`).  Lines of their own give them values: DBeaver's
+`@set name = value`, or `--@ name = value` (a comment, so the file stays plain
+SQL).  Where the values come from:
+
+- **Inside a `--#`…`--!` block**, its lines apply to that block when it runs, and
+  to nothing else; nothing is kept.
+- **Outside blocks**, a line applies to nothing by itself.  Run it on its own
+  (`C-c C-c` with the cursor on it, or on a region holding only such lines) and it
+  **binds** the parameter for that query file: nothing is sent, the header line
+  shows what is bound (`ida=1 customer='acme'`), and every query referring to it
+  uses that value until you change it, `@unset name` (run the same way), unbind
+  them all with `C-c C-u`, or close the buffer.
+- **A block's own lines win** over what is bound.
 
 ```sql
---@ customer = 'acme'
---@ since = date '2024-01-01'
+-- C-c C-c on the next line binds customer = 'acme' for this file
+@set customer = 'acme'
 
-select * from invoices where customer = :customer and issued >= :since;
+-- Uses what is bound: 'acme'
+select * from invoices where customer = :customer;
 
---# Last week's invoices of globex
+--# Last week's invoices of globex (the block's own value wins)
 @set customer = 'globex'
 select * from invoices where customer = :customer and issued >= now() - interval '7 days';
 --!
@@ -160,24 +171,19 @@ select * from invoices where customer = :customer and issued >= now() - interval
 - **The value is pasted as written**, the rest of the line after `=`: a string
   needs its quotes (`'acme'`), and an expression works too.  A trailing
   `-- comment` would be part of the value.  Names ignore case.
-- **Where they apply.**  A line inside a `--#`…`--!` block applies to that block
-  only, and wins over the file's.  Anywhere else it applies to the query it is
-  in and to every query below it, until a line further down sets the same name
-  again, as when DBeaver runs a script from the top.  Within one query or block,
-  the last line for a name wins.
 - **What is replaced.**  `:name` only in the SQL itself: not in string literals,
   quoted names or comments, and never in a `::` cast or an `a[lo:hi]` slice.
   DBeaver's other form, `${name}`, is not supported: it is sent as written.
-- The `--@` and `@set` lines are not sent to Postgres.
+- The `--@`, `@set` and `@unset` lines are not sent to Postgres.
 - **A parameter without a value stops the run**: nothing is sent, and the
-  message names what is missing.  There is no prompt: values only come from the
-  file, where you can see them.
+  message names what is missing, and says so when an `@set` for it outside a
+  block has not been run yet.  There is no prompt.
 - `C-c C-w` copies the text as written: the parameter lines inside what is
-  copied go with it, those above it don't.
+  copied go with it.
 - The result buffer, the history and re-runs (`g`, the history's `r` and `e`)
   hold the query that ran, values in place, so running again repeats exactly
-  that, even after the file changed.  The history also keeps the text as written,
-  for `RET` to find it in the file.
+  that, even after the file changed or a value was unbound.  The history also
+  keeps the text as written, for `RET` to find it in the file.
 
 `--@@ name = value` lines are reserved for settings of devtools itself, kept
 apart from parameters so that a setting and a parameter can share a name.
@@ -194,12 +200,13 @@ In a query file (`devtools-sql-query-mode`):
 
 | Key         | Action                                                       |
 |-------------|--------------------------------------------------------------|
-| `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session |
+| `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session; on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
+| `C-c C-u`   | Unbind every parameter bound in this file                    |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |

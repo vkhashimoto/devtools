@@ -361,7 +361,7 @@ each result), its heading says how many show:
 ...
 ```
 
-`]` and `[` move between them.  The table keys (moving, marking, copying) work
+`M-n` and `M-p` move between them.  The table keys (moving, marking, copying) work
 on the table at point; point starts on the first row of the first table, so the
 results read from the top.  Marks belong to their table: `w` copies the marked
 cells of the table at point, and the header line counts them, along with the
@@ -374,7 +374,7 @@ In a result buffer (`devtools-sql-result-mode`):
 |-----------|---------------------------------------------------------------|
 | `n` / `p` | Down / up one row, same column                                |
 | `f` / `b` | Right / left one column                                       |
-| `]` / `[` | Next / previous result, with several statements: its first row, or its heading if it has no rows |
+| `M-n` / `M-p` | Next / previous result, with several statements: its first row, or its heading if it has no rows |
 | `m`       | Toggle the mark on the cell; with a region, mark the block    |
 | `C`       | Mark the column (header excluded)                             |
 | `U`       | Clear all marks, in every table                               |

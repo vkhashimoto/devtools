@@ -11,7 +11,7 @@
 ;; point; point starts in the first table.
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
-;;   ]/[  next/previous result
+;;   M-n/M-p  next/previous result
 ;;   m    toggle mark on cell (with a region, mark the block)
 ;;   C    mark the column        U    clear all marks
 ;;   w    copy the table's marked cells (or the cell at point; after an
@@ -1057,9 +1057,9 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-sql-result--no-table-p)
     ("b" "Previous column" devtools-sql-result-previous-column
      :inapt-if devtools-sql-result--no-table-p)
-    ("]" "Next result" devtools-sql-result-next-result
+    ("M-n" "Next result" devtools-sql-result-next-result
      :inapt-if devtools-sql-result--single-result-p)
-    ("[" "Previous result" devtools-sql-result-previous-result
+    ("M-p" "Previous result" devtools-sql-result-previous-result
      :inapt-if devtools-sql-result--single-result-p)]
    ["Mark"
     ("m" "Cell (or region block)" devtools-sql-result-mark
@@ -1104,8 +1104,8 @@ Those that would not work now are faded and do nothing."
   "p" #'devtools-sql-result-previous-row
   "f" #'devtools-sql-result-next-column
   "b" #'devtools-sql-result-previous-column
-  "]" #'devtools-sql-result-next-result
-  "[" #'devtools-sql-result-previous-result
+  "M-n" #'devtools-sql-result-next-result
+  "M-p" #'devtools-sql-result-previous-result
   "m" #'devtools-sql-result-mark
   "C" #'devtools-sql-result-mark-whole-column
   "U" #'devtools-sql-result-unmark-all

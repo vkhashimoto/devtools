@@ -253,10 +253,10 @@
 
 (ert-deftest devtools-all-results-test-keys-and-menu ()
   (devtools-test--with-result (devtools-all-results-test--three)
-    (should (eq (key-binding "]") #'devtools-sql-result-next-result))
-    (should (eq (key-binding "[") #'devtools-sql-result-previous-result))
-    (should (transient-get-suffix 'devtools-sql-result-dispatch "]"))
-    (should (transient-get-suffix 'devtools-sql-result-dispatch "["))))
+    (should (eq (key-binding (kbd "M-n")) #'devtools-sql-result-next-result))
+    (should (eq (key-binding (kbd "M-p")) #'devtools-sql-result-previous-result))
+    (should (transient-get-suffix 'devtools-sql-result-dispatch "M-n"))
+    (should (transient-get-suffix 'devtools-sql-result-dispatch "M-p"))))
 
 (ert-deftest devtools-all-results-test-postgres ()
   (skip-unless (devtools-test--server-p))

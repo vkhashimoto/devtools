@@ -710,15 +710,35 @@ looks in every environment.
 - A block's own lines win over what is bound; a parameter without a value stops
   the request, naming it.  `{{$guid}}` and other non-names are sent as written.
 
-**Settings**, `#@@ name = value`, override the API's for the requests below them
-outside blocks, or for their block only (the block's win):
+**Settings**, `#@@ name = value`, override the API's keys for the requests below
+them outside blocks, or for their block only.  From the strongest: the block's
+`#@@` line, the latest one outside blocks above the block, the API's key, then
+(for `timeout`) the environment's:
 
-| Setting    | Overrides                                                    |
-|------------|--------------------------------------------------------------|
-| `base-url` | the API's `:base-url`; credentials are looked up for the host it points at |
-| `timeout`  | the API's `:request-timeout`, else the environment's; a duration as for queries (`500ms`, `30s`, `10min`), `0` or `none` |
+| Setting    | Overrides                   | Value                                                        |
+|------------|-----------------------------|--------------------------------------------------------------|
+| `base-url` | `:base-url`                 | an `http://` or `https://` URL; credentials are looked up for the host it points at |
+| `timeout`  | `:request-timeout`, else the environment's | a duration as for queries (`500ms`, `30s`, `10min`), `0` or `none` |
+| `auth`     | `:auth`                     | `bearer`, `basic`, or `none` to send no `Authorization` of the API's |
+| `insecure` | `:insecure`                 | `true` or `false` (`yes` or `no`): skip TLS checks or not   |
 
-An unknown setting stops the request.
+```
+#@@ base-url = https://localhost:8443/v1
+#@@ insecure = yes
+
+## Health, without a token
+#@@ auth = none
+GET /health
+#!
+```
+
+- Values may hold parameters: `#@@ base-url = https://{{host}}/v1`, a parameter
+  without a value stopping the request as in the request itself.
+- **Only settings override the API's keys, never parameters**: `@base-url = …`
+  is a parameter like any other, and `{{base-url}}` means only that parameter.
+- Names and booleans are case-insensitive.  An unknown setting, or an invalid
+  value (a boolean other than true, false, yes or no, a URL without `http://`
+  or `https://`…), stops the request.
 
 | Key       | Action                                                          |
 |-----------|-----------------------------------------------------------------|

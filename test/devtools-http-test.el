@@ -226,6 +226,203 @@ GET /d
       (should (string-match-p "/a is relative, and local/api has no :base-url"
                               (devtools-http-test--error #'devtools-http-test--resolve))))))
 
+(defun devtools-http-test--settings-of (request)
+  "Return the values of REQUEST that settings decide, as a plist."
+  (list :url (plist-get request :url)
+        :timeout (plist-get request :timeout)
+        :authorization (cdr (assoc "Authorization" (plist-get request :headers)))
+        :insecure (plist-get request :insecure)
+        :invalidate-on (plist-get request :invalidate-on)
+        :resend (plist-get request :resend)))
+
+(ert-deftest devtools-http-test-settings-override ()
+  (devtools-http-test--with-profiles
+      '((:name "api" :base-url "http://api.test" :auth bearer :insecure t :request-timeout "30s"))
+    (devtools-http-test--with-file "#@@ resend = yes
+#@@ invalidate-on = 401, 5xx
+
+## Defaults
+GET /a
+#!
+
+## Overrides
+#@ client = acme corp
+#@@ base-url = https://other.test:8443/v2
+#@@ timeout = 2s
+#@@ AUTH = None
+#@@ insecure = False
+#@@ resend = NO
+#@@ invalidate-on = 403 4XX (token-expired-p \"x y\" 3 :k {{client}})
+GET /b
+#!
+
+## Basic
+#@@ auth = basic
+GET /c
+#!
+"
+      ;; The API's keys, and the settings above the block.
+      (devtools-http-test--goto "GET /a")
+      (should (equal (devtools-http-test--settings-of (devtools-http-test--resolve))
+                     '(:url "http://api.test/a" :timeout 30000 :authorization "Bearer t0k"
+                       :insecure t :invalidate-on (401 5xx) :resend t)))
+      ;; Every key overridden by the block, names and booleans in any case;
+      ;; a call is kept as data, a parameter in it one string.
+      (devtools-http-test--goto "GET /b")
+      (should (equal (devtools-http-test--settings-of (devtools-http-test--resolve))
+                     '(:url "https://other.test:8443/v2/b" :timeout 2000 :authorization nil
+                       :insecure nil :invalidate-on (403 4xx (token-expired-p "x y" 3 :k "acme corp"))
+                       :resend nil)))
+      (devtools-http-test--goto "GET /c")
+      (should (equal (plist-get (devtools-http-test--settings-of (devtools-http-test--resolve))
+                                :authorization)
+                     (concat "Basic " (base64-encode-string "token:t0k" t))))))
+  ;; Settings turn on what the API leaves off.
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (devtools-http-test--with-file "## A\n#@@ auth = bearer\n#@@ insecure = true\nGET /a\n#!\n"
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (plist-get (devtools-http-test--settings-of request) :authorization)
+                       "Bearer t0k"))
+        (should (eq (plist-get request :insecure) t))
+        (should-not (plist-get request :resend))
+        (should-not (plist-get request :invalidate-on))))))
+
+(ert-deftest devtools-http-test-settings-booleans ()
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (dolist (setting '("insecure" "resend"))
+      (pcase-dolist (`(,value . ,expected)
+                     '(("true" . t) ("TRUE" . t) ("yes" . t) ("Yes" . t)
+                       ("false" . nil) ("False" . nil) ("no" . nil) ("NO" . nil)))
+        (devtools-http-test--with-file (format "## A\n#@@ %s = %s\nGET /a\n#!\n" setting value)
+          (should (eq (plist-get (devtools-http-test--resolve) (intern (concat ":" setting)))
+                      expected))))
+      ;; Anything else stops the request.
+      (dolist (value '("1" "on" "maybe" ""))
+        (devtools-http-test--with-file (format "## A\n#@@ %s = %s\nGET /a\n#!\n" setting value)
+          (should (string-match-p (regexp-quote (format-message "Invalid #@@ %s `%s'" setting value))
+                                  (devtools-http-test--error #'devtools-http-test--resolve))))))))
+
+(ert-deftest devtools-http-test-settings-invalid ()
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (pcase-dolist (`(,line . ,message)
+                   '(("base-url = api.test" . "Invalid #@@ base-url `api.test'")
+                     ("base-url =" . "Invalid #@@ base-url `'")
+                     ("timeout = soon" . "Invalid timeout `soon' (#@@ timeout)")
+                     ("auth = token" . "Invalid #@@ auth `token'")
+                     ("invalidate-on = 600" . "Invalid #@@ invalidate-on `600'")
+                     ("invalidate-on = 401 errors" . "Invalid #@@ invalidate-on `errors'")
+                     ("invalidate-on = 6xx" . "Invalid #@@ invalidate-on `6xx'")
+                     ("invalidate-on = (1 2)" . "Not a function call")
+                     ("invalidate-on = (f (g))" . "Arguments are strings")
+                     ("invalidate-on = (f {{ x }})" . "without spaces")
+                     ("invalidate-on = 401 (f \"x\"" . "Unbalanced or invalid call")))
+      (devtools-http-test--with-file (format "## A\n@x = 1\n#@@ %s\nGET /a\n#!\n" line)
+        (should (string-match-p (regexp-quote (format-message message))
+                                (devtools-http-test--error #'devtools-http-test--resolve)))))
+    ;; Empty or none: nothing to invalidate on, also over a file-level one.
+    (devtools-http-test--with-file "#@@ invalidate-on = 401\n\n## A\n#@@ invalidate-on = none\nGET /a\n#!\n\n## B\n#@@ invalidate-on =\nGET /b\n#!\n"
+      (devtools-http-test--goto "GET /a")
+      (should-not (plist-get (devtools-http-test--resolve) :invalidate-on))
+      (devtools-http-test--goto "GET /b")
+      (should-not (plist-get (devtools-http-test--resolve) :invalidate-on))))
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test" :auth token))
+    (devtools-http-test--with-file "## A\nGET /a\n#!\n\n## B\n#@@ auth = none\nGET /b\n#!\n"
+      (should (string-match-p ":auth of api must be bearer or basic"
+                              (devtools-http-test--error #'devtools-http-test--resolve)))
+      ;; Overridden, the API's :auth is not used.
+      (devtools-http-test--goto "GET /b")
+      (should-not (assoc "Authorization" (plist-get (devtools-http-test--resolve) :headers))))))
+
+(ert-deftest devtools-http-test-settings-parameters ()
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (devtools-http-test--with-file "#@@ base-url = http://{{host}}/v1
+
+## A
+#@ secs = 7s
+#@@ timeout = {{secs}}
+#@@ invalidate-on = {{code}} (expired-p {{host}})
+GET /a
+#!
+
+## B
+#@@ resend = {{again}}
+GET /b
+#!
+"
+      (devtools-http-test--goto "GET /a")
+      ;; A parameter in a setting value has to have a value, as in the request.
+      (should (string-match-p "No value for the parameters \\(code, host\\|host, code\\);"
+                              (devtools-http-test--error #'devtools-http-test--resolve)))
+      (setq devtools-http-parameters-bound '(("host" . "bound.test") ("code" . "409") ("again" . "yes")))
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (plist-get request :url) "http://bound.test/v1/a"))
+        (should (eql (plist-get request :timeout) 7000))
+        (should (equal (plist-get request :invalidate-on) '(409 (expired-p "bound.test")))))
+      (devtools-http-test--goto "GET /b")
+      (should (eq (plist-get (devtools-http-test--resolve) :resend) t)))))
+
+(ert-deftest devtools-http-test-settings-precedence ()
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test" :request-timeout "30s"))
+    (devtools-http-test--with-file "#@@ timeout = 5s
+#@@ insecure = yes
+#@@ timeout = 10s
+
+## File
+GET /a
+#!
+
+## Block
+#@@ timeout = 1s
+#@@ insecure = no
+#@@ timeout = 2s
+GET /b
+#!
+#@@ timeout = none
+
+## Below
+GET /c
+#!
+"
+      ;; The latest file-level line above the block wins over the API.
+      (devtools-http-test--goto "GET /a")
+      (let ((request (devtools-http-test--resolve)))
+        (should (eql (plist-get request :timeout) 10000))
+        (should (eq (plist-get request :insecure) t)))
+      ;; The block's latest wins over the file's; a line below it does nothing.
+      (devtools-http-test--goto "GET /b")
+      (let ((request (devtools-http-test--resolve)))
+        (should (eql (plist-get request :timeout) 2000))
+        (should-not (plist-get request :insecure)))
+      (devtools-http-test--goto "GET /c")
+      (should-not (plist-get (devtools-http-test--resolve) :timeout)))))
+
+(ert-deftest devtools-http-test-settings-not-parameters ()
+  ;; A parameter named after a setting is just a parameter.
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (devtools-http-test--with-file "## A
+#@ base-url = http://param.test
+#@ timeout = 1s
+#@ insecure = true
+GET /a
+X-Base: {{base-url}}
+#!
+
+## B
+#@ base-url = http://param.test
+#@@ base-url = http://setting.test
+GET {{base-url}}/b
+#!
+"
+      (devtools-http-test--goto "GET /a")
+      (setq devtools-http-parameters-bound '(("auth" . "none")))
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (plist-get request :url) "http://api.test/a"))
+        (should (equal (plist-get request :headers) '(("X-Base" . "http://param.test"))))
+        (should-not (plist-get request :timeout))
+        (should-not (plist-get request :insecure)))
+      (devtools-http-test--goto "GET {{base-url}}")
+      (should (equal (plist-get (devtools-http-test--resolve) :url) "http://param.test/b")))))
+
 (ert-deftest devtools-http-test-timeouts ()
   (let ((text "## A\nGET http://api.test/\n#!\n\n## B\n#@@ timeout = none\nGET http://api.test/\n#!\n"))
     (devtools-http-test--with-profiles '((:name "api"))

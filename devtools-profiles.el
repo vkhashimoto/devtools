@@ -28,7 +28,8 @@ An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
                :headers ((\"Accept\" . \"application/json\")),
                :auth bearer or basic (credentials from auth-source,
                by the URL's host), :insecure (skip TLS checks) and
-               :request-timeout.
+               :request-timeout.  #@@ base-url, auth, insecure and
+               timeout lines in a request file override them.
   :request-timeout
                how long an HTTP request may take, as :statement-timeout
                below; an API's own :request-timeout overrides it, and a

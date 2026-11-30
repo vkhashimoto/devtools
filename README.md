@@ -19,6 +19,13 @@ Add to `config.org` *after* the magit section (it needs `transient`):
   (devtools-mode 1))
 ```
 
+The example profiles point every environment at two servers on this machine,
+the demo database (below) and an [httpbin](https://github.com/postmanlabs/httpbin)
+on `127.0.0.1:8088`, and list the
+authinfo lines they need in their first comment.  They also point
+`devtools-http-functions-file` at `examples/functions.el`, the token function
+their request files can call.
+
 The psql REPL (`C-c d p p`) needs `psql` where Emacs can find it: add
 `postgresql` to your NixOS/home-manager packages, or run commands from a buffer
 whose `.envrc` provides it (this repo's `.envrc` loads the flake's dev shell,

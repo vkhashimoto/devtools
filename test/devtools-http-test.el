@@ -591,13 +591,14 @@ LINE is the number of the line it went to, TEXT that line."
             (insert "@id = 1\n\n"))
           (should (equal (devtools-http-test--response-visit response)
                          (list request-buffer 9 "## Create" nil)))
-          ;; The block edited: its ## line still, saying so.
+          ;; The block edited: the marker followed it, so this is where
+          ;; it is now, changed.
           (with-current-buffer request-buffer
             (devtools-http-test--goto "POST /orders")
             (insert "#@ customer = acme\n"))
           (should (equal (devtools-http-test--response-visit response)
                          (list request-buffer 9 "## Create"
-                               '("The request changed since it was sent; this is where it was"))))
+                               '("The request changed since it was sent; this is where it is now"))))
           ;; Its text cut and pasted elsewhere: found there.
           (with-current-buffer request-buffer
             (devtools-http-test--goto "#@ customer")
@@ -627,7 +628,7 @@ LINE is the number of the line it went to, TEXT that line."
             (should (equal place '(9 "## Create"
                                      ("The request moved since it was sent; this is where it is now"))))
             (kill-buffer buffer))
-          ;; Changed: the line it was on.
+          ;; Changed, and no marker: only the line it was on.
           (write-region (string-replace "POST" "PUT" devtools-http-test--response-file) nil file nil 'silent)
           (pcase-let ((`(,buffer . ,place) (devtools-http-test--response-visit response)))
             (should (equal place '(7 "## Create"

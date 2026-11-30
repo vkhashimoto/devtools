@@ -346,7 +346,10 @@ when sent.  If it changed since, or is elsewhere, say so."
         (message "The request moved since it was sent; this is where it is now"))
        (t
         (goto-char (or start (line-beginning-position)))
-        (message "The request changed since it was sent; this is where it was"))))
+        ;; The marker followed the block through the edits; the line is
+        ;; only where it was.
+        (message "The request changed since it was sent; this is where it %s"
+                 (if live "is now" "was")))))
     (pcase (devtools-http--block-at (point))
       (`(,start ,end) (pulse-momentary-highlight-region start end))
       (_ (pulse-momentary-highlight-one-line (point))))))

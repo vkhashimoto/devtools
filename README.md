@@ -384,7 +384,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `N`       | Copy NULL as nothing / as `NULL`                              |
 | `H`       | Copy column names too                                         |
 | `D`       | Choose the delimiter between copied cells                     |
-| `e`       | Export the result (the last one with rows) to a file; `C-u e`: only the rows fetched |
+| `e`       | Export the result at point (on the query, the last one with rows) to a file; `C-u e`: only the rows fetched |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
 | `TAB`     | Show or hide the whole query                                  |
@@ -418,11 +418,13 @@ query does.  The server writes a temporary file next to the target and renames
 it once the query succeeded: a failed run, or one with no statement returning
 rows, leaves the file as it was; so does cancelling it with `C-c C-k`.
 
-From a result buffer that holds all rows, Emacs writes them as they are.  One
-that holds only the first rows runs the query again through `query/export`, on
-the same session or pool, and only if `g` could run it
-(`devtools-sql-result-allow-rerun`); `C-u e` writes the rows already fetched
-instead.
+From a result buffer, `e` exports the result at point (on the query, the last
+one with rows); with several, each behaves as if it were alone, and the prompts
+name it (`all 12 rows of result 2/3`).  When the buffer holds all of its rows,
+Emacs writes them as they are.  When it holds only the first ones, the query
+runs again through `query/export`, which writes that result's rows, on the same
+session or pool, and only if `g` could run it (`devtools-sql-result-allow-rerun`);
+`C-u e` writes the rows already fetched instead.
 
 ### History
 
@@ -474,7 +476,7 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `session/close`    | Close a session                                            |
 | `session/state`    | What a session holds: transaction state, SET changes, temp tables, prepared statements, cursors, LISTEN channels, advisory locks |
 | `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions.  An optional `runId`, chosen by the client, lets `query/cancel` stop it |
-| `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
+| `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows (or of statement `result`, from 1) to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` too |
 | `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
 | `schema/table`     | One table or view of a connection, by schema (none: the search_path) and name: kind, comment, columns (type, nullable, default, comment), primary key, indexes, check constraints, foreign keys going out and pointing in, a view's definition |

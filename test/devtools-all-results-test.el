@@ -239,17 +239,50 @@
     (devtools-sql-result-previous-result)
     (should (equal (devtools-all-results-test--line) "2/3  UPDATE 3"))))
 
-(ert-deftest devtools-all-results-test-export-last-table ()
-  ;; e exports the last result with rows, as the server's query/export does.
+(ert-deftest devtools-all-results-test-export-result-at-point ()
+  ;; e exports the result at point, as if it were alone in the buffer.
   (devtools-test--with-export-file file
     (devtools-test--with-result
         (devtools-test--response (devtools-test--table '("a") '(("1")))
-                                 (devtools-test--table '("b") '(("2") ("3")))
+                                 (devtools-test--table '("b") '(("2") ("3")) 7)
                                  (list :totalRows 0 :command "COMMIT"))
-      (should (eq (plist-get devtools-sql-result--info :result)
-                  (nth 1 (plist-get devtools-sql-result--info :results))))
-      (devtools-sql-export-result (list "csv" file nil))
-      (should (equal (devtools-test--file-text file) "b\n2\n3\n")))))
+      (progn
+        ;; Point starts in the first table.
+        (should (equal (devtools-sql-export--result-description nil) "all 1 row of result 1/3"))
+        (devtools-sql-export-result (list "csv" file nil))
+        (should (equal (devtools-test--file-text file) "a\n1\n"))
+        ;; The second holds 2 of its 7 rows: all would run the query again.
+        (devtools-sql-result-next-result)
+        (should (equal (devtools-sql-export--result-description nil)
+                       "all 7 rows of result 2/3 (runs the query again)"))
+        (should (equal (devtools-sql-export--result-description t)
+                       "only the 2 fetched of 7 rows of result 2/3"))
+        (devtools-sql-export-result (list "csv" file nil) t)
+        (should (equal (devtools-test--file-text file) "b\n2\n3\n"))
+        ;; A result without rows has nothing to export.
+        (devtools-sql-result-next-result)
+        (should-error (devtools-sql-export-result (list "csv" file nil)) :type 'user-error)
+        ;; On the query: the last result with rows, as before.
+        (goto-char (point-min))
+        (should (eq (devtools-sql-export--result-number) 2))))))
+
+(ert-deftest devtools-all-results-test-export-runs-for-one-result ()
+  ;; A result cut short: the query runs again for that result's rows only.
+  (devtools-test--with-export-file file
+    (devtools-test--with-result
+        (devtools-test--response (devtools-test--table '("a") '(("1")) 4)
+                                 (devtools-test--table '("b") '(("2"))))
+      (let ((devtools-sql-result-allow-rerun 'reads)
+            sent)
+        (setq devtools-sql-result--info
+              (plist-put devtools-sql-result--info :sql "select 1; select 2"))
+        (cl-letf (((symbol-function 'devtools-server) #'ignore)
+                  ((symbol-function 'devtools-sql--refresh-connection) #'ignore)
+                  ((symbol-function 'devtools-sql-server-run)
+                   (lambda (_conn _profile method params &rest _) (push (cons method params) sent))))
+          (devtools-sql-export-result (list "csv" file nil)))
+        (should (equal (car (car sent)) "query/export"))
+        (should (eq (plist-get (cdr (car sent)) :result) 1))))))
 
 (ert-deftest devtools-all-results-test-keys-and-menu ()
   (devtools-test--with-result (devtools-all-results-test--three)

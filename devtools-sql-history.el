@@ -332,7 +332,9 @@ The query runs again for all its rows, as `devtools-sql-export-query'."
       (devtools-sql-export--run conn (plist-get entry :profile) (plist-get entry :sql)
                                 (list (plist-get export :format) file (plist-get export :table))
                                 source (and source (eq (plist-get entry :target) 'session))
-                                (plist-get entry :name) (devtools-sql-history--location entry)))))
+                                (plist-get entry :name) (devtools-sql-history--location entry)
+                                ;; The same result of several, if one was picked.
+                                (plist-get export :result)))))
 
 (defun devtools-sql-history-open-export (entry)
   "Open the file ENTRY exported to."

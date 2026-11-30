@@ -22,8 +22,8 @@
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
 ;;   k    cancel the query while it runs (k and ? work before the result)
-;;   e    export the result (the last one with rows) to a CSV or SQL
-;;        file (devtools-sql-export.el)
+;;   e    export the result at point (on the query, the last one with
+;;        rows) to a CSV or SQL file (devtools-sql-export.el)
 ;;   ?    menu with all of the above, those that cannot work now faded
 ;;
 ;; NULL cells show as [NULL]; an empty string shows as an empty cell.

@@ -32,12 +32,21 @@
 ;; run on their own (C-c C-c on them), which binds them for the file.
 ;; #@@ lines are settings, overriding the API's keys (parameters never
 ;; do): base-url, timeout, auth (bearer, basic or none), auth-login (the
-;; login of the auth-source entry to use) and insecure (true or false);
-;; inside a block for it, outside blocks for the
-;; requests below them.  Their values may hold {{name}} too.
-;; invalidate-on and resend are read and checked, and kept in the
-;; request, for functions' cached values.  See
-;; `devtools-http-resolve-request'.
+;; login of the auth-source entry to use), insecure (true or false),
+;; invalidate-on and resend; inside a block for it,
+;; outside blocks for the requests below them.  Their values may hold
+;; {{name}} too.  See `devtools-http-request-template'.
+;;
+;; {{(FN ARG ...)}}, in a request or a setting's value, calls an Elisp
+;; function each time the request is sent, see
+;; `devtools-http-execute': the request is kept as a template, its
+;; parameters replaced and its calls not made yet.  Functions read the
+;; request with `devtools-http-parameter', `devtools-http-setting' and
+;; `devtools-http-context', send requests of their own with
+;; `devtools-http-fetch', and keep their values with
+;; `devtools-http-cached'; a request whose response matches its #@@
+;; invalidate-on drops the cached values it used, and with #@@ resend
+;; = true is sent once more.
 
 ;;; Code:
 
@@ -47,6 +56,7 @@
 (require 'auth-source)
 (require 'pulse)
 (require 'url-parse)
+(require 'url-util)
 (require 'devtools-profiles)
 (require 'devtools-server)
 (require 'devtools-sql)
@@ -387,6 +397,9 @@ there, blank ones aside, and return non-nil; else return nil."
 
 ;;; Reading a request
 
+(defconst devtools-http--url-regexp "\\(?:{{(.*?)[ \t]*}}\\|[^ \t]\\)+"
+  "A URL in a request line: no spaces, but in its {{(FN ARG ...)}} calls.")
+
 (defun devtools-http--parse-block (start end)
   "Read the request of the block from START, its ## line, to END, its #!.
 Return a plist:
@@ -417,9 +430,12 @@ headers is not NAME: VALUE."
               ((let ((case-fold-search t)) (looking-at devtools-http--unset-line-regexp))
                (user-error "@unset works outside blocks only, run on its own: %s" (string-trim text)))
               ((string-match-p "\\`[ \t]*#" text))
-              ((string-match "\\`[ \t]*\\([A-Z]+\\)[ \t]+\\([^ \t]+\\)\\(?:[ \t]+HTTP/[0-9.]+\\)?[ \t]*\\'" text)
+              ((string-match (concat "\\`[ \t]*\\([A-Z]+\\)[ \t]+\\(" devtools-http--url-regexp "\\)"
+                                     "\\(?:[ \t]+HTTP/[0-9.]+\\)?[ \t]*\\'")
+                             text)
                (setq method (match-string 1 text) url (match-string 2 text) state 'headers))
-              ((string-match "\\`[ \t]*\\(\\(?:https?://\\|/\\|{{\\)[^ \t]*\\)[ \t]*\\'" text)
+              ((and (string-match (concat "\\`[ \t]*\\(" devtools-http--url-regexp "\\)[ \t]*\\'") text)
+                    (string-match-p "\\`\\(?:https?://\\|/\\|{{\\)" (match-string 1 text)))
                (setq method "GET" url (match-string 1 text) state 'headers))
               (t (user-error "Not a request line (METHOD URL): %s" (string-trim text)))))
             ('headers
@@ -488,37 +504,74 @@ for the host and port, whatever its login."
                                                 'utf-8)
                           t))))))
 
+(defvar devtools-http--missing nil
+  "Names of the parameters without a value met while making a template.
+See `devtools-http-request-template'.")
+
 (defun devtools-http--expand (text values)
   "Return TEXT with its {{name}} references replaced by their values.
 VALUES is an alist of (NAME . VALUE), names compared ignoring case.  A
-reference without a value is left as written, as {{$guid}} is: see
-`devtools-http--check-parameters'.  The URL, headers and body of a
-request, and the values of its settings, are all expanded here."
+reference without a value is left as written, as {{$guid}} is, and
+its name noted in `devtools-http--missing'."
   (replace-regexp-in-string
    devtools-http--reference-regexp
    (lambda (reference)
      (if-let* ((cell (assoc-string (match-string 1 reference) values t)))
          (cdr cell)
+       (push (match-string 1 reference) devtools-http--missing)
        reference))
    text t t))
 
-(defun devtools-http--check-parameters (texts values)
-  "Signal a `user-error' if a {{name}} in TEXTS has no value in VALUES.
-TEXTS are strings, or nil; the message names every such parameter."
-  (let (missing)
-    (dolist (text texts)
-      (let ((pos 0))
-        (while (and text (string-match devtools-http--reference-regexp text pos))
-          (unless (assoc-string (match-string 1 text) values t)
-            (push (match-string 1 text) missing))
-          (setq pos (match-end 0)))))
-    (when missing
-      (let ((missing (seq-uniq (nreverse missing) #'string-equal-ignore-case)))
-        (user-error "No value for the parameter%s %s; set %s with #@ %s = value in the block, or bind %s with %s on such a line outside blocks"
-                    (if (cdr missing) "s" "") (string-join missing ", ")
-                    (if (cdr missing) "them" "it") (car missing)
-                    (if (cdr missing) "them" "it")
-                    (substitute-command-keys "\\<devtools-http-request-mode-map>\\[devtools-http-send]"))))))
+(defun devtools-http--missing-parameters (missing)
+  "Signal a `user-error' naming the parameters MISSING, without a value."
+  (let ((missing (seq-uniq missing #'string-equal-ignore-case)))
+    (user-error "No value for the parameter%s %s; set %s with #@ %s = value in the block, or bind %s with %s on such a line outside blocks"
+                (if (cdr missing) "s" "") (string-join missing ", ")
+                (if (cdr missing) "them" "it") (car missing)
+                (if (cdr missing) "them" "it")
+                (substitute-command-keys "\\<devtools-http-request-mode-map>\\[devtools-http-send]"))))
+
+(defun devtools-http--print-call (call)
+  "Return the function CALL, (FN ARG ...), written on one line."
+  (let ((print-escape-newlines t)
+        (print-escape-control-characters t)
+        (print-length nil)
+        (print-level nil))
+    (prin1-to-string call)))
+
+(defun devtools-http--call-end (text start end where)
+  "Return where the {{(...)}} call from START in TEXT ends.
+END is where its (FN ARG ...) ends; }} comes next, after spaces maybe.
+WHERE names where it is written: signal a `user-error' if no }} comes."
+  (if (eq (string-match "[ \t]*}}" text end) end)
+      (match-end 0)
+    (user-error "No }} after the call in %s: %s" where (substring text start))))
+
+(defun devtools-http--template-text (text values where &optional bare-calls)
+  "Return TEXT with parameters replaced and function calls kept for later.
+Its {{name}} references are replaced by their values in VALUES, see
+`devtools-http--expand'.  Its {{(FN ARG ...)}} calls are read, see
+`devtools-http--read-call', and written back with their arguments as
+values, {{name}} ones as strings: {{(FN \"value\" ...)}}; they are made
+when the request is sent, see `devtools-http--evaluate-text'.  With
+BARE-CALLS, a (FN ARG ...) where a word starts is read and written back
+the same way, without braces: invalidate-on lists such calls.  WHERE
+names where TEXT is written, for errors."
+  (let ((regexp (if bare-calls "{{(\\|\\(?:\\`\\|[ \t,]\\)\\((\\)" "{{("))
+        (pos 0)
+        parts)
+    (while (string-match regexp text pos)
+      (let* ((bare (match-beginning 1))
+             (start (or bare (match-beginning 0))))
+        (push (devtools-http--expand (substring text pos start) values) parts)
+        (pcase-let ((`(,call . ,end) (devtools-http--read-call text (or bare (+ start 2)) values where)))
+          (if bare
+              (setq parts (cons (devtools-http--print-call call) parts)
+                    pos end)
+            (setq parts (cons (concat "{{" (devtools-http--print-call call) "}}") parts)
+                  pos (devtools-http--call-end text start end where))))))
+    (push (devtools-http--expand (substring text pos) values) parts)
+    (apply #'concat (nreverse parts))))
 
 ;;; Settings
 
@@ -550,7 +603,8 @@ for anything else."
   "Read the function call (FN ARG ...) starting at POS in TEXT.
 Return (CALL . END), END being where it ends in TEXT.  An argument is
 a string, a number, a symbol, or a {{name}} reference, replaced by its
-value in VALUES as one string, spaces and all.  The call is only read,
+value in VALUES as one string, spaces and all (one without a value is
+kept, and noted in `devtools-http--missing').  The call is only read,
 not made.  WHERE names where it is written, for errors: signal a
 `user-error' if the call is unbalanced, or an argument is anything else."
   (pcase-let* ((`(,call . ,end)
@@ -566,7 +620,10 @@ not made.  WHERE names where it is written, for errors: signal a
                           (let ((name (and (symbolp arg) (symbol-name arg))))
                             (cond ((and name (string-match (concat "\\`" devtools-http--reference-regexp "\\'")
                                                            name))
-                                   (cdr (assoc-string (match-string 1 name) values t)))
+                                   (if-let* ((cell (assoc-string (match-string 1 name) values t)))
+                                       (cdr cell)
+                                     (push (match-string 1 name) devtools-http--missing)
+                                     arg))
                                   ((and name (string-match-p "{{\\|}}" name))
                                    (user-error "Write {{name}} without spaces in a call, in %s: %s"
                                                where written))
@@ -576,163 +633,655 @@ not made.  WHERE names where it is written, for errors: signal a
                         (cdr call)))
           end)))
 
-(defun devtools-http--invalidate-on-setting (value values)
+(defun devtools-http--invalidate-on-setting (value)
   "Return what the #@@ invalidate-on VALUE lists.
 VALUE holds statuses (401), status classes (5xx) and function calls
 \((token-expired-p)), mixed, separated by spaces or commas; empty or
 none, nothing.  The result is a list of those: statuses as numbers,
 classes as symbols such as 5xx, calls as lists, see
-`devtools-http--read-call'.  Outside calls, the text goes through
-`devtools-http--expand' with VALUES first.  Signal a `user-error' for
-anything else."
+`devtools-http--read-call'.  Signal a `user-error' for anything else,
+or for a call of an unknown function."
   (unless (string-equal-ignore-case value "none")
-    (let ((pos 0) (from 0) items)
+    (let ((pos 0) items)
       (cl-flet ((words (to)
-                  (dolist (word (split-string (devtools-http--expand (substring value from to) values)
-                                              "[ \t,]+" t))
+                  (dolist (word (split-string (substring value pos to) "[ \t,]+" t))
                     (push (cond ((string-match-p "\\`[1-5][0-9][0-9]\\'" word) (string-to-number word))
                                 ((string-match-p "\\`[1-5][xX][xX]\\'" word) (intern (downcase word)))
                                 (t (user-error "Invalid #@@ invalidate-on `%s': use statuses (401), classes (5xx) or function calls ((fn ...))"
                                                word)))
                           items))))
-        ;; A call starts where a word would; a {{(...)}} belongs to the
-        ;; text around it, whatever is in it.
-        (while (string-match "{{(\\|\\(?:\\`\\|[ \t,]\\)\\((\\)" value pos)
-          (if-let* ((open (match-beginning 1)))
-              (pcase-let ((`(,call . ,end) (devtools-http--read-call value open values
-                                                                     "#@@ invalidate-on")))
-                (words open)
-                (push call items)
-                (setq pos end from end))
-            (setq pos (condition-case nil
-                          (cdr (read-from-string value (1- (match-end 0))))
-                        ((end-of-file invalid-read-syntax) (match-end 0))))))
+        ;; A call starts where a word would.
+        (while (string-match "\\(?:\\`\\|[ \t,]\\)\\((\\)" value pos)
+          (let ((open (match-beginning 1)))
+            (pcase-let ((`(,call . ,end) (devtools-http--read-call value open nil "#@@ invalidate-on")))
+              (devtools-http--function (car call) "#@@ invalidate-on")
+              (words open)
+              (push call items)
+              (setq pos end))))
         (words (length value))
         (nreverse items)))))
 
-(defun devtools-http--resolve-settings (settings values api profile)
-  "Return the settings of a request to API in PROFILE, after overrides.
-SETTINGS are the #@@ settings in force, see
-`devtools-http--settings-in-force'; their values go through
-`devtools-http--expand' with VALUES, the request's parameters, then
-override API's keys (parameters never do).  The result is a plist:
-  :base-url       base-url, else API's :base-url
-  :timeout        timeout, else API's :request-timeout, else PROFILE's,
-                  in milliseconds; nil for no limit
-  :auth           auth, else API's :auth: `bearer', `basic' or nil
-  :auth-login     auth-login, else API's :auth-login: the login of the
-                  auth-source entry :auth uses, or nil for the first
-  :insecure       insecure, else API's :insecure: t or nil
-  :invalidate-on  invalidate-on, see `devtools-http--invalidate-on-setting'
-  :resend         resend, t or nil (the default).
+(defun devtools-http--parse-setting (name written api profile)
+  "Return the value of the setting NAME of a request to API in PROFILE.
+WRITTEN is its #@@ line's value, its calls made, or nil if there is
+none: it overrides API's key (parameters never do).  NAME is one of:
+  base-url       base-url, else API's :base-url
+  timeout        timeout, else API's :request-timeout, else PROFILE's,
+                 in milliseconds; nil for no limit
+  auth           auth, else API's :auth: `bearer', `basic' or nil
+  auth-login     auth-login, else API's :auth-login: the login of the
+                 auth-source entry auth uses, or nil for the first
+  insecure       insecure, else API's :insecure: t or nil
+  invalidate-on  see `devtools-http--invalidate-on-setting'
+  resend         resend, t or nil (the default).
 Signal a `user-error' if a value is invalid."
-  (let ((setting (lambda (name)
-                   (when-let* ((cell (assoc-string name settings t)))
-                     (devtools-http--expand (cdr cell) values)))))
-    (list
-     :base-url (if-let* ((base (funcall setting "base-url")))
-                   (if (string-match-p "\\`https?://" base)
-                       base
-                     (user-error "Invalid #@@ base-url `%s': use an http:// or https:// URL" base))
-                 (plist-get api :base-url))
-     :timeout (if-let* ((timeout (funcall setting "timeout")))
-                  (devtools-sql-parse-timeout timeout "#@@ timeout")
-                (devtools-http--default-timeout api profile))
-     :auth (if-let* ((auth (funcall setting "auth")))
-               (pcase (downcase auth)
-                 ("bearer" 'bearer)
-                 ("basic" 'basic)
-                 ("none" nil)
-                 (_ (user-error "Invalid #@@ auth `%s': use bearer, basic or none" auth)))
-             (let ((auth (plist-get api :auth)))
-               (unless (memq auth '(nil bearer basic))
-                 (user-error ":auth of %s must be bearer or basic, not %s" (plist-get api :name) auth))
-               auth))
-     :auth-login (if-let* ((login (funcall setting "auth-login")))
-                     (if (string-blank-p login)
-                         (user-error "Invalid #@@ auth-login: give the login of the auth-source entry")
-                       login)
-                   (let ((login (plist-get api :auth-login)))
-                     (unless (or (null login) (stringp login))
-                       (user-error ":auth-login of %s must be a string, not %S" (plist-get api :name) login))
-                     login))
-     :insecure (if-let* ((insecure (funcall setting "insecure")))
-                   (devtools-http--boolean-setting "insecure" insecure)
-                 (and (plist-get api :insecure) t))
-     :invalidate-on (when-let* ((cell (assoc-string "invalidate-on" settings t)))
-                      (devtools-http--invalidate-on-setting (cdr cell) values))
-     :resend (when-let* ((resend (funcall setting "resend")))
-               (devtools-http--boolean-setting "resend" resend)))))
+  (pcase name
+    ("base-url"
+     (cond ((null written) (plist-get api :base-url))
+           ((string-match-p "\\`https?://" written) written)
+           (t (user-error "Invalid #@@ base-url `%s': use an http:// or https:// URL" written))))
+    ("timeout"
+     (if written
+         (devtools-sql-parse-timeout written "#@@ timeout")
+       (devtools-http--default-timeout api profile)))
+    ("auth"
+     (if written
+         (pcase (downcase written)
+           ("bearer" 'bearer)
+           ("basic" 'basic)
+           ("none" nil)
+           (_ (user-error "Invalid #@@ auth `%s': use bearer, basic or none" written)))
+       (let ((auth (plist-get api :auth)))
+         (unless (memq auth '(nil bearer basic))
+           (user-error ":auth of %s must be bearer or basic, not %s" (plist-get api :name) auth))
+         auth)))
+    ("auth-login"
+     (cond ((null written)
+            (let ((login (plist-get api :auth-login)))
+              (unless (or (null login) (stringp login))
+                (user-error ":auth-login of %s must be a string, not %S" (plist-get api :name) login))
+              login))
+           ((string-blank-p written)
+            (user-error "Invalid #@@ auth-login: give the login of the auth-source entry"))
+           (t written)))
+    ("insecure"
+     (if written
+         (devtools-http--boolean-setting "insecure" written)
+       (and (plist-get api :insecure) t)))
+    ("invalidate-on" (and written (devtools-http--invalidate-on-setting written)))
+    ("resend" (and written (devtools-http--boolean-setting "resend" written)))))
 
-(defun devtools-http-resolve-request (start end)
-  "Return the request of the block from START to END, ready to send.
-START is the block's ## line, END its #! line.  The request is a plist
-\(:method :url :headers :body :timeout :insecure :invalidate-on
-:resend), :headers being (NAME . VALUE) pairs, :timeout in
-milliseconds or nil; for the last four, see
-`devtools-http--resolve-settings'.
+;;; Templates
+
+(defun devtools-http-request-template (start end)
+  "Return the template of the request of the block from START to END.
+START is the block's ## line, END its #! line.  The template is the
+request with its parameters replaced and its function calls not made
+yet, a plist:
+  :method      the method
+  :url         the URL, relative or not
+  :headers     the request's own headers, (NAME . VALUE)
+  :body        the body, or nil
+  :settings    the #@@ settings in force, (NAME . VALUE)
+  :parameters  the parameters, (NAME . VALUE).
+`devtools-http-evaluate-request' makes it a request ready to send,
+each time it is sent, see `devtools-http-execute'; nothing in it comes
+from a function or from auth-source, so it can be kept.
 
 Its {{name}} references, in the URL, headers and body, and in the
 values of its settings, are replaced by their values: from the block's
 #@ and @ lines, then from those bound by running such a line on its
 own (`devtools-http-parameters-bound').  A value is the rest of its
-line, used as is.
+line, used as is.  {{(FN ARG ...)}} calls stay, written
+{{(FN \"value\" ...)}}, see `devtools-http--template-text'.
 
-#@@ lines set base-url, timeout, auth, auth-login, insecure,
-invalidate-on and resend: the block's, then those outside blocks above
-it, override the API's :base-url, :request-timeout (else its
-environment's), :auth, :auth-login and :insecure.  A parameter never
-does: {{base-url}} is the parameter base-url.  A relative URL is
-joined to the base URL.
-
-The API's :headers come first, a header of the same name in the
-request replacing it, then the Authorization its :auth (or the auth
-setting) asks for, unless the request has one.  Signal a `user-error',
-so that nothing is sent, if a parameter has no value or a setting is
-unknown or invalid."
+#@@ lines set base-url, timeout, auth, insecure, invalidate-on and
+resend: the block's, then those outside blocks above it.  Signal a
+`user-error', so that nothing is sent, if a parameter has no value, a
+setting is unknown or a call is not one."
   (let* ((block (devtools-http--parse-block start end))
          (lines (plist-get block :lines))
-         (api (devtools-http--current-api devtools-http-api devtools-http-profile))
-         (api-label (format "%s/%s" devtools-http-profile (plist-get api :name)))
          (settings (devtools-http--settings-in-force lines start))
          (values (seq-uniq (append (devtools-http--latest lines 'parameter)
                                    devtools-http-parameters-bound)
-                           (lambda (a b) (string-equal-ignore-case (car a) (car b))))))
-    (devtools-http--check-parameters
-     (append (mapcar #'cdr settings)
-             (list (plist-get block :url))
-             (mapcar #'cdr (plist-get block :headers))
-             (list (plist-get block :body)))
-     values)
-    (let* ((settings (devtools-http--resolve-settings settings values api devtools-http-profile))
-           (url (devtools-http--url (devtools-http--expand (plist-get block :url) values)
-                                    (plist-get settings :base-url) api-label))
-           (headers (mapcar (pcase-lambda (`(,name . ,value))
-                              (cons name (devtools-http--expand value values)))
-                            (plist-get block :headers)))
-           (headers (append (seq-remove (pcase-lambda (`(,name . ,_))
-                                          (assoc-string name headers t))
-                                        (plist-get api :headers))
-                            headers))
-           (authorization (and (not (assoc-string "Authorization" headers t))
-                               (devtools-http--authorization (plist-get settings :auth) url
-                                                             (plist-get settings :auth-login)))))
-      (list :method (plist-get block :method)
-            :url url
-            :headers (append headers (and authorization `(("Authorization" . ,authorization))))
-            :body (and (plist-get block :body) (devtools-http--expand (plist-get block :body) values))
-            :timeout (plist-get settings :timeout)
-            :insecure (plist-get settings :insecure)
-            :invalidate-on (plist-get settings :invalidate-on)
-            :resend (plist-get settings :resend)))))
+                           (lambda (a b) (string-equal-ignore-case (car a) (car b)))))
+         (devtools-http--missing nil)
+         (settings (mapcar (pcase-lambda (`(,name . ,value))
+                             (cons name (devtools-http--template-text
+                                         value values (format "#@@ %s" name)
+                                         (string-equal-ignore-case name "invalidate-on"))))
+                           settings))
+         (template
+          (list :method (plist-get block :method)
+                :url (devtools-http--template-text (plist-get block :url) values "the URL")
+                :headers (mapcar (pcase-lambda (`(,name . ,value))
+                                   (cons name (devtools-http--template-text
+                                               value values (format "the header %s" name))))
+                                 (plist-get block :headers))
+                :body (and (plist-get block :body)
+                           (devtools-http--template-text (plist-get block :body) values "the body"))
+                :settings settings
+                :parameters values)))
+    (when devtools-http--missing
+      (devtools-http--missing-parameters (reverse devtools-http--missing)))
+    template))
+
+;;; Functions
+
+(defcustom devtools-http-functions
+  '((authinfo . devtools-http-authinfo)
+    (setting . devtools-http--setting-function))
+  "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
+A call looks NAME up here first, then calls the Elisp function NAME."
+  :type '(alist :key-type symbol :value-type function)
+  :group 'devtools)
+
+(defvar devtools-http-context nil
+  "The request whose {{(...)}} calls are being made, for the functions called.
+A plist:
+  :profile     the environment
+  :api         the API plist
+  :method      the method
+  :url         the URL; nil while the settings and the URL are made
+  :parameters  the parameters, (NAME . VALUE): the block's, then the
+               bound ones
+  :settings    the settings after overrides, a plist as
+               `devtools-http-evaluate-request' puts them in the
+               request; nil while they are made
+  :template    the request's template, see `devtools-http-request-template'.
+`devtools-http-parameter' and `devtools-http-setting' read parameters
+and settings so that `devtools-http-cached' knows what a value depends
+on.")
+
+(cl-defstruct (devtools-http--state (:constructor devtools-http--make-state)
+                                    (:copier nil))
+  "A request whose function calls are being made."
+  template api profile
+  (settings nil :documentation "Settings made so far, (NAME VALUE WRITTEN).")
+  (busy nil :documentation "Names of the settings being made.")
+  (cached nil :documentation "Cache entries used, see `devtools-http--cache'."))
+
+(defvar devtools-http--state nil
+  "The `devtools-http--state' of the request whose calls are being made.")
+
+(defun devtools-http--parameter-value (name)
+  "Return the value of the parameter NAME of the request being made, or nil."
+  (cdr (assoc-string (format "%s" name)
+                     (plist-get (devtools-http--state-template devtools-http--state) :parameters)
+                     t)))
+
+(defun devtools-http--setting-entry (name)
+  "Return (NAME VALUE WRITTEN) of the setting NAME of the request being made.
+VALUE is as `devtools-http--parse-setting' returns it, WRITTEN the
+value of its #@@ line, calls made, or nil.  Settings are made when
+first needed, a function in one possibly needing another; signal a
+`user-error' if NAME is unknown or needs its own value."
+  (let* ((state devtools-http--state)
+         (name (downcase (format "%s" name))))
+    (unless (member name devtools-http--settings)
+      (user-error "Unknown setting %s; the settings are %s"
+                  name (string-join devtools-http--settings ", ")))
+    (or (assoc name (devtools-http--state-settings state))
+        (progn
+          (when (member name (devtools-http--state-busy state))
+            (user-error "#@@ %s needs its own value" name))
+          (push name (devtools-http--state-busy state))
+          (unwind-protect
+              (let* ((cell (assoc-string name (plist-get (devtools-http--state-template state) :settings) t))
+                     (written (and cell (devtools-http--evaluate-text (cdr cell) (format "#@@ %s" name))))
+                     (entry (list name
+                                  (devtools-http--parse-setting name written (devtools-http--state-api state)
+                                                                (devtools-http--state-profile state))
+                                  written)))
+                (push entry (devtools-http--state-settings state))
+                entry)
+            (pop (devtools-http--state-busy state)))))))
+
+(defun devtools-http--setting-text (name)
+  "Return the setting NAME of the request being made as text, or nil.
+That is how a #@@ line would write it: a URL, a duration or none,
+bearer, basic or none, true or false; nil without a base URL, or for
+an empty invalidate-on."
+  (pcase-let ((`(,name ,value ,written) (devtools-http--setting-entry name)))
+    (pcase name
+      ("base-url" value)
+      ("timeout" (devtools-sql-format-timeout value))
+      ("auth" (if value (symbol-name value) "none"))
+      ("auth-login" value)
+      ("invalidate-on" (and value (string-trim written)))
+      (_ (if value "true" "false")))))
+
+(defun devtools-http-parameter (name)
+  "Return the value of the parameter NAME of the request being made, or nil.
+For functions called by {{(...)}}: the block's value, else the bound
+one.  A value cached by `devtools-http-cached' is reused only while the
+parameters it read so are unchanged.  Nil outside a request."
+  (when devtools-http--state
+    (let ((value (devtools-http--parameter-value name)))
+      (devtools-http--note-read 'parameter name value)
+      value)))
+
+(defun devtools-http-setting (name)
+  "Return the setting NAME of the request being made, as text, or nil.
+For functions called by {{(...)}}: the value in force after overrides,
+the block's #@@ line, else the one outside blocks above it, else the
+API's key, written as a #@@ line would: \"https://api.test/v1\",
+\"30s\" or \"none\", \"bearer\", \"true\"...  Nil for no base URL, or
+outside a request.  A value cached by `devtools-http-cached' is reused
+only while the settings it read so are unchanged."
+  (when devtools-http--state
+    (let ((value (devtools-http--setting-text name)))
+      (devtools-http--note-read 'setting name value)
+      value)))
+
+(defun devtools-http--setting-function (name)
+  "Return the setting NAME of the request being made: {{(setting NAME)}}.
+Signal a `user-error' if it has no value."
+  (or (devtools-http-setting name)
+      (user-error "The setting %s has no value for this request" name)))
+
+(defun devtools-http--secret (host &optional port login)
+  "Return the auth-source credentials for HOST, PORT and LOGIN, or nil.
+PORT and LOGIN narrow the search when given.  The result is a plist
+\(:user USER :secret SECRET), SECRET a string."
+  (let* ((found (car (apply #'auth-source-search :host host :max 1 :require '(:secret)
+                            (append (and port (list :port (format "%s" port)))
+                                    (and login (list :user login))))))
+         (secret (plist-get found :secret))
+         (secret (if (functionp secret) (funcall secret) secret)))
+    (and secret (list :user (plist-get found :user) :secret secret))))
+
+(defun devtools-http-authinfo (&optional host login)
+  "Return the auth-source secret for HOST, and LOGIN if given.
+Without HOST, for the host and port the request being made goes to, as
+the API's :auth does: {{(authinfo)}} in a header or the body.  Signal a
+`user-error' if there is none, with the line to add to auth-source."
+  (let* ((host (and host (format "%s" host)))
+         (login (and login (format "%s" login)))
+         (url (and (not host)
+                   (or (plist-get devtools-http-context :url)
+                       (user-error "(authinfo) takes the host the request goes to, not known yet in its URL and settings; give it: (authinfo \"HOST\")"))))
+         (parsed (and url (url-generic-parse-url url)))
+         (host (or host (url-host parsed)))
+         (port (and parsed (url-portspec parsed))))
+    (or (plist-get (devtools-http--secret host port login) :secret)
+        (user-error "No credentials for %s%s in auth-source; add: machine %s%s login %s password ..."
+                    host (if login (concat " " login) "")
+                    host (if port (format " port %d" port) "") (or login "USER")))))
+
+(defun devtools-http--function (name where)
+  "Return the function a call of NAME in WHERE calls.
+That is NAME's in `devtools-http-functions', else the Elisp function
+NAME; signal a `user-error' if there is neither."
+  (or (alist-get name devtools-http-functions)
+      (and (fboundp name) name)
+      (user-error "Unknown function `%s' in %s: not in `devtools-http-functions', nor an Elisp function"
+                  name where)))
+
+(defun devtools-http--call (call where)
+  "Make the function CALL, (FN ARG ...), written in WHERE; return its text.
+A number returned is formatted.  Signal a `user-error' if the function
+is unknown, fails or returns anything else than a string or a number."
+  (pcase-let* ((`(,name . ,args) call)
+               (function (devtools-http--function name where))
+               (value (condition-case err
+                          (apply function args)
+                        (user-error (signal (car err) (cdr err)))
+                        (error (user-error "%s in %s failed: %s"
+                                           (devtools-http--print-call call) where
+                                           (error-message-string err))))))
+    (cond ((stringp value) value)
+          ((numberp value) (number-to-string value))
+          (t (user-error "`%s' returned %S in %s, not a string" name value where)))))
+
+(defun devtools-http--evaluate-text (text where)
+  "Return the template TEXT with its {{(FN ARG ...)}} calls made.
+Each call is replaced by what it returns, see `devtools-http--call';
+WHERE names where TEXT is written, for errors."
+  (let ((devtools-http--missing nil)
+        (pos 0)
+        parts)
+    (while (string-match "{{(" text pos)
+      (let ((start (match-beginning 0)))
+        (push (substring text pos start) parts)
+        (pcase-let ((`(,call . ,end) (devtools-http--read-call text (+ start 2) nil where)))
+          (when devtools-http--missing
+            (devtools-http--missing-parameters devtools-http--missing))
+          (setq pos (devtools-http--call-end text start end where))
+          (push (devtools-http--call call where) parts))))
+    (push (substring text pos) parts)
+    (apply #'concat (nreverse parts))))
+
+(defun devtools-http--call-with-state (template api profile function)
+  "Call FUNCTION with TEMPLATE as the request being made to API in PROFILE.
+API is as PROFILE defines it now; see `devtools-http-context'."
+  (let* ((api (devtools-http--current-api api profile))
+         (devtools-http--state (devtools-http--make-state :template template :api api :profile profile))
+         (devtools-http-context (list :profile profile :api api :method (plist-get template :method)
+                                      :url nil :parameters (plist-get template :parameters)
+                                      :settings nil :template template)))
+    (funcall function)))
+
+;;; Fetching
+
+(defvar devtools-http--run-count 0
+  "Number of run ids made so far, by requests and `devtools-http-fetch'.")
+
+(defun devtools-http--response-plist (reply)
+  "Return the server's REPLY to http/send as functions get it.
+That is a plist: :status, :headers ((NAME . VALUE)), :body (bytes, if
+it is binary) and :json, the body parsed by `json-parse-string' (hash
+tables for objects) when it is JSON, else nil."
+  (let* ((binary (eq (plist-get reply :binary) t))
+         (body (if binary (base64-decode-string (plist-get reply :body)) (plist-get reply :body))))
+    (list :status (plist-get reply :status)
+          :headers (mapcar (lambda (header) (cons (aref header 0) (aref header 1)))
+                           (plist-get reply :headers))
+          :body body
+          :json (and (not binary)
+                     (string-match-p "\\`[ \t\r\n]*[[{]" body)
+                     (condition-case nil
+                         (json-parse-string body)
+                       (json-error nil))))))
+
+(cl-defun devtools-http-fetch (&key method url headers body form json-body (timeout 30) insecure)
+  "Send an HTTP request through devtools-server, wait for it, return its response.
+For functions called by {{(...)}}, to get a token for instance.
+METHOD defaults to POST with a body, else GET.  URL, if relative, is
+joined to the base URL of the request being made, after overrides,
+which counts as reading its base-url setting, see
+`devtools-http-setting'.  HEADERS is an alist (NAME . VALUE); BODY a
+string, or FORM an alist (NAME . VALUE) sent URL-encoded, or JSON-BODY
+an object sent as JSON (as `json-serialize' takes it), each with its
+Content-Type unless HEADERS has one.  TIMEOUT is in seconds, or a
+duration such as \"500ms\" or \"none\" (default 30s).  INSECURE skips
+TLS checks.
+
+Return a plist (:status :headers :body :json), see
+`devtools-http--response-plist'; any status is returned.  Emacs waits:
+\\[keyboard-quit] stops it.  Signal an error if the request fails."
+  (let* ((url (cond ((string-match-p "\\`https?://" url) url)
+                    (devtools-http--state
+                     (let ((api (devtools-http--state-api devtools-http--state)))
+                       (devtools-http--url url (devtools-http-setting "base-url")
+                                           (format "%s/%s" (devtools-http--state-profile devtools-http--state)
+                                                   (plist-get api :name)))))
+                    (t (error "devtools-http-fetch: %s is relative, and no request is being made" url))))
+         (type (cond (form "application/x-www-form-urlencoded")
+                     (json-body "application/json")))
+         (body (cond (form (mapconcat (pcase-lambda (`(,name . ,value))
+                                        (concat (url-hexify-string (format "%s" name)) "="
+                                                (url-hexify-string (format "%s" (or value "")))))
+                                      form "&"))
+                     (json-body (let ((json (json-serialize json-body)))
+                                  (if (multibyte-string-p json) json (decode-coding-string json 'utf-8))))
+                     (t body)))
+         (headers (append headers
+                          (and type (not (assoc-string "Content-Type" headers t))
+                               `(("Content-Type" . ,type)))))
+         (method (or method (if body "POST" "GET")))
+         (run-id (format "h%d" (cl-incf devtools-http--run-count)))
+         reply)
+    (devtools-server-request
+     "http/send"
+     (list :runId run-id
+           :method method
+           :url url
+           :headers (vconcat (mapcar (pcase-lambda (`(,name . ,value)) (vector name value)) headers))
+           :body (or body "")
+           :timeoutMs (or (devtools-sql-parse-timeout timeout "devtools-http-fetch :timeout") 0)
+           :insecure (if insecure t :json-false)
+           :maxBodyBytes devtools-http-max-body-size)
+     (lambda (result error) (setq reply (list result error))))
+    (condition-case nil
+        (while (not reply)
+          (accept-process-output nil 0.05))
+      (quit
+       (devtools-server-request "query/cancel" (list :runId run-id) #'ignore)
+       (signal 'quit nil)))
+    (when-let* ((error (cadr reply)))
+      (error "%s %s failed: %s" method url (plist-get error :message)))
+    (devtools-http--response-plist (car reply))))
+
+;;; Caching
+
+(defvar devtools-http--cache (make-hash-table :test #'equal)
+  "Values kept by `devtools-http-cached', by (KEY PROFILE ARGS).
+Each is a list of entries, newest first, plists:
+  :key      their key
+  :value    the value
+  :reads    what computing it read, (KIND NAME VALUE): KIND
+            `parameter' or `setting', see `devtools-http-parameter'
+  :entries  the entries it used, of nested cached functions
+  :expires  when it expires, as `float-time', or nil.")
+
+(cl-defstruct (devtools-http--recording (:constructor devtools-http--make-recording)
+                                        (:copier nil))
+  "What a cached value read and used while being computed."
+  reads entries)
+
+(defvar devtools-http--recordings nil
+  "The `devtools-http--recording's of the values being computed, innermost first.")
+
+(defun devtools-http--note-read (kind name value)
+  "Note that the values being computed read VALUE of the KIND NAME."
+  (let ((read (list kind (downcase (format "%s" name)) value)))
+    (dolist (recording devtools-http--recordings)
+      (cl-pushnew read (devtools-http--recording-reads recording) :test #'equal))))
+
+(defun devtools-http--entry-valid-p (entry)
+  "Return non-nil if what the cache ENTRY read still has the same values."
+  (let ((devtools-http--recordings nil))
+    (seq-every-p (pcase-lambda (`(,kind ,name ,value))
+                   (equal (if (eq kind 'parameter)
+                              (devtools-http--parameter-value name)
+                            (devtools-http--setting-text name))
+                          value))
+                 (plist-get entry :reads))))
+
+(defun devtools-http--use-entry (entry)
+  "Mark the request being made as using the cache ENTRY, and its nested ones.
+The values being computed then depend on it, and on what it read."
+  (let ((entries (cons entry (plist-get entry :entries))))
+    (dolist (used entries)
+      (cl-pushnew used (devtools-http--state-cached devtools-http--state) :test #'eq))
+    (dolist (recording devtools-http--recordings)
+      (dolist (used entries)
+        (cl-pushnew used (devtools-http--recording-entries recording) :test #'eq))
+      (dolist (read (plist-get entry :reads))
+        (cl-pushnew read (devtools-http--recording-reads recording) :test #'equal)))))
+
+(defun devtools-http--caller-arguments (function)
+  "Return the arguments of the innermost call of FUNCTION under way, or nil."
+  (and (symbolp function)
+       (fboundp function)
+       (catch 'found
+         (mapbacktrace (lambda (evald called arguments _flags)
+                         (when (and evald (eq called function))
+                           (throw 'found arguments))))
+         nil)))
+
+(defun devtools-http--cached (key ttl function)
+  "Return the value FUNCTION computes, cached under KEY for TTL seconds.
+See `devtools-http-cached'."
+  (if (null devtools-http--state)
+      (funcall function)
+    (let* ((cache-key (list key (devtools-http--state-profile devtools-http--state)
+                            (devtools-http--caller-arguments key)))
+           (now (float-time))
+           (entries (seq-remove (lambda (entry)
+                                  (when-let* ((expires (plist-get entry :expires)))
+                                    (<= expires now)))
+                                (gethash cache-key devtools-http--cache)))
+           (entry (seq-find #'devtools-http--entry-valid-p entries)))
+      (unless entry
+        (let* ((recording (devtools-http--make-recording))
+               (value (let ((devtools-http--recordings (cons recording devtools-http--recordings)))
+                        (funcall function)))
+               (reads (devtools-http--recording-reads recording)))
+          (when value
+            (setq entry (list :key cache-key :value value :reads reads
+                              :entries (devtools-http--recording-entries recording)
+                              :expires (and ttl (+ now ttl)))
+                  entries (cons entry (seq-remove (lambda (old) (equal (plist-get old :reads) reads))
+                                                  entries))))))
+      (if entries
+          (puthash cache-key entries devtools-http--cache)
+        (remhash cache-key devtools-http--cache))
+      (when entry
+        (devtools-http--use-entry entry)
+        (plist-get entry :value)))))
+
+(defmacro devtools-http-cached (key &rest body)
+  "Return the value of BODY, cached under KEY, the environment and arguments.
+For functions called by {{(...)}}, such as one fetching a token:
+
+  (defun my-token ()
+    (devtools-http-cached \\='my-token :ttl 3500
+      (gethash \"access_token\"
+               (plist-get (devtools-http-fetch ...) :json))))
+
+The arguments are those of the call of the function KEY under way, if
+KEY names one; a value is kept per KEY, environment and arguments, for
+SECONDS (nil: until dropped), and reused only while the
+parameters and settings BODY read (see `devtools-http-parameter' and
+`devtools-http-setting') still have the same values; else BODY is run
+again, and that value kept too.  A nil value is not kept, nor is
+anything outside a request.
+
+A request that used cached values drops them when its response matches
+its #@@ invalidate-on; `devtools-http-clear-cache' drops every value.
+
+\(fn KEY [:ttl SECONDS] BODY...)"
+  (declare (indent 1) (debug (form [&rest keywordp form] body)))
+  (let (ttl)
+    (while (keywordp (car body))
+      (pcase (pop body)
+        (:ttl (setq ttl (pop body)))
+        (keyword (error "Unknown keyword %s in devtools-http-cached" keyword))))
+    `(devtools-http--cached ,key ,ttl (lambda () ,@body))))
+
+(defun devtools-http-clear-cache ()
+  "Drop every value kept by `devtools-http-cached'."
+  (interactive)
+  (let ((count 0))
+    (maphash (lambda (_key entries) (cl-incf count (length entries))) devtools-http--cache)
+    (clrhash devtools-http--cache)
+    (message "Dropped %d cached value%s" count (if (= count 1) "" "s"))))
+
+(defun devtools-http--drop-cached (entries)
+  "Drop the cache ENTRIES; return how many of them were still kept."
+  (let ((count 0))
+    (dolist (entry entries)
+      (let* ((key (plist-get entry :key))
+             (kept (gethash key devtools-http--cache)))
+        (when (memq entry kept)
+          (cl-incf count)
+          (if-let* ((rest (remq entry kept)))
+              (puthash key rest devtools-http--cache)
+            (remhash key devtools-http--cache)))))
+    count))
+
+(defun devtools-http--invalidate-match (items response request)
+  "Return the first of the invalidate-on ITEMS RESPONSE matches, or nil.
+ITEMS are statuses, classes and calls, see
+`devtools-http--invalidate-on-setting'; RESPONSE is a plist (:status
+:headers :body :json).  A call (FN ARG ...) matches if FN returns
+non-nil given RESPONSE, REQUEST and ARGs; one failing does not match,
+and says so."
+  (let ((status (plist-get response :status)))
+    (seq-find (lambda (item)
+                (pcase item
+                  ((pred numberp) (= item status))
+                  ((pred symbolp) (= (/ status 100) (- (aref (symbol-name item) 0) ?0)))
+                  (`(,name . ,args)
+                   (condition-case err
+                       (apply (devtools-http--function name "#@@ invalidate-on") response request args)
+                     (error (message "#@@ invalidate-on %s failed: %s"
+                                     (devtools-http--print-call item) (error-message-string err))
+                            nil)))))
+              items)))
+
+(defun devtools-http--invalidate (request reply)
+  "Drop the cached values REQUEST used if its invalidate-on matches REPLY.
+REPLY is the server's reply to http/send.  Return how many were
+dropped, nil if REPLY does not match or REQUEST used none."
+  (when-let* ((entries (plist-get request :cached))
+              (items (plist-get request :invalidate-on))
+              ((devtools-http--invalidate-match items (devtools-http--response-plist reply) request)))
+    (devtools-http--drop-cached entries)))
+
+;;; Requests
+
+(defun devtools-http-evaluate-request (template api profile)
+  "Return the request TEMPLATE to API in PROFILE, ready to send.
+TEMPLATE is made by `devtools-http-request-template'.  The request is
+a plist (:method :url :headers :body :timeout :insecure :invalidate-on
+:resend :template :cached): :headers (NAME . VALUE) pairs, :timeout in
+milliseconds or nil, :template TEMPLATE, :cached the cache entries its
+calls used (see `devtools-http-cached'); for the others, see
+`devtools-http--parse-setting'.
+
+Its {{(FN ARG ...)}} calls are made, in its settings first, then its
+URL, headers and body, see `devtools-http-context'.  Its settings
+override API's keys, as PROFILE defines them now: its :base-url,
+:request-timeout (else PROFILE's), :auth, :auth-login and :insecure; a
+relative URL is joined to the base URL.  A :typed-timeout in TEMPLATE, in
+milliseconds (0 for none), replaces the timeout.
+
+API's :headers come first, a header of the same name in the request
+replacing it, then the Authorization its :auth (or the auth setting)
+asks for, unless the request has one.  Signal a `user-error', so that
+nothing is sent, if a call fails or a setting is invalid."
+  (devtools-http--call-with-state
+   template api profile
+   (lambda ()
+     (let* ((api (devtools-http--state-api devtools-http--state))
+            (settings (mapcan (lambda (name)
+                                (list (intern (concat ":" name))
+                                      (cadr (devtools-http--setting-entry name))))
+                              devtools-http--settings))
+            (_ (setq devtools-http-context (plist-put devtools-http-context :settings settings)))
+            (url (devtools-http--url (devtools-http--evaluate-text (plist-get template :url) "the URL")
+                                     (plist-get settings :base-url)
+                                     (format "%s/%s" profile (plist-get api :name))))
+            (_ (setq devtools-http-context (plist-put devtools-http-context :url url)))
+            (headers (mapcar (pcase-lambda (`(,name . ,value))
+                               (cons name (devtools-http--evaluate-text value (format "the header %s" name))))
+                             (plist-get template :headers)))
+            (headers (append (seq-remove (pcase-lambda (`(,name . ,_))
+                                           (assoc-string name headers t))
+                                         (plist-get api :headers))
+                             headers))
+            (authorization (and (not (assoc-string "Authorization" headers t))
+                                (devtools-http--authorization (plist-get settings :auth) url
+                                                              (plist-get settings :auth-login))))
+            (body (and (plist-get template :body)
+                       (devtools-http--evaluate-text (plist-get template :body) "the body")))
+            (typed (plist-get template :typed-timeout)))
+       (list :method (plist-get template :method)
+             :url url
+             :headers (append headers (and authorization `(("Authorization" . ,authorization))))
+             :body body
+             :timeout (if typed (and (> typed 0) typed) (plist-get settings :timeout))
+             :insecure (plist-get settings :insecure)
+             :invalidate-on (plist-get settings :invalidate-on)
+             :resend (plist-get settings :resend)
+             :template template
+             :cached (devtools-http--state-cached devtools-http--state))))))
+
+(defun devtools-http-resolve-request (start end)
+  "Return the request of the block from START to END, ready to send.
+START is the block's ## line, END its #! line.  That is its template,
+see `devtools-http-request-template', with its calls made, see
+`devtools-http-evaluate-request'."
+  (devtools-http-evaluate-request (devtools-http-request-template start end)
+                                  devtools-http-api devtools-http-profile))
 
 ;;; Sending
 
 (defvar devtools-http--runs (make-hash-table :test #'equal)
   "Requests not answered yet, by run id: the request buffer that sent them.")
-
-(defvar devtools-http--run-count 0
-  "Number of run ids made so far.")
 
 (defun devtools-http--cancel-run (id)
   "Cancel the request ID; return nil if it was answered already."
@@ -740,49 +1289,92 @@ unknown or invalid."
     (devtools-server-request "query/cancel" (list :runId id) #'ignore)
     t))
 
-(defun devtools-http-execute (api profile request &optional source location)
-  "Send REQUEST to API in PROFILE and show the response in a response buffer.
-REQUEST is a plist made by `devtools-http-resolve-request'.  SOURCE is
-the request file it comes from, if any: its response buffer shows the
-response, and \\<devtools-http-request-mode-map>\\[devtools-http-cancel] there cancels it.  LOCATION, a plist
-\(:file :line :marker :text), is where the request's block is in its
-file, see `devtools-http--request-location'.  Sending it again from the
-response buffer sends REQUEST as it is."
-  (let* ((source (and (buffer-live-p source) source))
-         (name (and source (buffer-local-value 'devtools-http-request-name source))))
-    ;; Fail before touching the response buffer if the server cannot start.
-    (devtools-server)
-    (let* ((buffer (devtools-http-response-start
-                    api profile request name
-                    (lambda () (devtools-http-execute api profile request source location))
-                    location))
-           (run (list 'run))
-           (run-id (format "h%d" (cl-incf devtools-http--run-count)))
-           (started (float-time)))
-      (with-current-buffer buffer
-        (setq devtools-http-response--info (plist-put devtools-http-response--info :run run)
-              devtools-http-response--cancel-function (lambda () (devtools-http--cancel-run run-id))))
-      (puthash run-id (or source t) devtools-http--runs)
-      (devtools-server-request
-       "http/send"
-       (list :runId run-id
-             :method (plist-get request :method)
-             :url (plist-get request :url)
-             :headers (vconcat (mapcar (pcase-lambda (`(,name . ,value)) (vector name value))
-                                       (plist-get request :headers)))
-             :body (or (plist-get request :body) "")
-             :timeoutMs (or (plist-get request :timeout) 0)
-             :insecure (if (plist-get request :insecure) t :json-false)
-             :maxBodyBytes devtools-http-max-body-size)
-       (lambda (response error)
-         (remhash run-id devtools-http--runs)
+(defun devtools-http-execute (api profile template &optional source location)
+  "Send the request TEMPLATE to API in PROFILE and show the response.
+TEMPLATE is made by `devtools-http-request-template'; its function
+calls are made now, see `devtools-http-evaluate-request', so a failing
+one is a `user-error' and nothing is sent.  SOURCE is the request file
+it comes from, if any: its response buffer shows the response, and
+\\<devtools-http-request-mode-map>\\[devtools-http-cancel] there cancels it.  LOCATION, a plist (:file :line
+:marker :text), is where the request's block is in its file, see
+`devtools-http--request-location'.  Sending it again from the response
+buffer sends TEMPLATE again, its calls made anew, from LOCATION.
+
+If the response matches the request's #@@ invalidate-on, the cached
+values its calls used are dropped (see `devtools-http-cached'); with
+#@@ resend = true, TEMPLATE is then sent once more."
+  ;; Fail before making calls if the server cannot start.
+  (devtools-server)
+  (let ((api (devtools-http--current-api api profile)))
+    (devtools-http--send api profile (devtools-http-evaluate-request template api profile)
+                         (and (buffer-live-p source) source) location)))
+
+(defun devtools-http--resend (api profile template source location buffer reply elapsed)
+  "Send TEMPLATE to API in PROFILE again, after REPLY dropped its cached values.
+Its calls are made anew.  SOURCE is its request file, or nil, LOCATION
+where it is there; BUFFER its response buffer, showing why it could not
+be sent, ELAPSED seconds after the first send."
+  (let ((status (plist-get reply :status)))
+    (condition-case err
+        (devtools-http--send api profile (devtools-http-evaluate-request template api profile)
+                             (and (buffer-live-p source) source) location status)
+      (error
+       (with-current-buffer buffer
+         (setq devtools-http-response--info (plist-put devtools-http-response--info :resent status)))
+       (devtools-http-response-show-error
+        buffer (list :message (format "could not send again after %d: %s" status (error-message-string err)))
+        elapsed)))))
+
+(defun devtools-http--send (api profile request source location &optional resent)
+  "Send REQUEST to API in PROFILE and show the response; return its buffer.
+REQUEST is made by `devtools-http-evaluate-request'.  SOURCE is the
+request file it comes from, or nil, LOCATION where it is there.  RESENT
+is the status of the response it is sent again after, see
+`devtools-http-execute'."
+  (let* ((name (and source (buffer-local-value 'devtools-http-request-name source)))
+         (template (plist-get request :template))
+         (buffer (devtools-http-response-start
+                  api profile request name
+                  (lambda () (devtools-http-execute api profile template source location))
+                  location))
+         (run (list 'run))
+         (run-id (format "h%d" (cl-incf devtools-http--run-count)))
+         (started (float-time)))
+    (with-current-buffer buffer
+      (setq devtools-http-response--info (thread-first devtools-http-response--info
+                                                       (plist-put :run run)
+                                                       (plist-put :resent resent))
+            devtools-http-response--cancel-function (lambda () (devtools-http--cancel-run run-id))))
+    (puthash run-id (or source t) devtools-http--runs)
+    (devtools-server-request
+     "http/send"
+     (list :runId run-id
+           :method (plist-get request :method)
+           :url (plist-get request :url)
+           :headers (vconcat (mapcar (pcase-lambda (`(,name . ,value)) (vector name value))
+                                     (plist-get request :headers)))
+           :body (or (plist-get request :body) "")
+           :timeoutMs (or (plist-get request :timeout) 0)
+           :insecure (if (plist-get request :insecure) t :json-false)
+           :maxBodyBytes devtools-http-max-body-size)
+     (lambda (response error)
+       (remhash run-id devtools-http--runs)
+       (let ((dropped (and response (devtools-http--invalidate request response)))
+             (elapsed (- (float-time) started)))
          ;; A request sent again in the meantime is stale.
          (when (and (buffer-live-p buffer)
                     (eq run (plist-get (buffer-local-value 'devtools-http-response--info buffer) :run)))
-           (if error
-               (devtools-http-response-show-error buffer error (- (float-time) started))
-             (devtools-http-response-show buffer response (- (float-time) started))))))
-      buffer)))
+           (cond
+            (error (devtools-http-response-show-error buffer error elapsed))
+            ((and dropped (> dropped 0) (plist-get request :resend) (not resent))
+             (devtools-http--resend api profile template source location buffer response elapsed))
+            (t
+             (when (and dropped (> dropped 0))
+               (with-current-buffer buffer
+                 (setq devtools-http-response--info
+                       (plist-put devtools-http-response--info :dropped dropped))))
+             (devtools-http-response-show buffer response elapsed)))))))
+    buffer))
 
 (defun devtools-http--request-location (start end)
   "Return where the block from START to END is in this buffer's file, or nil.
@@ -797,13 +1389,12 @@ That is a plist (:file :line :marker :text), :line and :marker at its
 (defun devtools-http--send-block (start end &optional timeout)
   "Send the request of the block from START to END.
 TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
-  (let ((request (devtools-http-resolve-request start end)))
+  (let ((template (devtools-http-request-template start end)))
     (when timeout
-      (setq request (plist-put request :timeout (and (> timeout 0) timeout))))
-    (pulse-momentary-highlight-region start end)
-    (devtools-http-execute (devtools-http--current-api devtools-http-api devtools-http-profile)
-                           devtools-http-profile request (current-buffer)
-                           (devtools-http--request-location start end))))
+      (setq template (plist-put template :typed-timeout timeout)))
+    (prog1 (devtools-http-execute devtools-http-api devtools-http-profile template (current-buffer)
+                                  (devtools-http--request-location start end))
+      (pulse-momentary-highlight-region start end))))
 
 (defun devtools-http--check-linked ()
   "Signal a `user-error' unless the current buffer is a request file."
@@ -812,8 +1403,9 @@ TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
 
 (defun devtools-http-send ()
   "Send the request of the ## ... #! block at point and show the response.
-Parameters are replaced first, see `devtools-http-resolve-request'; if
-one has no value, nothing is sent.  Outside blocks, on a parameter line
+Parameters are replaced first and function calls made, see
+`devtools-http-request-template'; if a parameter has no value, or a
+call fails, nothing is sent.  Outside blocks, on a parameter line
 \(#@ or @ NAME = VALUE, or @unset NAME), or with a region holding only
 such lines, it binds (or unbinds) those parameters for this file
 instead, see `devtools-http-parameters-bound'.  There is no request
@@ -835,9 +1427,13 @@ means no limit for this request."
   (interactive
    (progn
      (devtools-http--check-linked)
-     ;; Whatever stops the request anyway does so before the question.
-     (let ((request (apply #'devtools-http-resolve-request (devtools-http--block-bounds))))
-       (list (devtools-sql--read-timeout (plist-get request :timeout))))))
+     ;; Whatever stops the request anyway does so before the question;
+     ;; of its calls, only those of the timeout setting are made.
+     (let ((template (apply #'devtools-http-request-template (devtools-http--block-bounds))))
+       (list (devtools-sql--read-timeout
+              (devtools-http--call-with-state
+               template devtools-http-api devtools-http-profile
+               (lambda () (cadr (devtools-http--setting-entry "timeout")))))))))
   (apply #'devtools-http--send-block (append (devtools-http--block-bounds) (list (or timeout 0)))))
 
 (defun devtools-http-cancel ()

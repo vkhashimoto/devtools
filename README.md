@@ -726,6 +726,8 @@ them outside blocks, or for their block only.  From the strongest: the block's
 | `auth`     | `:auth`                     | `bearer`, `basic`, or `none` to send no `Authorization` of the API's |
 | `auth-login` | `:auth-login`             | the login of the auth-source entry to use; without, the first for the host and port |
 | `insecure` | `:insecure`                 | `true` or `false` (`yes` or `no`): skip TLS checks or not   |
+| `invalidate-on` | —                      | statuses (`401`), classes (`5xx`) and function calls (`(token-expired-p)`), or `none`: when to drop the cached values the request used, see [Functions](#functions) |
+| `resend`   | —                           | `true` or `false` (the default): send once more after `invalidate-on` dropped cached values |
 
 ```
 #@@ base-url = https://localhost:8443/v1
@@ -738,7 +740,8 @@ GET /health
 ```
 
 - Values may hold parameters: `#@@ base-url = https://{{host}}/v1`, a parameter
-  without a value stopping the request as in the request itself.
+  without a value stopping the request as in the request itself, and function
+  calls, `{{(…)}}` (see [Functions](#functions)).
 - **Only settings override the API's keys, never parameters**: `@base-url = …`
   is a parameter like any other, and `{{base-url}}` means only that parameter.
 - Names and booleans are case-insensitive.  An unknown setting, or an invalid
@@ -765,7 +768,7 @@ In a response buffer (`devtools-http-response-mode`):
 |-------|---------------------------------------------------------------------|
 | `?`   | Menu of these commands; those that would not work now are faded     |
 | `RET` | Go to the request's block in its file (its `##` line)               |
-| `g`   | Send the same request again, as it was sent (values in place)       |
+| `g`   | Send the same request again, with the same parameter values, its function calls made again |
 | `k`   | Cancel it while it runs                                             |
 | `h`   | Show or hide the headers                                            |
 | `w`   | Copy the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
@@ -776,6 +779,107 @@ In a response buffer (`devtools-http-response-mode`):
 otherwise it goes to the line the block was on, or finds it by its text, saying
 so if it moved or changed since it was sent.  A binary body is never copied:
 `w` says so, and `W` copies the status line and headers only.
+
+### Functions
+
+`{{(fn arg …)}}` in the URL, a header, the body or a setting's value calls an
+Elisp function when the request is sent, and puts what it returns there: a
+string, or a number, formatted.  Nothing to declare, any function will do:
+
+```
+## Orders of a client
+#@ client = acme corp
+GET /orders?since={{(format-time-string "%F")}}
+X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
+#!
+```
+
+- Arguments are strings, numbers, symbols and parameters, `{{name}}`, each
+  one string, spaces and all: `{{(my-oauth-token "staging" {{client}})}}`.
+  Anything else (a call in a call), an unbalanced call, an unknown function, one
+  failing or returning anything but a string or a number: nothing is sent, and
+  the minibuffer says why.
+- The calls are made each time the request is sent, so `g` in the response buffer
+  makes them again.
+- `devtools-http-functions` gives some functions a short name, looked up first:
+  - `{{(authinfo)}}`: the auth-source secret of the host (and port) the request
+    goes to, as `:auth` takes it, in a header or the body;
+    `{{(authinfo "HOST")}}` or `{{(authinfo "HOST" "LOGIN")}}` for another one.
+    Without one, the error gives the authinfo line to add.  In Elisp,
+    `devtools-http-authinfo`.
+  - `{{(setting "base-url")}}`: a setting's value in force, after overrides,
+    such as the base URL in a body (`{{base-url}}` would be a parameter).  In
+    Elisp, `devtools-http-setting`.
+- A function sees the request: `(devtools-http-parameter "client")` (the block's
+  value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
+  the variable `devtools-http-context`, a plist with `:profile`, `:api`,
+  `:method`, `:url`, `:parameters`, `:settings` and `:template` (the request
+  before its calls).
+- `devtools-http-fetch` sends a request and waits for it, through devtools-server
+  like any request (same TLS, timeouts, redirects): `:method` (POST with a body,
+  else GET), `:url` (a relative one is joined to the request's base URL, after
+  overrides), `:headers` (an alist), `:body`, or `:form` (an alist, sent
+  URL-encoded) or `:json-body` (sent as JSON), `:timeout` (seconds or a duration,
+  30s by default) and `:insecure`.  It returns `(:status :headers :body :json)`,
+  `:json` being the body parsed (hash tables) when it is JSON.  Any status is
+  returned; a network error signals one.  `C-g` stops it.
+
+**Caching.**  A function fetching a token would fetch one for every request;
+`devtools-http-cached` keeps its value.  An OAuth2 client-credentials token:
+
+```elisp
+(defun my-oauth-token ()
+  (devtools-http-cached 'my-oauth-token :ttl 3500
+    (gethash "access_token"
+             (plist-get (devtools-http-fetch
+                         :method "POST" :url "https://auth.example.com/oauth/token"
+                         :form `(("grant_type" . "client_credentials")
+                                 ("client_id" . ,(devtools-http-parameter "client"))
+                                 ("client_secret" . ,(devtools-http-authinfo
+                                                      "auth.example.com"
+                                                      (devtools-http-parameter "client")))))
+                        :json))))
+```
+
+```
+#@@ invalidate-on = 401
+#@@ resend = true
+
+## Orders of a client
+#@ client = acme
+GET /orders
+Authorization: Bearer {{(my-oauth-token)}}
+#!
+```
+
+- `(devtools-http-cached KEY :ttl SECONDS BODY…)` keeps BODY's value per KEY,
+  environment and arguments (those the function named KEY was called with), for
+  SECONDS (without `:ttl`, until dropped).
+- A value is reused only while the parameters and settings BODY read
+  (`devtools-http-parameter`, `devtools-http-setting`, or a relative
+  `devtools-http-fetch` URL, which reads `base-url`) have the same values:
+  another client gets another token, and going back to the first reuses its
+  own.  A cached function calling another depends on what that one read too.
+- Nothing is kept for a nil value, nor outside a request.  `M-x
+  devtools-http-clear-cache` drops every value.
+
+**Invalidation.**  The function says how long a value lasts; the request says
+when it is no longer good:
+
+- `#@@ invalidate-on = 401 403 5xx (token-expired-p)` lists statuses, classes
+  (`4xx`, `5xx`) and function calls, mixed.  A function gets the response, a
+  plist `(:status :headers :body :json)`, the request, and the call's arguments;
+  non-nil is a match.
+- When the response matches, every cached value the request used, directly or
+  through nested functions, is dropped; the header line says `1 cached value
+  dropped`.
+- `#@@ resend = true` then makes the calls again and sends the request once
+  more; the header line says `resent after 401`, and a call failing then shows in
+  the response buffer.  By default (`false`, which also turns off a `true` above
+  the block), a match only drops the values: the next send gets new ones.
+
+**Trust.**  `{{(…)}}` runs Elisp from request files, as a file-local `eval:`
+does: only use request files you trust.
 
 ## devtools-server
 
@@ -865,6 +969,7 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-http-max-body-size`: how much of a response body is read (10 MB).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
+- `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `setting`).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-sql-block` / `devtools-sql-block-production`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.

@@ -51,6 +51,10 @@ Use inside `devtools-http-test--with-profiles'."
   "Return the message of the `user-error' FORM-THUNK signals."
   (cadr (should-error (funcall form-thunk) :type 'user-error)))
 
+(defun devtools-http-test--expired-p (response _request &rest _)
+  "Return non-nil if RESPONSE's body says expired: an invalidate-on function."
+  (string-search "expired" (plist-get response :body)))
+
 ;;; Blocks
 
 (defconst devtools-http-test--blocks
@@ -252,7 +256,7 @@ GET /a
 #@@ AUTH = None
 #@@ insecure = False
 #@@ resend = NO
-#@@ invalidate-on = 403 4XX (token-expired-p \"x y\" 3 :k {{client}})
+#@@ invalidate-on = 403 4XX (devtools-http-test--expired-p \"x y\" 3 :k {{client}})
 GET /b
 #!
 
@@ -271,7 +275,7 @@ GET /c
       (devtools-http-test--goto "GET /b")
       (should (equal (devtools-http-test--settings-of (devtools-http-test--resolve))
                      '(:url "https://other.test:8443/v2/b" :timeout 2000 :authorization nil
-                       :insecure nil :invalidate-on (403 4xx (token-expired-p "x y" 3 :k "acme corp"))
+                       :insecure nil :invalidate-on (403 4xx (devtools-http-test--expired-p "x y" 3 :k "acme corp"))
                        :resend nil)))
       (devtools-http-test--goto "GET /c")
       (should (equal (plist-get (devtools-http-test--settings-of (devtools-http-test--resolve))
@@ -340,7 +344,7 @@ GET /c
 ## A
 #@ secs = 7s
 #@@ timeout = {{secs}}
-#@@ invalidate-on = {{code}} (expired-p {{host}})
+#@@ invalidate-on = {{code}} (devtools-http-test--expired-p {{host}})
 GET /a
 #!
 
@@ -357,7 +361,7 @@ GET /b
       (let ((request (devtools-http-test--resolve)))
         (should (equal (plist-get request :url) "http://bound.test/v1/a"))
         (should (eql (plist-get request :timeout) 7000))
-        (should (equal (plist-get request :invalidate-on) '(409 (expired-p "bound.test")))))
+        (should (equal (plist-get request :invalidate-on) '(409 (devtools-http-test--expired-p "bound.test")))))
       (devtools-http-test--goto "GET /b")
       (should (eq (plist-get (devtools-http-test--resolve) :resend) t)))))
 

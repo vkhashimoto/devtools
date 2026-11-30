@@ -6,8 +6,8 @@
 ;; (or ENV/API/NAME for a named file), showing the latest response: its
 ;; status line, headers (h shows or hides them) and body, JSON indented
 ;; and highlighted.  The header line has the request, the status, how
-;; long it took and the body's size.  g sends the same request again, as
-;; it was sent, k cancels it while it runs.
+;; long it took and the body's size.  g sends the same request again,
+;; its function calls made anew, k cancels it while it runs.
 ;;
 ;; RET goes to the request's block in its file.  w copies the body (the
 ;; region, if active), W the whole response: status line, headers, a
@@ -54,10 +54,12 @@
   :profile   the environment
   :api       the API plist
   :name      the request file's name, nil for the default file
-  :request   the request as sent, see `devtools-http-resolve-request'
+  :request   the request as sent, see `devtools-http-evaluate-request'
   :location  where its block is in its file, nil if it came from none,
              see `devtools-http--request-location'
-  :rerun     function sending it again
+  :rerun     function sending it again, its function calls made anew
+  :resent    the status it was sent again after, its cached values dropped
+  :dropped   how many cached values the response dropped, if any
   :run       token of the latest send; a reply for another one is stale
   :state     `running', `done' or `error'
   :response  the server's reply, once `done'
@@ -109,6 +111,11 @@ NAME is the request file's name, nil for the API's default file."
                                              (devtools-http-response--size-text (plist-get response :size))
                                              (if (eq (plist-get response :truncated) t) " (truncated)" ""))
                                      'face 'shadow)))))
+            (when-let* ((status (plist-get info :resent)))
+              (propertize (format "  resent after %d" status) 'face 'warning))
+            (when-let* ((dropped (plist-get info :dropped)))
+              (propertize (format "  %d cached value%s dropped" dropped (if (= dropped 1) "" "s"))
+                          'face 'shadow))
             (when timeout
               (propertize (format "  timeout %s" (devtools-sql-format-timeout timeout)) 'face 'shadow)))))
 
@@ -244,7 +251,7 @@ show as they came."
 NAME is the request file's name, nil for the default file.  RERUN is
 called with no argument to send it again.  LOCATION, a plist (:file
 :line :marker :text), is where the request's block is in its file, if
-it came from one."
+it came from one; :marker is optional, see `devtools-http-execute'."
   (with-current-buffer (get-buffer-create (devtools-http-response-buffer-name api profile name))
     (unless (derived-mode-p 'devtools-http-response-mode)
       (devtools-http-response-mode))
@@ -283,7 +290,7 @@ ELAPSED is how many seconds passed before it failed."
       (devtools-http-response--render))))
 
 (defun devtools-http-response-rerun ()
-  "Send the request of this buffer again, as it was sent."
+  "Send the request of this buffer again, its function calls made anew."
   (interactive)
   (funcall (or (plist-get devtools-http-response--info :rerun)
                (user-error "No request to send again"))))
@@ -335,13 +342,13 @@ when sent.  If it changed since, or is elsewhere, say so."
     (goto-char (if live
                    marker
                  (save-excursion (goto-char (point-min))
-                                 (forward-line (1- (plist-get location :line)))
+                                 (forward-line (1- (or (plist-get location :line) 1)))
                                  (point))))
     (pcase-let ((`(,start ,end) (devtools-http--block-at (point))))
       (cond
        ((and end (equal (buffer-substring-no-properties start end) text))
         (goto-char start))
-       ((when-let* ((found (devtools-http-response--find-block text (point))))
+       ((when-let* ((found (and text (devtools-http-response--find-block text (point)))))
           (goto-char found))
         (message "The request moved since it was sent; this is where it is now"))
        (t

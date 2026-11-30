@@ -1,7 +1,8 @@
 package main
 
-// query/cancel stops a query/execute or query/export run, which the
-// client names with a runId of its own.  The run's context is
+// query/cancel stops a query/execute, query/export or http/send run,
+// which the client names with a runId of its own.  An http/send request
+// is abandoned and fails with "request cancelled", see http.go.  The run's context is
 // cancelled, which has pgx send Postgres a cancel request: the statement
 // fails with "canceling statement due to user request" (SQLSTATE 57014)
 // and the connection stays, and a session's state with it.

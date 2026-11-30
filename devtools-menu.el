@@ -15,6 +15,7 @@
 (require 'transient)
 (require 'devtools-profiles)
 (require 'devtools-sql)
+(require 'devtools-http)
 
 (defun devtools-menu--title ()
   "Menu heading with the current environment."
@@ -77,7 +78,10 @@ PROMPT, INITIAL-INPUT and HISTORY are passed to `completing-read'."
     ("F" "Find in all environments" devtools-sql-find-file-everywhere)
     ("s" "Find query by description" devtools-sql-find-query)
     ("S" "Find query in all environments" devtools-sql-find-query-everywhere)
-    ("h" "History of queries and exports" devtools-sql-history)]])
+    ("h" "History of queries and exports" devtools-sql-history)]
+   ["HTTP"
+    ("r" "Request file" devtools-http-request)
+    ("R" "Named request file" devtools-http-request-named)]])
 
 (provide 'devtools-menu)
 ;;; devtools-menu.el ends here

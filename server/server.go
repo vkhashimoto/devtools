@@ -21,7 +21,8 @@ type server struct {
 	conns       map[string]*pgConnection
 	sessions    map[string]*session
 	nextSession int
-	// runs are the query/execute and query/export runs going on, by runId.
+	// runs are the query/execute, query/export and http/send runs going
+	// on, by runId.
 	runs map[string]*run
 
 	inflight sync.WaitGroup
@@ -46,6 +47,7 @@ func newServer(out io.Writer) *server {
 		"session/state":    s.describeSession,
 		"schema/describe":  s.describeSchema,
 		"schema/table":     s.describeTable,
+		"http/send":        s.send,
 	}
 	return s
 }

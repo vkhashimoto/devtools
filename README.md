@@ -1,7 +1,8 @@
 # devtools.el
 
 Databases, clusters and APIs for the current environment, inside Emacs.
-This first slice covers **environment profiles**, a **menu** and **Postgres**.
+This first slice covers **environment profiles**, a **menu**, **Postgres** and
+**HTTP** requests.
 
 ## Setup
 
@@ -69,6 +70,8 @@ The rows show up as an aligned table in `*SQL Result: local/app*`.
 | `C-c d s` | Find a query of the environment by its `--#` description |
 | `C-c d S` | Find a query of any environment by its description |
 | `C-c d h` | History of queries and exports (see [History](#history)) |
+| `C-c d r` | Default request file of an HTTP API (see [HTTP](#http)) |
+| `C-c d R` | Named request file of an HTTP API (new or existing) |
 
 In a query file, a psql REPL or a result buffer, `p`, `q`, `n`, `f` and `s` use
 that buffer's environment rather than the current one, and `p`, `q` and `n`
@@ -587,6 +590,111 @@ keeps the newest `devtools-sql-history-size` entries (1000; 0 records nothing).
 It holds the queries' text, literals included, so the file is created readable
 by you only.
 
+## HTTP
+
+An environment lists its APIs under `:http`, next to `:postgres`:
+
+```elisp
+(staging
+ :request-timeout "30s"                   ; every API of the environment
+ :http ((:name "api" :base-url "https://api.staging.internal/v1"
+         :headers (("Accept" . "application/json"))
+         :auth bearer)
+        (:name "local-dev" :base-url "https://localhost:8443"
+         :insecure t                      ; self-signed certificate
+         :request-timeout "none")))       ; overrides the environment's
+```
+
+- `:base-url` is put in front of relative URLs (`GET /orders` →
+  `https://api.staging.internal/v1/orders`).
+- `:headers` go with every request; a header of the same name in a request
+  replaces one of these.
+- `:auth bearer` sends the auth-source secret of the host the request goes to as
+  `Authorization: Bearer …`; `:auth basic` sends login and secret.  Nothing is
+  sent without `:auth`, and a request with its own `Authorization` keeps it:
+
+  ```
+  machine api.staging.internal login token password eyJhbGciOi…
+  ```
+
+`C-c d r` opens an API's default request file, `<environment>/<api>.http`, and
+`C-c d R` a named one, `<environment>/<api>/<name>.http` (asking for a
+description, its first line `# …`, when new), under
+`devtools-http-request-directory`.  Each file has its own response buffer
+(`*HTTP Response: staging/api*`, `*HTTP Response: staging/api/orders*`).
+
+**A request is a block**, from a `##` line, its description, to a `#!` line, as
+`--#`…`--!` is a query.  An HTTP request has a blank line between its headers and
+its body, so blank lines can't end one: there is no request outside a block,
+and a `##` without its `#!` is an invalid block, which `C-c C-c` refuses.
+
+```
+# Orders API
+@id = 42
+
+## Get an order
+GET /orders/{{id}}
+#!
+
+## Create an order
+#@ customer = acme
+#@@ timeout = 5s
+POST /orders
+Content-Type: application/json
+
+{
+  "customer": "{{customer}}"
+}
+#!
+```
+
+In a block, in this order:
+
+1. parameter (`#@`, `@`), setting (`#@@`) and comment (`#`) lines;
+2. the request line, `METHOD URL` (an `HTTP/1.1` after it is ignored), or the
+   URL alone for a `GET`;
+3. headers, `Name: value`, with `#` comment lines among them if you like;
+4. a blank line and the body, everything up to the `#!`, sent as written
+   (`#` lines in it included); trailing blank lines are dropped.
+
+**Parameters** work as in query files, written `{{name}}` (`:name` would clash with
+`host:8080` and JSON), in the URL, headers and body:
+
+- `#@ name = value`, the comment form like `--@`, or REST Client's
+  `@name = value`.  The value is the rest of the line, as written (no quotes needed).
+- **Inside a block**, they apply to that request when it is sent, and nothing is kept.
+- **Outside blocks**, a line applies to nothing by itself: `C-c C-c` on it (or on a
+  region holding only such lines) **binds** it for the file, shown in the header
+  line, until `@unset name` (run the same way), `C-c C-u` or the buffer goes.
+  Unlike REST Client, `@id = 42` at the top of the file is not used until you run it.
+- A block's own lines win over what is bound; a parameter without a value stops
+  the request, naming it.  `{{$guid}}` and other non-names are sent as written.
+
+**Settings**, `#@@ name = value`, override the API's for the requests below them
+outside blocks, or for their block only (the block's win):
+
+| Setting    | Overrides                                                    |
+|------------|--------------------------------------------------------------|
+| `base-url` | the API's `:base-url`; credentials are looked up for the host it points at |
+| `timeout`  | the API's `:request-timeout`, else the environment's; a duration as for queries (`500ms`, `30s`, `10min`), `0` or `none` |
+
+An unknown setting stops the request.
+
+| Key       | Action                                                          |
+|-----------|-----------------------------------------------------------------|
+| `C-c C-c` | Send the request of the block at point; outside blocks, on a parameter line (or a region of them), bind or unbind those parameters |
+| `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
+| `C-c C-k` | Cancel what this file is sending                                |
+| `C-c C-u` | Unbind every parameter bound in this file                       |
+
+The response buffer shows the status line, the number of headers (`h` shows
+them), and the body: JSON indented and highlighted (only whitespace changes, so
+`1.10` stays `1.10`), anything else as it came, a binary body by its size.  Its
+header line has the request, the status, the time taken, the size and the
+timeout.  `g` sends the same request again, as it was sent (values in place),
+`k` cancels it, `q` quits.  Redirects are followed; bodies over
+`devtools-http-max-body-size` (10 MB) are cut, and say so.
+
 ## devtools-server
 
 Emacs and the server talk JSON-RPC 2.0 over the server's stdin/stdout, framed
@@ -602,7 +710,8 @@ like LSP (`Content-Length` headers).  Methods so far:
 | `session/state`    | What a session holds: transaction state, SET changes, temp tables, prepared statements, cursors, LISTEN channels, advisory locks |
 | `query/execute`    | Run SQL on the pool, or on a session; every statement's columns, rows (text, NULL as null) or command tag, plus `txStatus` (idle, transaction, failed) for sessions.  At most `maxRows` rows of each, after its first `skipRows` (to fetch the next ones).  An optional `runId`, chosen by the client, lets `query/cancel` stop it.  An optional `timeoutMs` (0: no limit) cancels the statements once they have run that long, the same way, keeping the connection; the error then says `canceling statement due to statement timeout (devtools timeout 30s)` |
 | `query/export`     | Run SQL on the pool, or on a session, and write the rows of the last statement that returns rows (or of statement `result`, from 1) to `file` as `csv`, or as `sql` INSERTs into `table`; replies `exported`, `rows`, every statement's command tag and `txStatus`.  Takes a `runId` and a `timeoutMs` too |
-| `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  Replies `cancelled`, false if no such run is going on |
+| `query/cancel`     | Cancel the run `runId` with a Postgres cancel request, which keeps the connection (and a session's state); the run fails with SQLSTATE 57014.  For `http/send`, the request is abandoned and fails with `request cancelled`.  Replies `cancelled`, false if no such run is going on |
+| `http/send`        | Send an HTTP request: `method`, `url`, `headers` (`[name, value]` pairs), `body`, `insecure` (skip TLS checks), `maxBodyBytes`, plus `runId` and `timeoutMs` as for queries.  Follows redirects; replies `status`, `statusText`, `proto`, `headers`, `body` (base64 with `binary` when not UTF-8), `size`, `truncated`, `elapsedMs` and the `url` that answered |
 | `schema/describe`  | Tables and views of a connection, with their columns and types, for completion |
 | `schema/table`     | One table or view of a connection, by schema (none: the search_path) and name: kind, comment, columns (type, nullable, default, comment), primary key, indexes, check constraints, foreign keys going out and pointing in, a view's definition |
 
@@ -670,6 +779,10 @@ The server's own log is in `*devtools-server stderr*`.
   saved and how many entries it keeps.
 - `devtools-sql-block-indicator`: where the bar beside the query at point is
   drawn (`margin`, `fringe` or nil).
+- `devtools-http-request-directory`: where request files are saved.
+- `devtools-http-max-body-size`: how much of a response body is read (10 MB).
+- `devtools-http-response-show-headers`: show response headers at first (default: hidden).
+- `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-sql-block` / `devtools-sql-block-production`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.

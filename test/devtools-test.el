@@ -99,7 +99,10 @@
         (mode-line-misc-info nil)
         (devtools--installed-display-rules nil))
     (devtools-mode 1)
-    (should (assoc "\\`\\*SQL\\( Result\\)?: " display-buffer-alist))
+    (should (assoc "\\`\\*\\(SQL\\( Result\\)?\\|HTTP Response\\): " display-buffer-alist))
+    (should (seq-every-p (lambda (name) (string-match-p (caar display-buffer-alist) name))
+                         '("*SQL: local/app*" "*SQL Result: local/app*" "*HTTP Response: local/api*")))
+    (should (memq #'devtools-http-link-request-file find-file-hook))
     (should (member devtools--mode-line-entry mode-line-misc-info))
     (should (memq #'devtools-sql--profiles-watcher (get-variable-watchers 'devtools-profiles)))
     (devtools-mode 1)                   ; re-enabling must not duplicate
@@ -107,6 +110,7 @@
     (devtools-mode -1)
     (should (equal display-buffer-alist '(("other" display-buffer-same-window))))
     (should-not mode-line-misc-info)
+    (should-not (memq #'devtools-http-link-request-file find-file-hook))
     (should-not (memq #'devtools-sql--profiles-watcher (get-variable-watchers 'devtools-profiles)))))
 
 ;;; Result buffer

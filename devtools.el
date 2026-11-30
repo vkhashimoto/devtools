@@ -18,10 +18,11 @@
 (require 'devtools-sql-table)
 (require 'devtools-sql-expand-region)
 (require 'devtools-sql-block)
+(require 'devtools-http)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules
-  '(("\\`\\*SQL\\( Result\\)?: "
+  '(("\\`\\*\\(SQL\\( Result\\)?\\|HTTP Response\\): "
      (display-buffer-reuse-window display-buffer-at-bottom)
      (window-height . 0.35)))
   "Window placement rules added to `display-buffer-alist' by `devtools-mode'.
@@ -41,12 +42,14 @@ changing this to apply it."
 ;;;###autoload
 (define-minor-mode devtools-mode
   "Show the current environment, apply window rules and link query files.
+Request files are linked to their API too.
 Also record queries and exports in the history (`devtools-sql-history'),
 and report when `devtools-profiles' changes the settings of an open
 connection."
   :global t
   :group 'devtools
   (remove-hook 'find-file-hook #'devtools-sql-link-query-file)
+  (remove-hook 'find-file-hook #'devtools-http-link-request-file)
   (remove-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
   (remove-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
   (setq display-buffer-alist
@@ -59,6 +62,7 @@ connection."
           display-buffer-alist (append devtools--installed-display-rules
                                        display-buffer-alist))
     (add-hook 'find-file-hook #'devtools-sql-link-query-file)
+    (add-hook 'find-file-hook #'devtools-http-link-request-file)
     (add-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
     (add-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
     (push devtools--mode-line-entry mode-line-misc-info)))

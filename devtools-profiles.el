@@ -23,6 +23,16 @@ An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
   :face        a face, or face attributes such as (:foreground \"white\"
                :background \"purple\"), for its name instead of :color.
   :postgres    list of connection plists, see `devtools-sql-connect'.
+  :http        list of API plists, see devtools-http.el:
+               (:name \"api\" :base-url \"https://...\"), plus optional
+               :headers ((\"Accept\" . \"application/json\")),
+               :auth bearer or basic (credentials from auth-source,
+               by the URL's host), :insecure (skip TLS checks) and
+               :request-timeout.
+  :request-timeout
+               how long an HTTP request may take, as :statement-timeout
+               below; an API's own :request-timeout overrides it, and a
+               #@@ timeout line in a request file both.
   :statement-timeout
                how long a query may run before it is cancelled: a
                duration such as \"500ms\", \"30s\", \"10min\" or \"2h\",

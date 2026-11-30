@@ -633,6 +633,10 @@ An environment lists its APIs under `:http`, next to `:postgres`:
   machine api.staging.internal login token password eyJhbGciOi…
   ```
 
+- `:auth-login` picks the auth-source entry by its login, for a host with
+  several (a bearer token and a basic login, say); without it, the first entry
+  for the host and port is used, whatever its login.
+
 `C-c d h q` opens an API's default request file, `<environment>/<api>.http`, and
 `C-c d h n` a named one, `<environment>/<api>/<name>.http` (asking for a
 description, its first line `# …`, when new), under
@@ -720,6 +724,7 @@ them outside blocks, or for their block only.  From the strongest: the block's
 | `base-url` | `:base-url`                 | an `http://` or `https://` URL; credentials are looked up for the host it points at |
 | `timeout`  | `:request-timeout`, else the environment's | a duration as for queries (`500ms`, `30s`, `10min`), `0` or `none` |
 | `auth`     | `:auth`                     | `bearer`, `basic`, or `none` to send no `Authorization` of the API's |
+| `auth-login` | `:auth-login`             | the login of the auth-source entry to use; without, the first for the host and port |
 | `insecure` | `:insecure`                 | `true` or `false` (`yes` or `no`): skip TLS checks or not   |
 
 ```

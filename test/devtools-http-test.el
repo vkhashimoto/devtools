@@ -423,6 +423,47 @@ GET {{base-url}}/b
       (devtools-http-test--goto "GET {{base-url}}")
       (should (equal (plist-get (devtools-http-test--resolve) :url) "http://param.test/b")))))
 
+(defconst devtools-http-test--two-logins
+  "machine api.test login token password t0k\nmachine api.test login user password pass\n"
+  "An authinfo with a bearer token and a basic login for the same host.")
+
+(defun devtools-http-test--basic (login secret)
+  "Return the Basic Authorization of LOGIN and SECRET."
+  (concat "Basic " (base64-encode-string (concat login ":" secret) t)))
+
+(ert-deftest devtools-http-test-auth-login ()
+  ;; Without a login, the first entry of the host, whatever its login.
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test" :auth basic))
+    (with-temp-file authinfo (insert devtools-http-test--two-logins))
+    (auth-source-forget-all-cached)
+    (devtools-http-test--with-file "## A\nGET /x\n#!\n"
+      (should (equal (plist-get (devtools-http-test--resolve) :headers)
+                     `(("Authorization" . ,(devtools-http-test--basic "token" "t0k")))))))
+  (devtools-http-test--with-profiles
+      '((:name "api" :base-url "http://api.test" :auth basic :auth-login "user"))
+    (with-temp-file authinfo (insert devtools-http-test--two-logins))
+    (auth-source-forget-all-cached)
+    ;; The API's :auth-login picks the second entry.
+    (devtools-http-test--with-file "## A\nGET /x\n#!\n"
+      (should (equal (plist-get (devtools-http-test--resolve) :headers)
+                     `(("Authorization" . ,(devtools-http-test--basic "user" "pass"))))))
+    ;; A setting overrides it, with a parameter too.
+    (devtools-http-test--with-file
+        "## A\n#@ who = token\n#@@ auth = bearer\n#@@ auth-login = {{who}}\nGET /x\n#!\n"
+      (should (equal (plist-get (devtools-http-test--resolve) :headers)
+                     '(("Authorization" . "Bearer t0k")))))
+    ;; No entry with that login: the error names it.
+    (devtools-http-test--with-file "## A\n#@@ auth-login = nobody\nGET /x\n#!\n"
+      (should (string-match-p "No basic credentials for api.test with login nobody in auth-source; add: machine api.test login nobody password"
+                              (devtools-http-test--error #'devtools-http-test--resolve))))
+    (devtools-http-test--with-file "## A\n#@@ auth-login =\nGET /x\n#!\n"
+      (should (string-match-p "Invalid #@@ auth-login"
+                              (devtools-http-test--error #'devtools-http-test--resolve)))))
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test" :auth basic :auth-login 3))
+    (devtools-http-test--with-file "## A\nGET /x\n#!\n"
+      (should (string-match-p ":auth-login of api must be a string"
+                              (devtools-http-test--error #'devtools-http-test--resolve))))))
+
 (ert-deftest devtools-http-test-timeouts ()
   (let ((text "## A\nGET http://api.test/\n#!\n\n## B\n#@@ timeout = none\nGET http://api.test/\n#!\n"))
     (devtools-http-test--with-profiles '((:name "api"))

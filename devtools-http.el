@@ -31,8 +31,9 @@
 ;; give them values, inside a block for that request, outside blocks once
 ;; run on their own (C-c C-c on them), which binds them for the file.
 ;; #@@ lines are settings, overriding the API's keys (parameters never
-;; do): base-url, timeout, auth (bearer, basic or none) and insecure
-;; (true or false); inside a block for it, outside blocks for the
+;; do): base-url, timeout, auth (bearer, basic or none), auth-login (the
+;; login of the auth-source entry to use) and insecure (true or false);
+;; inside a block for it, outside blocks for the
 ;; requests below them.  Their values may hold {{name}} too.
 ;; invalidate-on and resend are read and checked, and kept in the
 ;; request, for functions' cached values.  See
@@ -302,7 +303,7 @@ Signal a `user-error' if point is in no block, or in one without #!."
   "A {{NAME}} reference to a parameter.")
 
 (defconst devtools-http--settings
-  '("base-url" "timeout" "auth" "insecure" "invalidate-on" "resend")
+  '("base-url" "timeout" "auth" "auth-login" "insecure" "invalidate-on" "resend")
   "Names of the #@@ settings.")
 
 (defun devtools-http--variable-line ()
@@ -460,22 +461,26 @@ API-LABEL names the API in the error if a relative URL has no BASE."
                      url api-label))
         (t (concat (string-remove-suffix "/" base) (if (string-prefix-p "/" url) "" "/") url))))
 
-(defun devtools-http--authorization (auth url)
+(defun devtools-http--authorization (auth url &optional login)
   "Return the Authorization header AUTH asks for, for URL, or nil.
 AUTH is `bearer' (the secret as a bearer token), `basic' (login and
-secret), both found in auth-source by URL's host and port, or nil."
+secret), both found in auth-source by URL's host and port, or nil.
+With LOGIN, only an entry with that login is used; without, the first
+for the host and port, whatever its login."
   (when auth
     (let* ((parsed (url-generic-parse-url url))
            (host (url-host parsed))
            (port (url-portspec parsed))
            (found (car (apply #'auth-source-search :host host :max 1 :require '(:secret)
-                              (and port (list :port (number-to-string port))))))
+                              (append (and port (list :port (number-to-string port)))
+                                      (and login (list :user login))))))
            (secret (plist-get found :secret))
            (secret (if (functionp secret) (funcall secret) secret)))
       (unless secret
-        (user-error "No %s credentials for %s in auth-source; add: machine %s%s login %s password ..."
-                    auth host host (if port (format " port %d" port) "")
-                    (if (eq auth 'basic) "USER" "token")))
+        (user-error "No %s credentials for %s%s in auth-source; add: machine %s%s login %s password ..."
+                    auth host (if login (format " with login %s" login) "")
+                    host (if port (format " port %d" port) "")
+                    (or login (if (eq auth 'basic) "USER" "token"))))
       (if (eq auth 'bearer)
           (concat "Bearer " secret)
         (concat "Basic " (base64-encode-string
@@ -615,6 +620,8 @@ override API's keys (parameters never do).  The result is a plist:
   :timeout        timeout, else API's :request-timeout, else PROFILE's,
                   in milliseconds; nil for no limit
   :auth           auth, else API's :auth: `bearer', `basic' or nil
+  :auth-login     auth-login, else API's :auth-login: the login of the
+                  auth-source entry :auth uses, or nil for the first
   :insecure       insecure, else API's :insecure: t or nil
   :invalidate-on  invalidate-on, see `devtools-http--invalidate-on-setting'
   :resend         resend, t or nil (the default).
@@ -641,6 +648,14 @@ Signal a `user-error' if a value is invalid."
                (unless (memq auth '(nil bearer basic))
                  (user-error ":auth of %s must be bearer or basic, not %s" (plist-get api :name) auth))
                auth))
+     :auth-login (if-let* ((login (funcall setting "auth-login")))
+                     (if (string-blank-p login)
+                         (user-error "Invalid #@@ auth-login: give the login of the auth-source entry")
+                       login)
+                   (let ((login (plist-get api :auth-login)))
+                     (unless (or (null login) (stringp login))
+                       (user-error ":auth-login of %s must be a string, not %S" (plist-get api :name) login))
+                     login))
      :insecure (if-let* ((insecure (funcall setting "insecure")))
                    (devtools-http--boolean-setting "insecure" insecure)
                  (and (plist-get api :insecure) t))
@@ -663,11 +678,12 @@ values of its settings, are replaced by their values: from the block's
 own (`devtools-http-parameters-bound').  A value is the rest of its
 line, used as is.
 
-#@@ lines set base-url, timeout, auth, insecure, invalidate-on and
-resend: the block's, then those outside blocks above it, override the
-API's :base-url, :request-timeout (else its environment's), :auth and
-:insecure.  A parameter never does: {{base-url}} is the parameter
-base-url.  A relative URL is joined to the base URL.
+#@@ lines set base-url, timeout, auth, auth-login, insecure,
+invalidate-on and resend: the block's, then those outside blocks above
+it, override the API's :base-url, :request-timeout (else its
+environment's), :auth, :auth-login and :insecure.  A parameter never
+does: {{base-url}} is the parameter base-url.  A relative URL is
+joined to the base URL.
 
 The API's :headers come first, a header of the same name in the
 request replacing it, then the Authorization its :auth (or the auth
@@ -699,7 +715,8 @@ unknown or invalid."
                                         (plist-get api :headers))
                             headers))
            (authorization (and (not (assoc-string "Authorization" headers t))
-                               (devtools-http--authorization (plist-get settings :auth) url))))
+                               (devtools-http--authorization (plist-get settings :auth) url
+                                                             (plist-get settings :auth-login)))))
       (list :method (plist-get block :method)
             :url url
             :headers (append headers (and authorization `(("Authorization" . ,authorization))))

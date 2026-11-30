@@ -2059,14 +2059,14 @@ text selected after, or nil if nothing was."
   "Run BODY in a query buffer of PROFILE holding three queries."
   (declare (indent 1))
   `(let ((devtools-profiles '((local) (prod :production t)))
-         (devtools-sql-block-indicator 'margin))
+         (devtools-block-indicator 'margin))
      (with-temp-buffer
        (insert "select 1;\n\n-- orders\nselect *\nfrom orders\n\n\nselect 3;")
        (delay-mode-hooks (sql-mode))
        (setq-local devtools-sql-connection '(:name "app")
                    devtools-sql-profile ,profile)
        (transient-mark-mode 1)
-       (let ((devtools-sql-query-mode-hook '(devtools-sql-block--setup)))
+       (let ((devtools-sql-query-mode-hook '(devtools-block--setup)))
          (devtools-sql-query-mode 1))
        ,@body)))
 
@@ -2080,43 +2080,43 @@ text selected after, or nil if nothing was."
 (ert-deftest devtools-test-block-bar ()
   (devtools-test--with-block-buffer 'local
     (should (= left-margin-width 1))
-    (should (memq #'devtools-sql-block-update post-command-hook))
+    (should (memq #'devtools-block-update post-command-hook))
     (goto-char (point-min))
     (search-forward "orders")
-    (devtools-sql-block-update)
+    (devtools-block-update)
     ;; The comment and the query, not the blank lines around them.
     (should (equal (devtools-test--block-lines)
                    (list '(3 4 5)
-                         (list '(margin left-margin) (propertize "▎" 'face 'devtools-sql-block)))))
+                         (list '(margin left-margin) (propertize "▎" 'face 'devtools-block)))))
     ;; It follows point, and covers the region when there is one.
     (goto-char (point-max))
-    (devtools-sql-block-update)
+    (devtools-block-update)
     (should (equal (car (devtools-test--block-lines)) '(8)))
     (goto-char (point-min))
     (set-mark (point))
     (search-forward "select *")
     (activate-mark)
-    (devtools-sql-block-update)
+    (devtools-block-update)
     (should (equal (car (devtools-test--block-lines)) '(1 2 3 4)))
     (deactivate-mark)
     ;; Off: no bar, no margin.
-    (let ((devtools-sql-block-indicator nil))
-      (devtools-sql-block--setup)
+    (let ((devtools-block-indicator nil))
+      (devtools-block--setup)
       (should-not (car (devtools-test--block-lines)))
       (should-not (local-variable-p 'left-margin-width))))
   (devtools-test--with-block-buffer 'prod
     (goto-char (point-min))
-    (devtools-sql-block-update)
+    (devtools-block-update)
     (should (eq (get-text-property 0 'face (nth 1 (cadr (devtools-test--block-lines))))
-                'devtools-sql-block-production))
+                'devtools-block-production))
     ;; In the fringe on a graphical display; a terminal gets the margin.
-    (let ((devtools-sql-block-indicator 'fringe))
-      (devtools-sql-block--setup)
+    (let ((devtools-block-indicator 'fringe))
+      (devtools-block--setup)
       (should (equal (car (cadr (devtools-test--block-lines))) '(margin left-margin)))
       (cl-letf (((symbol-function 'display-graphic-p) #'always))
-        (devtools-sql-block--setup)
+        (devtools-block--setup)
         (should (equal (cadr (devtools-test--block-lines))
-                       '(left-fringe devtools-sql-block devtools-sql-block-production)))
+                       '(left-fringe devtools-block devtools-block-production)))
         (should-not (local-variable-p 'left-margin-width))))))
 
 ;;; The query at point: --# ... --! blocks and paragraphs
@@ -2177,7 +2177,7 @@ text selected after, or nil if nothing was."
     (should (equal (apply #'buffer-substring-no-properties (devtools-sql--query-bounds))
                    (concat "--# Monthly revenue\nwith paid as (\n  select * from invoices where paid\n"
                            ")\n\nselect sum(total) from paid\n--!")))
-    (devtools-sql-block-update)
+    (devtools-block-update)
     (should (equal (car (devtools-test--block-lines)) '(5 6 7 8 9 10 11)))
     (search-forward "sum")
     (deactivate-mark)
@@ -2344,8 +2344,8 @@ text selected after, or nil if nothing was."
   (devtools-test--with-block-buffer 'local
     (let ((devtools-profiles '((local :color "orange"))))
       (goto-char (point-min))
-      (devtools-sql-block--clear)
-      (devtools-sql-block-update)
+      (devtools-block--clear)
+      (devtools-block-update)
       (let ((face (get-text-property 0 'face (nth 1 (cadr (devtools-test--block-lines))))))
         (should (equal (face-attribute face :foreground) "orange")))))
   ;; The history list, where a removed environment no longer breaks it.

@@ -2,17 +2,17 @@
 
 ;;; Commentary:
 
-;; In request files, the bar of query files (devtools-sql-block.el)
+;; In request files, the bar of query files (devtools-block.el)
 ;; beside the block at point: the lines from its ## line to its #! line,
 ;; what C-c C-c would send now.  A ## line without its #! is not a block
 ;; C-c C-c sends: its lines, up to the next ## line or the end of the
-;; file, get a dashed bar instead, in `devtools-sql-block-invalid'.
-;; Outside blocks, there is no bar.  `devtools-sql-block-indicator' and
-;; M-x devtools-sql-block-cycle-indicator apply here too.
+;; file, get a dashed bar instead, in `devtools-block-invalid'.
+;; Outside blocks, there is no bar.  `devtools-block-indicator' and
+;; M-x devtools-block-cycle-indicator apply here too.
 
 ;;; Code:
 
-(require 'devtools-sql-block)
+(require 'devtools-block)
 (require 'devtools-http)
 
 (defun devtools-http-block--bounds ()
@@ -30,20 +30,20 @@ file; nil outside blocks, or in a buffer linked to no API."
          (let ((end (if (re-search-forward devtools-http--block-start-regexp nil t)
                         (match-beginning 0)
                       (point-max))))
-           (when-let* ((bounds (devtools-sql-block--trim start end)))
+           (when-let* ((bounds (devtools-block--trim start end)))
              (cons (car bounds) (cons (cdr bounds) 'invalid)))))))))
 
 (defun devtools-http-block--setup ()
   "Show the bar with `devtools-http-request-mode', or remove it."
-  (setq-local devtools-sql-block--bounds-function #'devtools-http-block--bounds
-              devtools-sql-block--profile-function (lambda () devtools-http-profile))
-  (devtools-sql-block--setup))
+  (setq-local devtools-block--bounds-function #'devtools-http-block--bounds
+              devtools-block--profile-function (lambda () devtools-http-profile))
+  (devtools-block--setup))
 
-(add-to-list 'devtools-sql-block--modes '(devtools-http-request-mode . devtools-http-block--setup) t)
+(add-to-list 'devtools-block--modes '(devtools-http-request-mode . devtools-http-block--setup) t)
 (add-hook 'devtools-http-request-mode-hook #'devtools-http-block--setup)
 
 ;; Request files opened before this file was loaded.
-(devtools-sql-block--setup-all)
+(devtools-block--setup-all)
 
 (provide 'devtools-http-block)
 ;;; devtools-http-block.el ends here

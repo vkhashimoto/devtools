@@ -27,7 +27,7 @@
   "Run BODY in a request file of PROFILE holding `devtools-http-block-test--text'."
   (declare (indent 1))
   `(let ((devtools-profiles '((local) (prod :production t)))
-         (devtools-sql-block-indicator 'margin))
+         (devtools-block-indicator 'margin))
      (with-temp-buffer
        (insert devtools-http-block-test--text)
        (delay-mode-hooks (devtools-http-mode))
@@ -41,18 +41,18 @@
   "Go to LINE and update the bar; return its lines and display spec."
   (goto-char (point-min))
   (forward-line (1- line))
-  (devtools-sql-block-update)
+  (devtools-block-update)
   (devtools-test--block-lines))
 
 (ert-deftest devtools-http-block-test-bar ()
   (devtools-http-block-test--with-buffer 'local
     (should (= left-margin-width 1))
-    (should (memq #'devtools-sql-block-update post-command-hook))
+    (should (memq #'devtools-block-update post-command-hook))
     ;; The block at point, from its ## line to its #!, wherever point is in it.
     (dolist (line '(3 4 5))
       (should (equal (devtools-http-block-test--at line)
                      (list '(3 4 5)
-                           (list '(margin left-margin) (propertize "▎" 'face 'devtools-sql-block))))))
+                           (list '(margin left-margin) (propertize "▎" 'face 'devtools-block))))))
     ;; Outside blocks, no bar.
     (dolist (line '(1 2 6))
       (should-not (car (devtools-http-block-test--at line))))
@@ -61,37 +61,37 @@
       (should (equal (devtools-http-block-test--at line)
                      (list '(7 8)
                            (list '(margin left-margin)
-                                 (propertize "┆" 'face 'devtools-sql-block-invalid))))))
+                                 (propertize "┆" 'face 'devtools-block-invalid))))))
     (should (equal (car (devtools-http-block-test--at 11)) '(10 11 12)))
     ;; Edited into a block: the bar is solid again.
     (goto-char (point-min))
     (search-forward "GET /y")
     (insert "\n#!")
-    (devtools-sql-block-update)
+    (devtools-block-update)
     (should (equal (devtools-test--block-lines)
                    (list '(7 8 9)
-                         (list '(margin left-margin) (propertize "▎" 'face 'devtools-sql-block)))))
+                         (list '(margin left-margin) (propertize "▎" 'face 'devtools-block)))))
     ;; Off: no bar, no margin, in every request file.
-    (let ((devtools-sql-block-indicator nil))
-      (devtools-sql-block--setup-all)
+    (let ((devtools-block-indicator nil))
+      (devtools-block--setup-all)
       (should-not (car (devtools-test--block-lines)))
       (should-not (local-variable-p 'left-margin-width))
-      (should-not (memq #'devtools-sql-block-update post-command-hook)))))
+      (should-not (memq #'devtools-block-update post-command-hook)))))
 
 (ert-deftest devtools-http-block-test-production-and-fringe ()
   (devtools-http-block-test--with-buffer 'prod
     (should (eq (get-text-property 0 'face (nth 1 (cadr (devtools-http-block-test--at 4))))
-                'devtools-sql-block-production))
-    (let ((devtools-sql-block-indicator 'fringe))
+                'devtools-block-production))
+    (let ((devtools-block-indicator 'fringe))
       ;; A terminal has no fringe: the margin.
-      (devtools-sql-block--setup)
+      (devtools-block--setup)
       (should (equal (car (cadr (devtools-http-block-test--at 4))) '(margin left-margin)))
       (cl-letf (((symbol-function 'display-graphic-p) #'always))
-        (devtools-sql-block--setup)
+        (devtools-block--setup)
         (should (equal (cadr (devtools-http-block-test--at 4))
-                       '(left-fringe devtools-sql-block devtools-sql-block-production)))
+                       '(left-fringe devtools-block devtools-block-production)))
         (should (equal (cadr (devtools-http-block-test--at 8))
-                       '(left-fringe devtools-sql-block-invalid devtools-sql-block-invalid)))
+                       '(left-fringe devtools-block-invalid devtools-block-invalid)))
         (should-not (local-variable-p 'left-margin-width))))))
 
 (ert-deftest devtools-http-block-test-unlinked ()

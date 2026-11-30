@@ -89,6 +89,32 @@ func TestPostgresMultipleStatements(t *testing.T) {
 	}
 }
 
+func TestPostgresSkipRows(t *testing.T) {
+	c := startServer(t)
+	openDemo(t, c, nil)
+	// The next batch only: rows 4 to 6 of 10, while a short result,
+	// already all shown, gets none.
+	r := c.call("query/execute", map[string]any{"connection": "local/app",
+		"sql": "select generate_series(1, 10) as n; select 1 as one", "maxRows": 3, "skipRows": 3})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	var result executeResult
+	if err := json.Unmarshal(r.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	first, second := result.Results[0], result.Results[1]
+	if first.TotalRows != 10 || len(first.Rows) != 3 || *first.Rows[0][0] != "4" || *first.Rows[2][0] != "6" {
+		t.Errorf("first: %d rows of %d, %v", len(first.Rows), first.TotalRows, first.Rows)
+	}
+	if second.TotalRows != 1 || len(second.Rows) != 0 {
+		t.Errorf("second: %+v", second)
+	}
+	if r := c.call("query/execute", map[string]any{"connection": "local/app", "sql": "select 1", "skipRows": -1}); r.Error == nil || r.Error.Code != codeInvalidParams {
+		t.Errorf("negative skipRows: %+v", r.Error)
+	}
+}
+
 func TestPostgresErrorDetails(t *testing.T) {
 	c := startServer(t)
 	openDemo(t, c, nil)

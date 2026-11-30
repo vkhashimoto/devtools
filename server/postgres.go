@@ -223,15 +223,18 @@ type executeResult struct {
 }
 
 // execute runs every statement of params.SQL and returns all results,
-// each limited to maxRows rows (TotalRows counts all of them).  It runs
-// on params.Session when given, else on a connection from the pool.
-// query/cancel with params.RunID cancels it.
+// each limited to maxRows rows (TotalRows counts all of them), after
+// skipping the first skipRows of each: a client showing those already
+// asks only for the next ones.  It runs on params.Session when given,
+// else on a connection from the pool.  query/cancel with params.RunID
+// cancels it.
 func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
 		Connection string `json:"connection"`
 		Session    string `json:"session"`
 		SQL        string `json:"sql"`
 		MaxRows    int    `json:"maxRows"`
+		SkipRows   int    `json:"skipRows"`
 		RunID      string `json:"runId"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
@@ -242,10 +245,13 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 	if params.MaxRows <= 0 {
 		params.MaxRows = defaultMaxRows
 	}
+	if params.SkipRows < 0 {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "skipRows must not be negative"}
+	}
 	var result executeResult
 	tx, err := s.run(ctx, params.Connection, params.Session, func(conn *pgx.Conn) error {
 		var err error
-		result, err = runQuery(ctx, conn, params.SQL, params.MaxRows)
+		result, err = runQuery(ctx, conn, params.SQL, params.MaxRows, params.SkipRows)
 		return err
 	})
 	if err != nil {
@@ -302,8 +308,9 @@ func columns(types *pgtype.Map, fields []pgconn.FieldDescription) []column {
 }
 
 // runQuery runs sql on conn with the simple protocol, so it may hold
-// several statements, and collects every statement's result.
-func runQuery(ctx context.Context, conn *pgx.Conn, sql string, maxRows int) (executeResult, error) {
+// several statements, and collects every statement's result: up to
+// maxRows rows of each, after its first skip rows.
+func runQuery(ctx context.Context, conn *pgx.Conn, sql string, maxRows, skip int) (executeResult, error) {
 	types := conn.TypeMap()
 	started := time.Now()
 	results := []resultSet{}
@@ -313,7 +320,7 @@ func runQuery(ctx context.Context, conn *pgx.Conn, sql string, maxRows int) (exe
 		set := resultSet{Columns: columns(types, rows.FieldDescriptions())}
 		for rows.NextRow() {
 			set.TotalRows++
-			if len(set.Rows) >= maxRows {
+			if set.TotalRows <= skip || len(set.Rows) >= maxRows {
 				continue
 			}
 			values := rows.Values()

@@ -1383,7 +1383,9 @@ That is a plist (:file :line :marker :text), :line and :marker at its
   (when buffer-file-name
     (list :file buffer-file-name
           :line (line-number-at-pos start)
-          :marker (copy-marker start)
+          ;; Text inserted where the block starts, a block typed above it
+          ;; say, goes before it: the marker moves on with the block.
+          :marker (copy-marker start t)
           :text (buffer-substring-no-properties start end))))
 
 (defun devtools-http--send-block (start end &optional timeout)

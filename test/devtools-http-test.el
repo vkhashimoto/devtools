@@ -853,6 +853,19 @@ LINE is the number of the line it went to, TEXT that line."
                          (list request-buffer 5 "## Create"
                                '("The request moved since it was sent; this is where it is now")))))))))
 
+(ert-deftest devtools-http-test-response-visit-block-typed-above ()
+  ;; A block typed at the start of the ## line goes above the block; the
+  ;; marker moves on with it, as it does for lines added further up.
+  (devtools-http-test--response-with-request-file
+    (let ((request-buffer (current-buffer)))
+      (devtools-http-test--response-with-buffer (devtools-http-test--response-location "Get")
+        (let ((response (current-buffer)))
+          (with-current-buffer request-buffer
+            (devtools-http-test--goto "## Get")
+            (insert "## New\nGET /new\n#!\n\n"))
+          (should (equal (devtools-http-test--response-visit response)
+                         (list request-buffer 7 "## Get" nil))))))))
+
 (ert-deftest devtools-http-test-response-visit-closed-file ()
   (devtools-http-test--response-with-request-file
     (let ((location (devtools-http-test--response-location "Create")))

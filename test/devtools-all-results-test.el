@@ -21,7 +21,7 @@
 (ert-deftest devtools-all-results-test-layout ()
   (devtools-test--with-result (devtools-all-results-test--three)
     (should (equal (devtools-test--body)
-                   (concat "1/3  SELECT 2\n"
+                   (concat "1/3  2 rows\n"
                            "| id | customer |\n"
                            "|----+----------|\n"
                            "|  1 | acme     |\n"
@@ -29,7 +29,7 @@
                            "\n"
                            "2/3  UPDATE 3\n"
                            "\n"
-                           "3/3  SELECT 1\n"
+                           "3/3  1 row\n"
                            "| n | note   |\n"
                            "|---+--------|\n"
                            "| 7 | [NULL] |\n")))
@@ -52,7 +52,7 @@
   (devtools-test--with-result
       (devtools-test--response (devtools-test--table '("n") '(("1"))))
     (should (equal (devtools-test--body) "| n |\n|---|\n| 1 |\n"))
-    (should (string-match-p "app  1 rows  0.10s" (devtools-sql-result--header-line))))
+    (should (string-match-p "app  1 row  0.10s" (devtools-sql-result--header-line))))
   (devtools-test--with-result
       (devtools-test--response (list :totalRows 0 :command "UPDATE 3"))
     (should (equal (devtools-test--body) "UPDATE 3"))
@@ -68,8 +68,8 @@
   (devtools-test--with-result
       (devtools-test--response (devtools-test--table '("n") '(("1") ("2")) 5)
                                (devtools-test--table '("m") '(("3"))))
-    (should (string-prefix-p "1/2  SELECT 5  (first 2 rows shown)\n" (devtools-test--body)))
-    (should (string-match-p "\n2/2  SELECT 1\n" (devtools-test--body)))
+    (should (string-prefix-p "1/2  first 2 of 5 rows\n" (devtools-test--body)))
+    (should (string-match-p "\n2/2  1 row\n" (devtools-test--body)))
     (should (string-match-p "result 1/2: first 2 of 5 rows"
                             (devtools-sql-result--header-line)))
     ;; The last result's rows, as before.
@@ -100,7 +100,7 @@
     (should (equal (devtools-sql-result--cell) '(2 . 1)))
     (devtools-sql-result--track-point)
     (should (equal devtools-sql-result--table-size '(1 . 2)))
-    (should (string-match-p "result 3/3: 1 rows" (devtools-sql-result--header-line)))
+    (should (string-match-p "result 3/3: 1 row" (devtools-sql-result--header-line)))
     (should-error (devtools-sql-result-next-result) :type 'user-error)
     (should (eq (devtools-sql-result--at) 3))
     ;; p stops at the table's header, short of the heading.
@@ -213,7 +213,7 @@
     (should (devtools-sql-result--goto-table))
     (should (equal (devtools-all-results-test--line) "| n | note   |"))
     (forward-line -1)
-    (should (equal (devtools-all-results-test--line) "3/3  SELECT 1"))
+    (should (equal (devtools-all-results-test--line) "3/3  1 row"))
     (should (devtools-sql-result--goto-table))
     (should (equal (devtools-all-results-test--line) "| n | note   |"))
     (goto-char (point-min))
@@ -235,7 +235,7 @@
     (devtools-sql-result-toggle-query)
     (should (eq (devtools-sql-result--at) 3))
     (should (equal (devtools-sql-result--table-marks 3) '((2 . 2))))
-    (should (string-prefix-p "1/3  SELECT 2\n" (devtools-test--body)))
+    (should (string-prefix-p "1/3  2 rows\n" (devtools-test--body)))
     (devtools-sql-result-previous-result)
     (should (equal (devtools-all-results-test--line) "2/3  UPDATE 3"))))
 
@@ -266,16 +266,16 @@
       (with-current-buffer result
         (should (eq (plist-get devtools-sql-result--info :state) 'done))
         (should (equal (devtools-test--body)
-                       (concat "1/3  SELECT 1\n"
+                       (concat "1/3  1 row\n"
                                "| count |\n"
                                "|-------|\n"
                                "|     3 |\n"
                                "\n"
-                               "2/3  SELECT 0\n"
+                               "2/3  0 rows\n"
                                "| a |\n"
                                "|---|\n"
                                "\n"
-                               "3/3  SELECT 1\n"
+                               "3/3  1 row\n"
                                "| n |\n"
                                "|---|\n"
                                "| 3 |\n")))

@@ -6,9 +6,10 @@
 ;; one per environment/connection, with keys to move by cell and to
 ;; mark and copy cells.  A query of several statements shows every
 ;; statement's result in turn, each under a heading line with its
-;; position and command tag (`2/3  SELECT 12'): its table, or nothing
-;; more when it returns no rows.  The table keys work on the table at
-;; point; point starts in the first table.
+;; position and its row count (`2/3  12 rows'), or its command tag when
+;; it returns no rows (`3/3  UPDATE 3'): its table, or nothing more.
+;; The table keys work on the table at point; point starts in the first
+;; table.
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   M-n/M-p  next/previous result
@@ -107,7 +108,7 @@ for instance); those are not detected."
 
 (defface devtools-sql-result-heading
   '((t :inherit bold))
-  "Face for the command tag in the heading of each result of several."
+  "Face for the row count or command tag in the heading of each result of several."
   :group 'devtools)
 
 (defvar devtools-sql-result-mode)
@@ -245,17 +246,18 @@ Return its (SHOWN-ROWS . TOTAL-ROWS)."
 
 (defun devtools-sql-result--insert-heading (index count set)
   "Insert the heading line of SET, result INDEX (from 1) of COUNT.
-It holds the position and the command tag, and says when only the
-first rows are shown."
+It holds the position, then how many rows a result with rows has (and
+how many show, when not all do), or the command tag of one without:
+`2/3  12 rows', `1/3  first 1000 of 1500 rows', `3/3  UPDATE 3'.  The
+tag of a SELECT, `SELECT 12', would read as a query."
   (let ((shown (length (plist-get set :rows)))
         (total (or (plist-get set :totalRows) 0)))
     (insert (propertize (format "%d/%d  " index count) 'font-lock-face 'shadow)
-            (propertize (let ((command (plist-get set :command)))
-                          (if (string-empty-p (or command "")) "(empty)" command))
+            (propertize (if (plist-get set :columns)
+                            (devtools-sql-result--rows-text shown total)
+                          (let ((command (plist-get set :command)))
+                            (if (string-empty-p (or command "")) "(empty)" command)))
                         'font-lock-face 'devtools-sql-result-heading)
-            (if (and (plist-get set :columns) (> total shown))
-                (propertize (format "  (first %d rows shown)" shown) 'font-lock-face 'shadow)
-              "")
             "\n")))
 
 (defun devtools-sql-result--insert-result (set)
@@ -350,11 +352,11 @@ ELAPSED is in seconds."
 
 (defun devtools-sql-result--rows-text (shown total)
   "Return \"first SHOWN of TOTAL rows\", or \"TOTAL rows\" when all show.
-Nil when TOTAL is nil, for a result that is no table."
+\"1 row\" for one.  Nil when TOTAL is nil, for a result that is no table."
   (when total
     (if (> total shown)
         (format "first %d of %d rows" shown total)
-      (format "%d rows" total))))
+      (format "%d row%s" total (if (= total 1) "" "s")))))
 
 (defun devtools-sql-result--header-line ()
   "Return the text of the result buffer's header line."

@@ -167,8 +167,8 @@
   (devtools-test--with-result
       (devtools-test--response (devtools-test--table '("n") '(("1")))
                                (list :totalRows 0 :command "UPDATE 3"))
-    (should (equal (devtools-test--body) "1/2  SELECT 1\n| n |\n|---|\n| 1 |\n\n2/2  UPDATE 3\n"))
-    (should (string-match-p "result 1/2: 1 rows" (devtools-sql-result--header-line))))
+    (should (equal (devtools-test--body) "1/2  1 row\n| n |\n|---|\n| 1 |\n\n2/2  UPDATE 3\n"))
+    (should (string-match-p "result 1/2: 1 row " (devtools-sql-result--header-line))))
   (devtools-test--with-result (devtools-test--response)
     (should (equal (devtools-test--body) "No statements"))))
 
@@ -812,7 +812,7 @@
               (should (eq (devtools-test--wait-for-result default-result) 'done))
               (should (eq (devtools-test--wait-for-result named-result) 'done))
               (should (string-match-p "report" (devtools-test--result-text named-result)))
-              (should (string-match-p "local  app/report  1 rows" (devtools-test--result-header named-result))))
+              (should (string-match-p "local  app/report  1 row " (devtools-test--result-header named-result))))
             ;; Separate sessions: the transaction is only in the default file.
             (should (equal (buffer-local-value 'devtools-sql--tx-status default) "transaction"))
             (should (equal (buffer-local-value 'devtools-sql--tx-status named) "idle"))

@@ -342,21 +342,22 @@ highlighting) or hides it again, and `RET` on it goes to the query in its file:
 ```
 
 With several statements, every result follows, in order, each under a heading
-with its position and command tag; one without rows is its heading alone.  When
-a result holds more than `devtools-sql-result-max-rows` rows (which applies to
-each result), its heading says how many show:
+with its position and how many rows it has; one without rows (an `UPDATE`, a
+`CREATE`) has its command tag instead, and is its heading alone.  When a result
+holds more than `devtools-sql-result-max-rows` rows (which applies to each
+result), its heading says how many show:
 
 ```
 ▸ select count(*) from orders; update orders set status = status; select…
 
-1/3  SELECT 1
+1/3  1 row
 | count |
 |-------|
 |     3 |
 
 2/3  UPDATE 3
 
-3/3  SELECT 1500  (first 1000 rows shown)
+3/3  first 1000 of 1500 rows
 | id | customer |
 ...
 ```

@@ -1,6 +1,6 @@
 ;;; devtools.el --- Databases, clusters and APIs in one place  -*- lexical-binding: t; -*-
 
-;; Version: 0.1.0
+;; Version: 0.0.1
 ;; Package-Requires: ((emacs "29.1") (transient "0.7"))
 ;; Keywords: tools, sql
 

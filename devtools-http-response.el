@@ -8,15 +8,23 @@
 ;; and highlighted.  The header line has the request, the status, how
 ;; long it took and the body's size.  g sends the same request again, as
 ;; it was sent, k cancels it while it runs.
+;;
+;; RET goes to the request's block in its file.  w copies the body (the
+;; region, if active), W the whole response: status line, headers, a
+;; blank line and the body.  A binary body is never copied.  ? shows
+;; these commands in a menu, those that would not work now faded.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'pulse)
+(require 'transient)
 (require 'devtools-profiles)
 
 (declare-function js-json-mode "js")
 (declare-function devtools-sql-format-timeout "devtools-sql" (ms))
+(declare-function devtools-http--block-at "devtools-http" (pos))
 
 (defcustom devtools-http-response-show-headers nil
   "When non-nil, response buffers show the response headers.
@@ -47,6 +55,8 @@
   :api       the API plist
   :name      the request file's name, nil for the default file
   :request   the request as sent, see `devtools-http-resolve-request'
+  :location  where its block is in its file, nil if it came from none,
+             see `devtools-http--request-location'
   :rerun     function sending it again
   :run       token of the latest send; a reply for another one is stale
   :state     `running', `done' or `error'
@@ -219,8 +229,9 @@ show as they came."
            (insert (propertize (format "[binary body, %s, not shown]"
                                        (devtools-http-response--size-text (plist-get response :size)))
                                'font-lock-face 'shadow)))
-          (t (insert (devtools-http-response--format-body
-                      body (devtools-http-response--header headers "Content-Type")))))
+          (t (insert (propertize (devtools-http-response--format-body
+                                  body (devtools-http-response--header headers "Content-Type"))
+                                 'devtools-http-response-body t))))
          (when (eq (plist-get response :truncated) t)
            (insert (propertize (format "\n[truncated after %s, see `devtools-http-max-body-size']"
                                        (devtools-http-response--size-text (plist-get response :size)))
@@ -228,16 +239,18 @@ show as they came."
          (unless (bolp) (insert "\n")))))
     (goto-char (point-min))))
 
-(defun devtools-http-response-start (api profile request name rerun)
+(defun devtools-http-response-start (api profile request name rerun &optional location)
   "Show REQUEST to API in PROFILE as being sent; return its response buffer.
 NAME is the request file's name, nil for the default file.  RERUN is
-called with no argument to send it again."
+called with no argument to send it again.  LOCATION, a plist (:file
+:line :marker :text), is where the request's block is in its file, if
+it came from one."
   (with-current-buffer (get-buffer-create (devtools-http-response-buffer-name api profile name))
     (unless (derived-mode-p 'devtools-http-response-mode)
       (devtools-http-response-mode))
     (setq devtools-http-response--info
           (list :profile profile :api api :name name :request request :rerun rerun
-                :state 'running)
+                :location location :state 'running)
           devtools-http-response--cancel-function nil)
     (devtools-http-response--render)
     (display-buffer (current-buffer))
@@ -290,10 +303,172 @@ ELAPSED is how many seconds passed before it failed."
   (setq devtools-http-response--show-headers (not devtools-http-response--show-headers))
   (devtools-http-response--render))
 
+;;; The request
+
+(defun devtools-http-response--find-block (text from)
+  "Return the start of TEXT, a block as written, nearest to FROM, or nil."
+  (save-excursion
+    (let ((after (progn (goto-char from)
+                        (and (search-forward text nil t) (match-beginning 0))))
+          (before (progn (goto-char from)
+                         (and (search-backward text nil t) (match-beginning 0)))))
+      (if (and after before)
+          (if (< (- after from) (- from before)) after before)
+        (or after before)))))
+
+(defun devtools-http-response-visit-request ()
+  "Go to the request of this response in its file, on its ## line.
+While its file stays open, the block is followed through the edits
+made since; else it is where it was, or found by its text as written
+when sent.  If it changed since, or is elsewhere, say so."
+  (interactive)
+  (let* ((location (or (plist-get devtools-http-response--info :location)
+                       (user-error "This request was not sent from a file")))
+         (file (plist-get location :file))
+         (text (plist-get location :text))
+         (marker (plist-get location :marker))
+         (live (and (markerp marker) (marker-buffer marker))))
+    (pop-to-buffer (or live
+                       (find-buffer-visiting file)
+                       (and (file-exists-p file) (find-file-noselect file))
+                       (user-error "%s no longer exists" file)))
+    (goto-char (if live
+                   marker
+                 (save-excursion (goto-char (point-min))
+                                 (forward-line (1- (plist-get location :line)))
+                                 (point))))
+    (pcase-let ((`(,start ,end) (devtools-http--block-at (point))))
+      (cond
+       ((and end (equal (buffer-substring-no-properties start end) text))
+        (goto-char start))
+       ((when-let* ((found (devtools-http-response--find-block text (point))))
+          (goto-char found))
+        (message "The request moved since it was sent; this is where it is now"))
+       (t
+        (goto-char (or start (line-beginning-position)))
+        (message "The request changed since it was sent; this is where it was"))))
+    (pcase (devtools-http--block-at (point))
+      (`(,start ,end) (pulse-momentary-highlight-region start end))
+      (_ (pulse-momentary-highlight-one-line (point))))))
+
+;;; Copying
+
+(defun devtools-http-response--binary-p ()
+  "Return non-nil if the response's body is binary, so not shown."
+  (eq (plist-get (plist-get devtools-http-response--info :response) :binary) t))
+
+(defun devtools-http-response--body-text ()
+  "Return the body as this buffer shows it, without properties, or nil."
+  (when-let* ((start (text-property-any (point-min) (point-max) 'devtools-http-response-body t)))
+    (buffer-substring-no-properties
+     start (next-single-property-change start 'devtools-http-response-body nil (point-max)))))
+
+(defun devtools-http-response--truncated-text ()
+  "Return \" (truncated)\" if the response's body was cut, else \"\"."
+  (if (eq (plist-get (plist-get devtools-http-response--info :response) :truncated) t)
+      " (truncated)"
+    ""))
+
+(defun devtools-http-response-copy ()
+  "Copy the body of the response, as shown, or the region if active.
+After an error, copy the error message.  A binary body is not copied."
+  (interactive)
+  (let ((info devtools-http-response--info))
+    (cond
+     ((use-region-p)
+      (kill-ring-save (region-beginning) (region-end))
+      (message "Copied the region"))
+     ((eq (plist-get info :state) 'error)
+      (kill-new (plist-get (plist-get info :error) :message))
+      (message "Copied the error message"))
+     ((not (eq (plist-get info :state) 'done))
+      (user-error "No response yet"))
+     ((devtools-http-response--binary-p)
+      (user-error "The body is binary (%s); nothing copied"
+                  (devtools-http-response--size-text (plist-get (plist-get info :response) :size))))
+     (t
+      (kill-new (or (devtools-http-response--body-text)
+                    (user-error "The response has no body")))
+      (message "Copied the body%s" (devtools-http-response--truncated-text))))))
+
+(defun devtools-http-response-copy-all ()
+  "Copy the whole response: status line, headers, a blank line and the body.
+Every header, shown or not; the body as shown.  A binary body is left
+out."
+  (interactive)
+  (let ((response (plist-get devtools-http-response--info :response)))
+    (unless (eq (plist-get devtools-http-response--info :state) 'done)
+      (user-error "No response yet"))
+    (kill-new (concat (format "%s %d %s\n" (plist-get response :proto) (plist-get response :status)
+                              (plist-get response :statusText))
+                      (mapconcat (lambda (header) (format "%s: %s\n" (aref header 0) (aref header 1)))
+                                 (plist-get response :headers) "")
+                      "\n"
+                      (and (not (devtools-http-response--binary-p))
+                           (devtools-http-response--body-text))))
+    (message "%s" (if (devtools-http-response--binary-p)
+                      "Copied the response, without its binary body"
+                    (concat "Copied the response" (devtools-http-response--truncated-text))))))
+
+;;; Menu
+
+(defun devtools-http-response--no-location-p ()
+  "Return non-nil if this response's request came from no file."
+  (not (plist-get devtools-http-response--info :location)))
+
+(defun devtools-http-response--no-rerun-p ()
+  "Return non-nil if there is no request to send again."
+  (not (plist-get devtools-http-response--info :rerun)))
+
+(defun devtools-http-response--not-running-p ()
+  "Return non-nil if this response's request is not running, so nothing to cancel."
+  (not (eq (plist-get devtools-http-response--info :state) 'running)))
+
+(defun devtools-http-response--no-response-p ()
+  "Return non-nil if there is no response to show headers of or copy.
+That is while the request runs, or after an error."
+  (not (eq (plist-get devtools-http-response--info :state) 'done)))
+
+(defun devtools-http-response--nothing-to-copy-p ()
+  "Return non-nil if \\[devtools-http-response-copy] has nothing to copy.
+It copies the region if active, the error message after an error, and
+never a binary body."
+  (and (not (use-region-p))
+       (not (eq (plist-get devtools-http-response--info :state) 'error))
+       (or (devtools-http-response--no-response-p)
+           (devtools-http-response--binary-p)
+           (not (devtools-http-response--body-text)))))
+
+;;;###autoload (autoload 'devtools-http-response-dispatch "devtools-http-response" nil t)
+(transient-define-prefix devtools-http-response-dispatch ()
+  "Show the commands of an HTTP response buffer.
+Those that would not work now are faded and do nothing."
+  [["Request"
+    ("RET" "Go to the request in its file" devtools-http-response-visit-request
+     :inapt-if devtools-http-response--no-location-p)
+    ("g" "Send again" devtools-http-response-rerun
+     :inapt-if devtools-http-response--no-rerun-p)
+    ("k" "Cancel the running request" devtools-http-response-cancel
+     :inapt-if devtools-http-response--not-running-p)]
+   ["Response"
+    ("h" "Show or hide the headers" devtools-http-response-toggle-headers
+     :inapt-if devtools-http-response--no-response-p)
+    ("w" "Copy the body, the region or the error" devtools-http-response-copy
+     :inapt-if devtools-http-response--nothing-to-copy-p)
+    ("W" "Copy the whole response" devtools-http-response-copy-all
+     :inapt-if devtools-http-response--no-response-p)
+    ("q" "Close window" quit-window)]])
+
+;;; Mode
+
 (defvar-keymap devtools-http-response-mode-map
+  "?" #'devtools-http-response-dispatch
+  "RET" #'devtools-http-response-visit-request
   "g" #'devtools-http-response-rerun
   "h" #'devtools-http-response-toggle-headers
-  "k" #'devtools-http-response-cancel)
+  "k" #'devtools-http-response-cancel
+  "w" #'devtools-http-response-copy
+  "W" #'devtools-http-response-copy-all)
 
 (define-derived-mode devtools-http-response-mode special-mode "HTTP-Response"
   "The response to an HTTP request of a devtools request file.

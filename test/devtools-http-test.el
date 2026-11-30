@@ -402,5 +402,291 @@ See `devtools-http-test--serve'; `response' is the response buffer."
       (should (string-match-p "Error: request cancelled" (buffer-string))))
     (should-error (devtools-http-cancel) :type 'user-error)))
 
+;;; Response buffer keys: ?, RET, w and W
+
+(defconst devtools-http-test--response-json
+  '(:status 200 :statusText "OK" :proto "HTTP/1.1"
+    :headers [["Content-Type" "application/json"] ["X-Count" "1"]]
+    :body "{\"a\":1}" :size 7 :elapsedMs 5)
+  "A JSON response, as the server replies it.")
+
+(defmacro devtools-http-test--response-with-buffer (location &rest body)
+  "Run BODY in a response buffer of local/api, sending, from LOCATION."
+  (declare (indent 1))
+  `(let ((buffer (save-window-excursion
+                   (devtools-http-response-start
+                    '(:name "api") 'local '(:method "GET" :url "http://api.test/x")
+                    nil #'ignore ,location))))
+     (unwind-protect
+         (with-current-buffer buffer
+           (let ((kill-ring nil))
+             ,@body))
+       (kill-buffer buffer))))
+
+(defun devtools-http-test--response-inapt-keys ()
+  "Return the keys of the faded entries of the response menu, sorted."
+  (transient--init-objects 'devtools-http-response-dispatch nil nil)
+  (sort (delq nil (mapcar (lambda (suffix) (and (oref suffix inapt) (oref suffix key)))
+                          transient--suffixes))
+        #'string<))
+
+(defun devtools-http-test--response-show (response)
+  "Show RESPONSE, a plist as the server replies, in the current buffer."
+  (devtools-http-response-show (current-buffer) response 0.1))
+
+(defmacro devtools-http-test--response-messages (&rest body)
+  "Run BODY; return the messages it shows, latest first."
+  `(let (messages)
+     (cl-letf (((symbol-function 'message)
+                (lambda (format &rest args)
+                  (when format (push (apply #'format-message format args) messages)))))
+       ,@body)
+     messages))
+
+(ert-deftest devtools-http-test-response-inapt ()
+  ;; Sending, from no file: nothing to copy, no file to go to.
+  (devtools-http-test--response-with-buffer nil
+    (should (equal (devtools-http-test--response-inapt-keys) '("RET" "W" "h" "w")))
+    (devtools-http-test--response-show devtools-http-test--response-json)
+    (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k"))))
+  (devtools-http-test--response-with-buffer '(:file "/tmp/api.http" :line 1 :text "## A\nGET /x\n#!")
+    (devtools-http-test--response-show devtools-http-test--response-json)
+    (should (equal (devtools-http-test--response-inapt-keys) '("k")))
+    ;; After an error, w copies the error message.
+    (devtools-http-response-show-error (current-buffer) '(:code -32001 :message "connection refused") 0.1)
+    (should (equal (devtools-http-test--response-inapt-keys) '("W" "h" "k"))))
+  ;; A binary body or none: w has nothing to copy, but the region.
+  (dolist (response (list (append '(:binary t :body "AAE=" :size 2) devtools-http-test--response-json)
+                          (append '(:body "" :size 0) devtools-http-test--response-json)))
+    (devtools-http-test--response-with-buffer nil
+      (devtools-http-test--response-show response)
+      (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k" "w")))
+      (transient-mark-mode 1)
+      (set-mark (point-min))
+      (goto-char (line-end-position))
+      (activate-mark)
+      (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k")))
+      (deactivate-mark))))
+
+(ert-deftest devtools-http-test-response-keys ()
+  (dolist (key '("?" "RET" "w" "W" "g" "h" "k"))
+    (should (lookup-key devtools-http-response-mode-map (kbd key))))
+  (should (eq (lookup-key devtools-http-response-mode-map "?") #'devtools-http-response-dispatch)))
+
+(ert-deftest devtools-http-test-response-copy ()
+  (devtools-http-test--response-with-buffer nil
+    (should (string-match-p "No response yet"
+                            (devtools-http-test--error #'devtools-http-response-copy)))
+    (should-error (devtools-http-response-copy-all) :type 'user-error)
+    (devtools-http-test--response-show devtools-http-test--response-json)
+    ;; The body as shown, JSON indented.
+    (devtools-http-response-copy)
+    (should (equal (car kill-ring) "{\n  \"a\": 1\n}"))
+    ;; Every header, even hidden.
+    (should-not devtools-http-response--show-headers)
+    (devtools-http-response-copy-all)
+    (should (equal (car kill-ring)
+                   "HTTP/1.1 200 OK\nContent-Type: application/json\nX-Count: 1\n\n{\n  \"a\": 1\n}"))
+    ;; The region instead, when active.
+    (transient-mark-mode 1)
+    (goto-char (point-min))
+    (set-mark (point))
+    (goto-char (line-end-position))
+    (activate-mark)
+    (devtools-http-response-copy)
+    (should (equal (car kill-ring) "HTTP/1.1 200 OK"))
+    (deactivate-mark)
+    ;; After an error, the error message.
+    (devtools-http-response-show-error (current-buffer) '(:code -32001 :message "connection refused") 0.1)
+    (devtools-http-response-copy)
+    (should (equal (car kill-ring) "connection refused"))
+    (should-error (devtools-http-response-copy-all) :type 'user-error)))
+
+(ert-deftest devtools-http-test-response-copy-binary ()
+  (devtools-http-test--response-with-buffer nil
+    (devtools-http-test--response-show
+     '(:status 200 :statusText "OK" :proto "HTTP/1.1"
+       :headers [["Content-Type" "image/png"]] :body "iVBORw0KGgo=" :binary t :size 8 :elapsedMs 5))
+    ;; Never the base64 text.
+    (should (string-match-p "The body is binary (8 B); nothing copied"
+                            (devtools-http-test--error #'devtools-http-response-copy)))
+    (should-not kill-ring)
+    (should (equal (devtools-http-test--response-messages (devtools-http-response-copy-all))
+                   '("Copied the response, without its binary body")))
+    (should (equal (car kill-ring) "HTTP/1.1 200 OK\nContent-Type: image/png\n\n")))
+  (devtools-http-test--response-with-buffer nil
+    (devtools-http-test--response-show
+     (append '(:body "" :size 0) devtools-http-test--response-json))
+    (should (string-match-p "no body" (devtools-http-test--error #'devtools-http-response-copy)))))
+
+(defconst devtools-http-test--response-file
+  "# Orders
+
+## Get
+GET /orders/1
+#!
+
+## Create
+POST /orders
+Content-Type: application/json
+
+{}
+#!
+"
+  "A request file of two blocks.")
+
+(defmacro devtools-http-test--response-with-request-file (&rest body)
+  "Run BODY in a buffer visiting a request file of local/api.
+It holds `devtools-http-test--response-file', and `file' is its name."
+  (declare (indent 0))
+  `(let* ((devtools-http-request-directory (make-temp-file "devtools-http" t))
+          (file (expand-file-name "local/api.http" devtools-http-request-directory)))
+     (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+       (make-directory (file-name-directory file) t)
+       (write-region devtools-http-test--response-file nil file nil 'silent)
+       (unwind-protect
+           (with-current-buffer (find-file-noselect file)
+             (devtools-http--link-request-buffer (car (devtools-env :http 'local)) 'local)
+             ,@body)
+         (when-let* ((buffer (find-buffer-visiting file)))
+           (with-current-buffer buffer (set-buffer-modified-p nil))
+           (kill-buffer buffer))
+         (delete-directory devtools-http-request-directory t)))))
+
+(defun devtools-http-test--response-location (description)
+  "Return the location of the block DESCRIPTION, ## DESCRIPTION, in this buffer."
+  (save-excursion
+    (devtools-http-test--goto (concat "## " description))
+    (apply #'devtools-http--request-location (devtools-http--block-bounds))))
+
+(defun devtools-http-test--response-visit (response)
+  "Press RET in the RESPONSE buffer; return (BUFFER LINE TEXT MESSAGES).
+LINE is the number of the line it went to, TEXT that line."
+  (save-window-excursion
+    (let* (place
+           (messages (devtools-http-test--response-messages
+                      (with-current-buffer response
+                        (devtools-http-response-visit-request)
+                        (setq place (list (current-buffer)
+                                          (line-number-at-pos)
+                                          (buffer-substring-no-properties
+                                           (line-beginning-position) (line-end-position))))))))
+      (append place (list messages)))))
+
+(ert-deftest devtools-http-test-response-visit ()
+  (devtools-http-test--response-with-request-file
+    (let* ((request-buffer (current-buffer))
+           (location (devtools-http-test--response-location "Create")))
+      (should (equal (plist-get location :file) file))
+      (should (eql (plist-get location :line) 7))
+      (should (equal (plist-get location :text)
+                     "## Create\nPOST /orders\nContent-Type: application/json\n\n{}\n#!"))
+      (devtools-http-test--response-with-buffer location
+        (let ((response (current-buffer)))
+          (should (equal (devtools-http-test--response-visit response)
+                         (list request-buffer 7 "## Create" nil)))
+          ;; Lines added above: the marker follows them.
+          (with-current-buffer request-buffer
+            (goto-char (point-min))
+            (insert "@id = 1\n\n"))
+          (should (equal (devtools-http-test--response-visit response)
+                         (list request-buffer 9 "## Create" nil)))
+          ;; The block edited: its ## line still, saying so.
+          (with-current-buffer request-buffer
+            (devtools-http-test--goto "POST /orders")
+            (insert "#@ customer = acme\n"))
+          (should (equal (devtools-http-test--response-visit response)
+                         (list request-buffer 9 "## Create"
+                               '("The request changed since it was sent; this is where it was"))))
+          ;; Its text cut and pasted elsewhere: found there.
+          (with-current-buffer request-buffer
+            (devtools-http-test--goto "#@ customer")
+            (delete-region (point) (line-beginning-position 2))
+            (devtools-http-test--goto "## Create")
+            (let ((text (delete-and-extract-region (point) (point-max))))
+              (devtools-http-test--goto "## Get")
+              (insert text "\n")))
+          (should (equal (devtools-http-test--response-visit response)
+                         (list request-buffer 5 "## Create"
+                               '("The request moved since it was sent; this is where it is now")))))))))
+
+(ert-deftest devtools-http-test-response-visit-closed-file ()
+  (devtools-http-test--response-with-request-file
+    (let ((location (devtools-http-test--response-location "Create")))
+      (devtools-http-test--response-with-buffer location
+        (let ((response (current-buffer)))
+          ;; The file closed, the marker goes with it: the line it was on.
+          (kill-buffer (find-buffer-visiting file))
+          (pcase-let ((`(,buffer . ,place) (devtools-http-test--response-visit response)))
+            (should (equal (buffer-file-name buffer) file))
+            (should (equal place '(7 "## Create" nil)))
+            (kill-buffer buffer))
+          ;; Moved in the file meanwhile: found by its text.
+          (write-region (concat "@id = 1\n\n" devtools-http-test--response-file) nil file nil 'silent)
+          (pcase-let ((`(,buffer . ,place) (devtools-http-test--response-visit response)))
+            (should (equal place '(9 "## Create"
+                                     ("The request moved since it was sent; this is where it is now"))))
+            (kill-buffer buffer))
+          ;; Changed: the line it was on.
+          (write-region (string-replace "POST" "PUT" devtools-http-test--response-file) nil file nil 'silent)
+          (pcase-let ((`(,buffer . ,place) (devtools-http-test--response-visit response)))
+            (should (equal place '(7 "## Create"
+                                     ("The request changed since it was sent; this is where it was"))))
+            (kill-buffer buffer))
+          ;; Gone.
+          (delete-file file)
+          (should (string-match-p "no longer exists"
+                                  (devtools-http-test--error
+                                   (lambda () (save-window-excursion
+                                                (devtools-http-response-visit-request)))))))))))
+
+(ert-deftest devtools-http-test-response-visit-no-file ()
+  (devtools-http-test--response-with-buffer nil
+    (should (string-match-p "This request was not sent from a file"
+                            (devtools-http-test--error #'devtools-http-response-visit-request))))
+  ;; A request buffer visiting no file has no location.
+  (devtools-http-test--with-profiles '((:name "api"))
+    (devtools-http-test--with-file "## A\nGET http://api.test/\n#!\n"
+      (should-not (apply #'devtools-http--request-location (devtools-http--block-bounds))))))
+
+(ert-deftest devtools-http-test-response-send ()
+  (skip-unless (executable-find devtools-server-program))
+  (devtools-http-test--with-server
+      (lambda (_) (devtools-http-test--reply "application/json" "{\"id\":7}"))
+    (insert "## Health\nGET /health\n#!\n\n## Get\nGET /orders/7\n#!\n")
+    (devtools-http-test--goto "GET /orders")
+    (save-window-excursion (devtools-http-send))
+    (should (eq (devtools-http-test--wait (get-buffer response)) 'done))
+    (let ((request-buffer (current-buffer)))
+      (with-current-buffer response
+        (let ((kill-ring nil))
+          (should (eql (plist-get (plist-get devtools-http-response--info :location) :line) 5))
+          (devtools-http-response-copy)
+          (should (equal (car kill-ring) "{\n  \"id\": 7\n}"))
+          (devtools-http-response-copy-all)
+          (should (string-match-p "\\`HTTP/1.1 200 OK\n\\(?:.+\n\\)*Content-Type: application/json\n\\(?:.+\n\\)*\n{\n  \"id\": 7\n}\\'"
+                                  (car kill-ring))))
+        ;; g sends it again from the same place.
+        (save-window-excursion (devtools-http-response-rerun))
+        (should (eq (devtools-http-test--wait (current-buffer)) 'done))
+        (should (equal (devtools-http-test--response-visit (current-buffer))
+                       (list request-buffer 5 "## Get" nil)))))))
+
+(ert-deftest devtools-http-test-response-send-binary ()
+  (skip-unless (executable-find devtools-server-program))
+  (devtools-http-test--with-server
+      (lambda (_) (devtools-http-test--reply "application/octet-stream" (unibyte-string 0 255 1 254)))
+    (insert "## Bytes\nGET /bytes\n#!\n")
+    (devtools-http-test--goto "GET")
+    (save-window-excursion (devtools-http-send))
+    (should (eq (devtools-http-test--wait (get-buffer response)) 'done))
+    (with-current-buffer response
+      (let ((kill-ring nil))
+        (should (string-match-p "binary" (devtools-http-test--error #'devtools-http-response-copy)))
+        (devtools-http-response-copy-all)
+        (should (string-suffix-p "\n\n" (car kill-ring)))
+        (should-not (string-match-p (regexp-quote (base64-encode-string (unibyte-string 0 255 1 254)))
+                                    (car kill-ring)))))))
+
 (provide 'devtools-http-test)
 ;;; devtools-http-test.el ends here

@@ -691,9 +691,26 @@ The response buffer shows the status line, the number of headers (`h` shows
 them), and the body: JSON indented and highlighted (only whitespace changes, so
 `1.10` stays `1.10`), anything else as it came, a binary body by its size.  Its
 header line has the request, the status, the time taken, the size and the
-timeout.  `g` sends the same request again, as it was sent (values in place),
-`k` cancels it, `q` quits.  Redirects are followed; bodies over
-`devtools-http-max-body-size` (10 MB) are cut, and say so.
+timeout.  Redirects are followed; bodies over `devtools-http-max-body-size`
+(10 MB) are cut, and say so.
+
+In a response buffer (`devtools-http-response-mode`):
+
+| Key   | Action                                                              |
+|-------|---------------------------------------------------------------------|
+| `?`   | Menu of these commands; those that would not work now are faded     |
+| `RET` | Go to the request's block in its file (its `##` line)               |
+| `g`   | Send the same request again, as it was sent (values in place)       |
+| `k`   | Cancel it while it runs                                             |
+| `h`   | Show or hide the headers                                            |
+| `w`   | Copy the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
+| `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
+| `q`   | Quit                                                                |
+
+`RET` follows the block through the edits made since while its file stays open;
+otherwise it goes to the line the block was on, or finds it by its text, saying
+so if it moved or changed since it was sent.  A binary body is never copied:
+`w` says so, and `W` copies the status line and headers only.
 
 ## devtools-server
 

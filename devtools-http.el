@@ -566,11 +566,13 @@ if a parameter has no value or a setting is unknown or invalid."
     (devtools-server-request "query/cancel" (list :runId id) #'ignore)
     t))
 
-(defun devtools-http-execute (api profile request &optional source)
+(defun devtools-http-execute (api profile request &optional source location)
   "Send REQUEST to API in PROFILE and show the response in a response buffer.
 REQUEST is a plist made by `devtools-http-resolve-request'.  SOURCE is
 the request file it comes from, if any: its response buffer shows the
-response, and \\<devtools-http-request-mode-map>\\[devtools-http-cancel] there cancels it.  Sending it again from the
+response, and \\<devtools-http-request-mode-map>\\[devtools-http-cancel] there cancels it.  LOCATION, a plist
+\(:file :line :marker :text), is where the request's block is in its
+file, see `devtools-http--request-location'.  Sending it again from the
 response buffer sends REQUEST as it is."
   (let* ((source (and (buffer-live-p source) source))
          (name (and source (buffer-local-value 'devtools-http-request-name source))))
@@ -578,7 +580,8 @@ response buffer sends REQUEST as it is."
     (devtools-server)
     (let* ((buffer (devtools-http-response-start
                     api profile request name
-                    (lambda () (devtools-http-execute api profile request source))))
+                    (lambda () (devtools-http-execute api profile request source location))
+                    location))
            (run (list 'run))
            (run-id (format "h%d" (cl-incf devtools-http--run-count)))
            (started (float-time)))
@@ -607,6 +610,16 @@ response buffer sends REQUEST as it is."
              (devtools-http-response-show buffer response (- (float-time) started))))))
       buffer)))
 
+(defun devtools-http--request-location (start end)
+  "Return where the block from START to END is in this buffer's file, or nil.
+That is a plist (:file :line :marker :text), :line and :marker at its
+## line, :text the block as written."
+  (when buffer-file-name
+    (list :file buffer-file-name
+          :line (line-number-at-pos start)
+          :marker (copy-marker start)
+          :text (buffer-substring-no-properties start end))))
+
 (defun devtools-http--send-block (start end &optional timeout)
   "Send the request of the block from START to END.
 TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
@@ -615,7 +628,8 @@ TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
       (setq request (plist-put request :timeout (and (> timeout 0) timeout))))
     (pulse-momentary-highlight-region start end)
     (devtools-http-execute (devtools-http--current-api devtools-http-api devtools-http-profile)
-                           devtools-http-profile request (current-buffer))))
+                           devtools-http-profile request (current-buffer)
+                           (devtools-http--request-location start end))))
 
 (defun devtools-http--check-linked ()
   "Signal a `user-error' unless the current buffer is a request file."

@@ -267,7 +267,8 @@ under [Customizing](#customizing)).  `devtools-sql-block-indicator` says where:
 `margin` (a column of its own, the default), `fringe` (beside the line numbers,
 shared with diff-hl, flymake and the like; terminals, having none, get the
 margin) or nil.  `M-x devtools-sql-block-cycle-indicator` switches every query
-file between them.
+file between them, and every request file: they have the same bar (see
+[HTTP](#http)).
 
 In a query file (`devtools-sql-query-mode`):
 
@@ -677,7 +678,11 @@ description, its first line `# …`, when new), under
 **A request is a block**, from a `##` line, its description, to a `#!` line, as
 `--#`…`--!` is a query.  An HTTP request has a blank line between its headers and
 its body, so blank lines can't end one: there is no request outside a block,
-and a `##` without its `#!` is an invalid block, which `C-c C-c` refuses.
+and a `##` without its `#!` is an invalid block, which `C-c C-c` refuses.  The
+bar of query files marks the block at point, what `C-c C-c` would send, in the
+environment's color, and nothing outside blocks; an invalid block gets a dashed
+bar (`devtools-sql-block-invalid`), up to the next `##` line, so a missing `#!`
+shows before you send.
 
 ```
 # Orders API
@@ -1097,8 +1102,8 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-sql-export-directory`: where the first export of a session is offered.
 - `devtools-sql-history-file`, `devtools-sql-history-size`: where the history is
   saved and how many entries it keeps.
-- `devtools-sql-block-indicator`: where the bar beside the query at point is
-  drawn (`margin`, `fringe` or nil).
+- `devtools-sql-block-indicator`: where the bar beside the query, or the request,
+  at point is drawn (`margin`, `fringe` or nil).
 - `devtools-http-request-directory`: where request files are saved.
 - `devtools-http-max-body-size`: how much of a response body is read (10 MB).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
@@ -1110,7 +1115,7 @@ The server's own log is in `*devtools-server stderr*`.
   of requests is saved (`devtools/http-history.eld`, next to the history of
   queries) and how many entries it keeps.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
-  `devtools-sql-block` / `devtools-sql-block-production` /
+  `devtools-sql-block` / `devtools-sql-block-production` / `devtools-sql-block-invalid` /
   `devtools-http-status-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 

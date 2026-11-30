@@ -995,7 +995,7 @@
     (let ((devtools-sql-query-directory (make-temp-file "devtools-sql" t)))
       (unwind-protect
           (progn
-            ;; The named file entry asks for a name, as C-u C-c d q would.
+            ;; The named file entry asks for a name, as C-c d p C-u q would.
             (cl-letf (((symbol-function 'devtools-sql--read-connection)
                        (lambda (&rest _) (devtools-test--conn 'local "app")))
                       ((symbol-function 'completing-read) (lambda (&rest _) "report"))
@@ -1015,11 +1015,40 @@
               (should (seq-find (lambda (c) (string-prefix-p "prod/writer" c)) collection))))
         (delete-directory devtools-sql-query-directory t)))))
 
+(defun devtools-test--menu-command (prefix key)
+  "Return the command of KEY in the transient PREFIX."
+  (let ((suffix (transient-get-suffix prefix key)))
+    ;; Older transients keep suffixes as [LEVEL CLASS PLIST].
+    (plist-get (if (vectorp suffix) (aref suffix 2) (cdr suffix)) :command)))
+
 (ert-deftest devtools-test-menu-entries ()
-  (dolist (command '(devtools-sql-query devtools-sql-query-named
-                     devtools-sql-find-file devtools-sql-find-file-everywhere))
-    (should (transient-get-suffix 'devtools-menu command)))
-  (should (transient-get-suffix 'devtools-menu "-e")))
+  ;; The top menu has the environment and one submenu per module.
+  (should (eq (devtools-test--menu-command 'devtools-menu "e") 'devtools-switch-profile))
+  (should (transient-get-suffix 'devtools-menu "-e"))
+  (should (eq (devtools-test--menu-command 'devtools-menu "p") 'devtools-menu-postgres))
+  (should (eq (devtools-test--menu-command 'devtools-menu "h") 'devtools-menu-http))
+  (pcase-dolist (`(,key . ,command) '(("p" . devtools-sql-connect)
+                                      ("q" . devtools-sql-query)
+                                      ("n" . devtools-sql-query-named)
+                                      ("f" . devtools-sql-find-file)
+                                      ("F" . devtools-sql-find-file-everywhere)
+                                      ("s" . devtools-sql-find-query)
+                                      ("S" . devtools-sql-find-query-everywhere)
+                                      ("h" . devtools-sql-history)))
+    (should (eq (devtools-test--menu-command 'devtools-menu-postgres key) command)))
+  (pcase-dolist (`(,key . ,command) '(("q" . devtools-http-request)
+                                      ("n" . devtools-http-request-named)))
+    (should (eq (devtools-test--menu-command 'devtools-menu-http key) command))))
+
+(ert-deftest devtools-test-menu-old-keys-gone ()
+  ;; The module commands are only in the submenus, with no aliases.
+  (dolist (key '("q" "n" "f" "F" "s" "S" "r" "R"))
+    (should-error (transient-get-suffix 'devtools-menu key)))
+  (dolist (command '(devtools-sql-connect devtools-sql-query devtools-sql-query-named
+                     devtools-sql-find-file devtools-sql-find-file-everywhere
+                     devtools-sql-find-query devtools-sql-find-query-everywhere
+                     devtools-sql-history devtools-http-request devtools-http-request-named))
+    (should-error (transient-get-suffix 'devtools-menu command))))
 
 ;;; Commands follow the current buffer
 
@@ -1116,6 +1145,12 @@
             (save-window-excursion
               (call-interactively #'devtools-menu)
               (devtools-test--press "-e")
+              (devtools-test--press "p")
+              ;; The submenu says which environment applies.
+              (should (eq (oref transient--prefix command) 'devtools-menu-postgres))
+              (let ((title (devtools-menu--submenu-title "Postgres")))
+                (should (string-match-p " prod " title))
+                (should (string-match-p "for this command" title)))
               (devtools-test--press "f"))
             (should (member "Query file [prod]: " prompts))
             ;; The current environment did not change.
@@ -1124,8 +1159,49 @@
             (setq prompts nil)
             (save-window-excursion
               (call-interactively #'devtools-menu)
+              (devtools-test--press "p")
+              (let ((title (devtools-menu--submenu-title "Postgres")))
+                (should (string-match-p " local " title))
+                (should-not (string-match-p "for this command" title)))
               (devtools-test--press "f"))
             (should (member "Query file [local]: " prompts)))
+        (dolist (buffer (buffer-list))
+          (when (and (buffer-file-name buffer)
+                     (string-prefix-p devtools-sql-query-directory (buffer-file-name buffer)))
+            (kill-buffer buffer)))
+        (delete-directory devtools-sql-query-directory t)))))
+
+(ert-deftest devtools-test-menu-environment-into-http ()
+  ;; -e set in the top menu reaches the HTTP submenu's commands too.
+  (devtools-test--with-profiles
+    (setq devtools-profiles
+          (append devtools-profiles '((staging :http ((:name "api" :base-url "http://x"))))))
+    (let (used)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "staging"))
+                ((symbol-function 'devtools-http-request)
+                 (lambda () (interactive) (setq used (devtools-http-command-profile)))))
+        (save-window-excursion
+          (call-interactively #'devtools-menu)
+          (devtools-test--press "-e")
+          (devtools-test--press "h")
+          (should (eq (oref transient--prefix command) 'devtools-menu-http))
+          (devtools-test--press "q")))
+      (should (eq used 'staging)))))
+
+(ert-deftest devtools-test-menu-prefix-argument-in-submenu ()
+  ;; C-c d p C-u q is the same as C-c d p n: the prefix argument reaches q.
+  (devtools-test--with-profiles
+    (let ((devtools-sql-query-directory (make-temp-file "devtools-sql" t)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'devtools-sql--read-connection)
+                     (lambda (&rest _) (devtools-test--conn 'local "app")))
+                    ((symbol-function 'completing-read) (lambda (&rest _) "report"))
+                    ((symbol-function 'read-string) (lambda (&rest _) "Monthly revenue")))
+            (save-window-excursion
+              (call-interactively #'devtools-menu)
+              (devtools-test--press "p")
+              (devtools-test--press "C-u q")
+              (should (string-suffix-p "/local/app/report.sql" buffer-file-name))))
         (dolist (buffer (buffer-list))
           (when (and (buffer-file-name buffer)
                      (string-prefix-p devtools-sql-query-directory (buffer-file-name buffer)))
@@ -1148,6 +1224,19 @@
                  (lambda (_prefix) '("--environment=gone"))))
         (let ((transient-current-command 'devtools-menu))
           (should-not (devtools-menu--chosen-environment)))))
+    ;; In a submenu, the -e carried from the top menu.
+    (dolist (submenu '(devtools-menu-postgres devtools-menu-http))
+      (let ((transient-current-command submenu)
+            (transient-current-prefix (make-instance 'transient-prefix :command submenu
+                                                     :scope 'prod)))
+        (should (eq (devtools-menu--chosen-environment) 'prod))
+        (with-temp-buffer
+          (devtools-sql--mark-buffer (devtools-test--conn 'local "app") 'local)
+          (should (eq (devtools-sql-command-profile) 'prod)))
+        (oset transient-current-prefix scope nil)
+        (should-not (devtools-menu--chosen-environment))
+        (oset transient-current-prefix scope 'gone)
+        (should-not (devtools-menu--chosen-environment))))
     ;; The label says which environment applies when it is not set.
     (should (string-match-p "(default local)" (devtools-menu--environment-description)))
     (with-temp-buffer

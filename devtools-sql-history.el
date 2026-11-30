@@ -7,7 +7,7 @@
 ;; the newest `devtools-sql-history-size' entries.  It holds the queries'
 ;; text, so it is readable by you only.
 ;;
-;; M-x devtools-sql-history (C-c d h) lists them, newest first:
+;; M-x devtools-sql-history (C-c d p h) lists them, newest first:
 ;;
 ;;   n/p  next/previous entry, shown if v shows one
 ;;   RET  go to the query in its file     v  show the whole entry

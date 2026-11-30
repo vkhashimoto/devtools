@@ -19,7 +19,7 @@ Add to `config.org` *after* the magit section (it needs `transient`):
   (devtools-mode 1))
 ```
 
-The psql REPL (`C-c d p`) needs `psql` where Emacs can find it: add
+The psql REPL (`C-c d p p`) needs `psql` where Emacs can find it: add
 `postgresql` to your NixOS/home-manager packages, or run commands from a buffer
 whose `.envrc` provides it (this repo's `.envrc` loads the flake's dev shell,
 after `direnv allow`).  Everything else goes through devtools-server.
@@ -53,38 +53,54 @@ The `app` database has `orders`, the `customers` they refer to and the
 both ways.  Running `start` again adds whatever is missing, so an existing demo
 database gets the newer tables too.
 
-Then in Emacs: `C-c d q`, pick `app`, write a query and press `C-c C-c`.
+Then in Emacs: `C-c d p q`, pick `app`, write a query and press `C-c C-c`.
 The rows show up as an aligned table in `*SQL Result: local/app*`.
 
 ## Keys
 
-| Key       | Action                                            |
-|-----------|---------------------------------------------------|
-| `C-c d e` | Switch environment (menu stays open)              |
-| `C-c d -e` | Environment for the next command only            |
-| `C-c d p` | psql REPL for a connection                        |
-| `C-c d q` | Default query file of a datasource                |
-| `C-c d n` | Named query file of a datasource (new or existing) |
-| `C-c d f` | Find a query file of the environment by name or description |
-| `C-c d F` | Find a query file of any environment |
-| `C-c d s` | Find a query of the environment by its `--#` description |
-| `C-c d S` | Find a query of any environment by its description |
-| `C-c d h` | History of queries and exports (see [History](#history)) |
-| `C-c d r` | Default request file of an HTTP API (see [HTTP](#http)) |
-| `C-c d R` | Named request file of an HTTP API (new or existing) |
+The menu has the environment at the top and a submenu per module.
 
-In a query file, a psql REPL or a result buffer, `p`, `q`, `n`, `f` and `s` use
-that buffer's environment rather than the current one, and `p`, `q` and `n`
-offer its datasource as the default (`RET` picks it).
+| Key        | Action                                            |
+|------------|---------------------------------------------------|
+| `C-c d e`  | Switch environment (menu stays open)              |
+| `C-c d -e` | Environment for the next command only             |
+| `C-c d p`  | Postgres submenu                                  |
+| `C-c d h`  | HTTP submenu                                      |
+
+Postgres:
+
+| Key         | Action                                            |
+|-------------|---------------------------------------------------|
+| `C-c d p p` | psql REPL for a connection                        |
+| `C-c d p q` | Default query file of a datasource                |
+| `C-c d p n` | Named query file of a datasource (new or existing) |
+| `C-c d p f` | Find a query file of the environment by name or description |
+| `C-c d p F` | Find a query file of any environment |
+| `C-c d p s` | Find a query of the environment by its `--#` description |
+| `C-c d p S` | Find a query of any environment by its description |
+| `C-c d p h` | History of queries and exports (see [History](#history)) |
+
+HTTP (see [HTTP](#http)):
+
+| Key         | Action                                            |
+|-------------|---------------------------------------------------|
+| `C-c d h q` | Default request file of an HTTP API               |
+| `C-c d h n` | Named request file of an HTTP API (new or existing) |
+
+In a query file, a psql REPL or a result buffer, Postgres' `p`, `q`, `n`, `f`
+and `s` use that buffer's environment rather than the current one, and `p`,
+`q` and `n` offer its datasource as the default (`RET` picks it).
 
 To use another environment for one command without switching, set `-e` in
-the menu first: `C-c d -e local RET f` finds files in `local` while the
-current environment stays as it is.  The menu shows which environment
-applies (`For this command (default local)`, or `For this command: local`
-once set), and `-e` is unset again the next time the menu opens.
+the menu first, then pick the command in a submenu: `C-c d -e local RET p f`
+finds files in `local` while the current environment stays as it is.  The
+menu shows which environment applies (`For this command (default local)`, or
+`For this command: local` once set), so does the submenu's heading
+(`Postgres  environment: local   for this command (-e)`), and `-e` is unset
+again the next time the menu opens.
 
 A prefix argument typed before `C-c d` does not reach the command you pick; type
-it inside the menu instead (`C-c d C-u q` is the same as `C-c d n`).
+it inside the submenu instead (`C-c d p C-u q` is the same as `C-c d p n`).
 
 Each datasource (an entry under `:postgres`) has a default query file,
 `<environment>/<datasource>.sql`, and as many named ones as you like,
@@ -93,8 +109,8 @@ Each datasource (an entry under `:postgres`) has a default query file,
 result buffer (`*SQL Result: prod/app*`, `*SQL Result: prod/app/cleanup*`).
 
 A file's **description** is its first line when that is a comment.  A new named
-file (`C-c d n`) asks for one and writes it there (`-- Monthly revenue by customer`); edit
-that line to change it.  `C-c d f` lists the files with their descriptions,
+file (`C-c d p n`) asks for one and writes it there (`-- Monthly revenue by customer`); edit
+that line to change it.  `C-c d p f` lists the files with their descriptions,
 so any word of either finds a file.  Every datasource's default file is
 listed, even before it exists:
 
@@ -113,7 +129,7 @@ the line above it:
 select * from invoices where paid = false and issued >= date_trunc('month', now());
 ```
 
-`C-c d s` lists the described queries of the environment's files (`C-c d S`: of
+`C-c d p s` lists the described queries of the environment's files (`C-c d p S`: of
 every environment) with where they are, so any word of either finds a query,
 and goes to it.  Open files are read as they are, unsaved changes included.  A
 `--#` first line describes its query, not the file.
@@ -559,7 +575,7 @@ With `devtools-mode` on, every query run (`C-c C-c`, `g`,
 `devtools-sql-run-string`) and every export is recorded: when, where (environment,
 datasource, query file and line, session or pool), how long, its timeout, how
 many rows, the statements' command tags or the error, the query itself and, for exports, the
-format, file and table.  `C-c d h` lists them, newest first, in `*SQL History*`:
+format, file and table.  `C-c d p h` lists them, newest first, in `*SQL History*`:
 
 | Key   | Action                                                              |
 |-------|---------------------------------------------------------------------|
@@ -617,8 +633,8 @@ An environment lists its APIs under `:http`, next to `:postgres`:
   machine api.staging.internal login token password eyJhbGciOi…
   ```
 
-`C-c d r` opens an API's default request file, `<environment>/<api>.http`, and
-`C-c d R` a named one, `<environment>/<api>/<name>.http` (asking for a
+`C-c d h q` opens an API's default request file, `<environment>/<api>.http`, and
+`C-c d h n` a named one, `<environment>/<api>/<name>.http` (asking for a
 description, its first line `# …`, when new), under
 `devtools-http-request-directory`.  Each file has its own response buffer
 (`*HTTP Response: staging/api*`, `*HTTP Response: staging/api/orders*`).

@@ -4,11 +4,16 @@
 
 ;; One entry point for every devtools command.  Bind `devtools-menu' to
 ;; a key of your choice; add or rebind entries with `transient-append-suffix'
-;; and friends.  A prefix argument typed before the menu key does not reach
-;; the commands; type it in the menu (C-u before the entry's key) instead.
+;; and friends.  Each module has a submenu of its own: p for Postgres
+;; (`devtools-menu-postgres'), h for HTTP (`devtools-menu-http'), so that
+;; C-c d p q opens a query file and C-c d h q a request file.
+;;
+;; A prefix argument typed before the menu key does not reach the
+;; commands; type it in the submenu (C-u before the entry's key) instead.
 ;;
 ;; The -e option picks an environment for the next command only, leaving
-;; the current environment as it is.
+;; the current environment as it is.  Set it in the top menu; it carries
+;; into the submenu, whose heading says which environment applies.
 
 ;;; Code:
 
@@ -52,16 +57,60 @@ PROMPT, INITIAL-INPUT and HISTORY are passed to `completing-read'."
   :argument "--environment="
   :reader #'devtools-menu--read-environment)
 
+(defconst devtools-menu--submenus '(devtools-menu-postgres devtools-menu-http)
+  "Module submenus of `devtools-menu', which carry its -e into their commands.")
+
+(defun devtools-menu--valid-environment (profile)
+  "Return PROFILE, a symbol or name, if it is an environment, else nil."
+  (when-let* ((profile (if (stringp profile) (intern profile) profile))
+              ((assq profile devtools-profiles)))
+    profile))
+
 (defun devtools-menu--chosen-environment ()
-  "Return the environment set with -e for the running menu command, or nil."
-  (when (eq transient-current-command 'devtools-menu)
-    (when-let* ((value (transient-arg-value "--environment="
-                                            (transient-args 'devtools-menu)))
-                (profile (intern value))
-                ((assq profile devtools-profiles)))
-      profile)))
+  "Return the environment set with -e for the running menu command, or nil.
+In a submenu, that is the -e set in `devtools-menu' before entering it."
+  (devtools-menu--valid-environment
+   (cond ((eq transient-current-command 'devtools-menu)
+          (transient-arg-value "--environment=" (transient-args 'devtools-menu)))
+         ((memq transient-current-command devtools-menu--submenus)
+          (oref transient-current-prefix scope)))))
 
 (setq devtools-sql-command-profile-function #'devtools-menu--chosen-environment)
+
+(defun devtools-menu--setup-submenu (submenu)
+  "Show SUBMENU, carrying the -e of `devtools-menu' into it as its scope."
+  (transient-setup submenu nil nil :scope (devtools-menu--chosen-environment)))
+
+(defun devtools-menu--submenu-title (module)
+  "Heading of the MODULE submenu with the environment its commands use."
+  (let ((chosen (devtools-menu--valid-environment (transient-scope))))
+    (concat module "  environment:"
+            (devtools-profile-label (or chosen (devtools-menu--default-environment)))
+            (and chosen (propertize "  for this command (-e)" 'face 'shadow)))))
+
+;;;###autoload (autoload 'devtools-menu-postgres "devtools-menu" nil t)
+(transient-define-prefix devtools-menu-postgres ()
+  "Postgres commands; the -e of `devtools-menu' applies to them."
+  [:description (lambda () (devtools-menu--submenu-title "Postgres"))
+   ("p" "REPL" devtools-sql-connect)
+   ("q" "Query file" devtools-sql-query)
+   ("n" "Named query file" devtools-sql-query-named)
+   ("f" "Find query file" devtools-sql-find-file)
+   ("F" "Find in all environments" devtools-sql-find-file-everywhere)
+   ("s" "Find query by description" devtools-sql-find-query)
+   ("S" "Find query in all environments" devtools-sql-find-query-everywhere)
+   ("h" "History of queries and exports" devtools-sql-history)]
+  (interactive)
+  (devtools-menu--setup-submenu 'devtools-menu-postgres))
+
+;;;###autoload (autoload 'devtools-menu-http "devtools-menu" nil t)
+(transient-define-prefix devtools-menu-http ()
+  "HTTP commands; the -e of `devtools-menu' applies to them."
+  [:description (lambda () (devtools-menu--submenu-title "HTTP"))
+   ("q" "Request file" devtools-http-request)
+   ("n" "Named request file" devtools-http-request-named)]
+  (interactive)
+  (devtools-menu--setup-submenu 'devtools-menu-http))
 
 ;;;###autoload (autoload 'devtools-menu "devtools-menu" nil t)
 (transient-define-prefix devtools-menu ()
@@ -70,18 +119,9 @@ PROMPT, INITIAL-INPUT and HISTORY are passed to `completing-read'."
    ["Environment"
     ("e" "Switch" devtools-switch-profile :transient t)
     ("-e" devtools-menu--environment)]
-   ["Postgres"
-    ("p" "REPL" devtools-sql-connect)
-    ("q" "Query file" devtools-sql-query)
-    ("n" "Named query file" devtools-sql-query-named)
-    ("f" "Find query file" devtools-sql-find-file)
-    ("F" "Find in all environments" devtools-sql-find-file-everywhere)
-    ("s" "Find query by description" devtools-sql-find-query)
-    ("S" "Find query in all environments" devtools-sql-find-query-everywhere)
-    ("h" "History of queries and exports" devtools-sql-history)]
-   ["HTTP"
-    ("r" "Request file" devtools-http-request)
-    ("R" "Named request file" devtools-http-request-named)]])
+   ["Modules"
+    ("p" "Postgres" devtools-menu-postgres)
+    ("h" "HTTP" devtools-menu-http)]])
 
 (provide 'devtools-menu)
 ;;; devtools-menu.el ends here

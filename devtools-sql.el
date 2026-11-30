@@ -540,13 +540,16 @@ none) :commands (command tags) :error (its message, on failure)
 for an export, :export, a plist (:format :file :table).  When the
 query as written in its file differs from SQL (parameters replaced,
 see `devtools-sql-resolve-query'), :file-sql has it, from LOCATION's
-:text."
+:text; when the query has a --# line, :description has its text, from
+LOCATION's :description."
   (append (list :time started :profile profile :connection (plist-get conn :name)
                 :name name :file (plist-get location :file) :line (plist-get location :line)
                 :sql sql :target target
                 :elapsed (and target (- (float-time) started)))
           (when-let* ((text (plist-get location :text)))
             (list :file-sql text))
+          (when-let* ((description (plist-get location :description)))
+            (list :description description))
           (cl-loop for (key value) on props by #'cddr
                    unless (and (eq key :timeout) (null value))
                    append (list key value))))
@@ -1283,16 +1286,23 @@ it asks for the timeout, offering the one that would apply (see
   "Return where the query from START is in this buffer's file, or nil.
 That is a plist (:file :line :marker), its first line skipping blanks.
 Given END and QUERY, the text that runs, it has :text too, the text
-between START and END, when that differs from QUERY."
+between START and END, when that differs from QUERY.  When that first
+line is a --# DESCRIPTION line, it has :description, DESCRIPTION."
   (when buffer-file-name
-    (let ((query-start (save-excursion (goto-char start)
-                                       (skip-chars-forward " \t\n")
-                                       (point)))
-          (text (and end (string-trim (buffer-substring-no-properties start end)))))
+    (let* ((query-start (save-excursion (goto-char start)
+                                        (skip-chars-forward " \t\n")
+                                        (point)))
+           (text (and end (string-trim (buffer-substring-no-properties start end))))
+           (description (save-excursion
+                          (goto-char query-start)
+                          (and (looking-at devtools-sql--query-marker-regexp)
+                               (not (string-empty-p (match-string 1)))
+                               (match-string-no-properties 1)))))
       (append (list :file buffer-file-name
                     :line (line-number-at-pos query-start)
                     :marker (copy-marker query-start))
-              (and text (not (equal text query)) (list :text text))))))
+              (and text (not (equal text query)) (list :text text))
+              (and description (list :description description))))))
 
 (defun devtools-sql-run-string (query &optional other)
   "Run QUERY and show its rows.

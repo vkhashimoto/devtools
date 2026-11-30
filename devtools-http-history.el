@@ -200,13 +200,8 @@ It is appended to the file, which is trimmed to the newest
                   (if size (devtools-http-response--size-text size) "")
                   (if elapsed (format "%.2f" elapsed) "")
                   (devtools-http-history--result entry)
+                  (or (plist-get entry :description) "")
                   (devtools-http-history--request-line entry)))))
-
-(defun devtools-http-history--description (entry)
-  "Return the description of ENTRY's block, its ## line, or nil."
-  (when-let* ((text (plist-get entry :text))
-              ((string-match "\\`[ \t]*##+[ \t]*\\(.*?\\)[ \t]*$" text)))
-    (match-string 1 text)))
 
 (defun devtools-http-history-request-text (entry)
   "Return ENTRY's request as a block, from a ## line to a #! line.
@@ -221,8 +216,7 @@ of its API, it sends the same request."
                                        (plist-get template :settings))
                            (and typed `(("timeout" . ,(devtools-sql-format-timeout
                                                        (and (> typed 0) typed))))))))
-    (concat "##" (if-let* ((description (devtools-http-history--description entry))
-                           ((not (string-empty-p description))))
+    (concat "##" (if-let* ((description (plist-get entry :description)))
                      (concat " " description)
                    "")
             "\n"
@@ -235,10 +229,12 @@ of its API, it sends the same request."
             "#!\n")))
 
 (defun devtools-http-history--has-text-p (entry text)
-  "Return non-nil if ENTRY's request, block, URL or API has TEXT, case aside."
+  "Return non-nil if ENTRY's request, description, block, URL or API has TEXT.
+Case does not matter."
   (let ((text (downcase text)))
     (seq-some (lambda (haystack) (and haystack (string-search text (downcase haystack))))
               (list (devtools-http-history-request-text entry)
+                    (plist-get entry :description)
                     (plist-get entry :text)
                     (plist-get entry :url)
                     (devtools-http-history--api-label entry)))))
@@ -394,10 +390,11 @@ buffer goes to its block, while its file exists."
   "Insert the whole of ENTRY: where, when and how it was sent, and its request."
   (let ((field (lambda (label value)
                  (when value
-                   (insert (propertize (format "%-11s" label) 'font-lock-face 'bold)
+                   (insert (propertize (format "%-12s" label) 'font-lock-face 'bold)
                            value "\n")))))
     (funcall field "Time" (format-time-string "%Y-%m-%d %H:%M:%S" (plist-get entry :time)))
     (funcall field "API" (devtools-http-history--api-label entry))
+    (funcall field "Description" (plist-get entry :description))
     (funcall field "File" (when-let* ((file (plist-get entry :file)))
                             (format "%s:%s" (abbreviate-file-name file) (plist-get entry :line))))
     (funcall field "URL" (devtools-http-history--request-line entry))
@@ -612,6 +609,7 @@ Those that would not work now are faded and do nothing."
                                ("Size" 8 nil :right-align t)
                                ("Secs" 6 nil :right-align t)
                                ("Status" 6 t)
+                               ("Description" 28 t)
                                ("Request" 0 nil)]
         tabulated-list-padding 1
         truncate-lines t)

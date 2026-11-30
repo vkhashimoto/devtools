@@ -169,6 +169,12 @@ It is appended to the file, which is trimmed to the newest
   "Return SQL on one line."
   (replace-regexp-in-string "[ \t\n]+" " " (string-trim sql)))
 
+(defun devtools-sql-history--query-line (entry)
+  "Return ENTRY's query on one line, for the list.
+Its --# and --! lines are left out: the description has its own column."
+  (devtools-sql-history--one-line
+   (replace-regexp-in-string "^[ \t]*--[#!].*\n?" "" (plist-get entry :sql))))
+
 (defun devtools-sql-history--result (entry)
   "Return the outcome of ENTRY, short, for the list."
   (let ((export (plist-get entry :export)))
@@ -189,7 +195,8 @@ It is appended to the file, which is trimmed to the newest
                   (if rows (number-to-string rows) "")
                   (if elapsed (format "%.2f" elapsed) "")
                   (devtools-sql-history--result entry)
-                  (devtools-sql-history--one-line (plist-get entry :sql))))))
+                  (or (plist-get entry :description) "")
+                  (devtools-sql-history--query-line entry)))))
 
 ;;; The buffer
 
@@ -197,9 +204,11 @@ It is appended to the file, which is trimmed to the newest
   "Filters of the history buffer: plist (:text :profile :exports).")
 
 (defun devtools-sql-history--has-text-p (entry text)
-  "Return non-nil if ENTRY's query, datasource or exported file has TEXT.
+  "Return non-nil if ENTRY's query, description, datasource or export has TEXT.
 Case does not matter."
   (or (string-search (downcase text) (downcase (plist-get entry :sql)))
+      (when-let* ((description (plist-get entry :description)))
+        (string-search (downcase text) (downcase description)))
       (when-let* ((written (plist-get entry :file-sql)))
         (string-search (downcase text) (downcase written)))
       (string-search (downcase text)
@@ -306,7 +315,9 @@ Nil if it came from no file, or the file is gone."
   (when (plist-get entry :file)
     (append (list :file (plist-get entry :file) :line (plist-get entry :line))
             (when-let* ((written (plist-get entry :file-sql)))
-              (list :text written)))))
+              (list :text written))
+            (when-let* ((description (plist-get entry :description)))
+              (list :description description)))))
 
 (defun devtools-sql-history-visit (entry)
   "Go to the query of ENTRY in its file.
@@ -401,10 +412,11 @@ with the timeout it had."
   (let ((export (plist-get entry :export))
         (field (lambda (label value)
                  (when value
-                   (insert (propertize (format "%-11s" label) 'font-lock-face 'bold)
+                   (insert (propertize (format "%-12s" label) 'font-lock-face 'bold)
                            value "\n")))))
     (funcall field "Time" (format-time-string "%Y-%m-%d %H:%M:%S" (plist-get entry :time)))
     (funcall field "Datasource" (devtools-sql-history--datasource entry))
+    (funcall field "Description" (plist-get entry :description))
     (funcall field "File" (when-let* ((file (plist-get entry :file)))
                             (format "%s:%s" (abbreviate-file-name file) (plist-get entry :line))))
     (funcall field "Ran on" (pcase (plist-get entry :target)
@@ -610,6 +622,7 @@ Empty TEXT removes this filter."
                                ("Rows" 7 nil :right-align t)
                                ("Secs" 6 nil :right-align t)
                                ("Result" 12 t)
+                               ("Description" 28 t)
                                ("Query" 0 nil)]
         tabulated-list-padding 1
         truncate-lines t)

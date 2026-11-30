@@ -59,8 +59,9 @@
                               'face (devtools-profile-face (plist-get entry :profile)))
                   (if elapsed (format "%.2f" elapsed) "")
                   (if sql (devtools-sql-history--result entry) (devtools-http-history--result entry))
+                  (or (plist-get entry :description) "")
                   (if sql
-                      (devtools-sql-history--one-line (plist-get entry :sql))
+                      (devtools-sql-history--query-line entry)
                     (devtools-http-history--request-line entry))))))
 
 ;;; The buffer
@@ -388,6 +389,7 @@ Those that would not work now are faded and do nothing."
                                ("Source" 22 t)
                                ("Secs" 6 nil :right-align t)
                                ("Result" 12 t)
+                               ("Description" 28 t)
                                ("Query or request" 0 nil)]
         tabulated-list-padding 1
         truncate-lines t)

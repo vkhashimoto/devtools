@@ -729,7 +729,8 @@ yet, a plist:
   :headers     the request's own headers, (NAME . VALUE)
   :body        the body, or nil
   :settings    the #@@ settings in force, (NAME . VALUE)
-  :parameters  the parameters, (NAME . VALUE).
+  :parameters  the parameters, (NAME . VALUE)
+  :description the text of its ## line, or nil if empty.
 `devtools-http-evaluate-request' makes it a request ready to send,
 each time it is sent, see `devtools-http-execute'; nothing in it comes
 from a function or from auth-source, so it can be kept.
@@ -767,7 +768,12 @@ setting is unknown or a call is not one."
                 :body (and (plist-get block :body)
                            (devtools-http--template-text (plist-get block :body) values "the body"))
                 :settings settings
-                :parameters values)))
+                :parameters values
+                :description (save-excursion
+                               (goto-char start)
+                               (and (looking-at devtools-http--block-start-regexp)
+                                    (not (string-empty-p (match-string 1)))
+                                    (match-string-no-properties 1))))))
     (when devtools-http--missing
       (devtools-http--missing-parameters (reverse devtools-http--missing)))
     template))
@@ -1418,9 +1424,10 @@ left out when nil) :elapsed (seconds since STARTED) :template
 \(REQUEST's template, see `devtools-http-request-template'), then
 PROPS, those that are not nil: :status and :size (the response's
 status and body size in bytes), :error (its message, on failure) and
-:resent (the status it was sent again after).  No value made by a
-function call or found in auth-source is in it: the template keeps
-its calls as written, and only the request's own headers."
+:resent (the status it was sent again after), and :description (the
+text of the block's ## line, if any).  No value made by a function
+call or found in auth-source is in it: the template keeps its calls as
+written, and only the request's own headers."
   (let ((template (plist-get request :template)))
     (append (list :time started :profile profile :api (plist-get api :name) :name name
                   :file (plist-get location :file) :line (plist-get location :line)
@@ -1432,7 +1439,9 @@ its calls as written, and only the request's own headers."
             (list :elapsed (- (float-time) started)
                   :template template)
             (cl-loop for (key value) on props by #'cddr
-                     when value append (list key value)))))
+                     when value append (list key value))
+            (when-let* ((description (plist-get template :description)))
+              (list :description description)))))
 
 (defun devtools-http-execute (api profile template &optional source location)
   "Send the request TEMPLATE to API in PROFILE and show the response.

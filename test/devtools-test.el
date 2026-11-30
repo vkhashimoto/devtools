@@ -1651,6 +1651,25 @@
   (append props (list :time 1764400000.0 :profile 'local :connection "app" :sql sql
                       :target 'pool :elapsed 0.25 :rows 3 :commands '("SELECT 3"))))
 
+(ert-deftest devtools-test-history-description ()
+  ;; A query's --# line is its description, in its location and its entry.
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "devtools-description.sql" temporary-file-directory))
+    (insert "--# Unpaid invoices\nselect 1\n--!\n\nselect 2;\n\n--#\nselect 3;\n")
+    (let ((location (devtools-sql--query-location (point-min) 31 "select 1")))
+      (should (equal (plist-get location :description) "Unpaid invoices"))
+      (should (equal (plist-get (devtools-sql-run-entry '(:name "app") 'local nil location
+                                                        "select 1" 'pool (float-time))
+                                :description)
+                     "Unpaid invoices")))
+    (should-not (plist-member (devtools-sql--query-location 33 42) :description))
+    ;; An empty --# line describes nothing.
+    (should-not (plist-member (devtools-sql--query-location 44 (point-max)) :description))
+    (should-not (plist-member (devtools-sql-run-entry '(:name "app") 'local nil nil "select 1" 'pool
+                                                      (float-time))
+                              :description))
+    (set-buffer-modified-p nil)))
+
 (ert-deftest devtools-test-history-file ()
   (devtools-test--with-history
     (let ((devtools-sql-history-size 3))
@@ -1704,18 +1723,20 @@
       (devtools-sql-history-add (devtools-test--entry "select id\n  from orders"))
       (devtools-sql-history-add (devtools-test--entry "delete from orders" :profile 'prod
                                                       :error "permission denied"))
-      (devtools-sql-history-add (devtools-test--entry "select * from users" :name "report"
+      ;; Described: its --# line has a column of its own.
+      (devtools-sql-history-add (devtools-test--entry "--# Users report\nselect * from users"
+                                                      :name "report" :description "Users report"
                                                       :export '(:format "sql" :file "/tmp/u.sql")))
       (save-window-excursion (devtools-sql-history))
       (with-current-buffer "*SQL History*"
         (let ((rows (lambda ()
                       (mapcar (lambda (row) (append (cadr row) nil)) tabulated-list-entries))))
           (should (equal (mapcar (lambda (row) (list (nth 1 row) (substring-no-properties (nth 4 row))
-                                                     (nth 5 row)))
+                                                     (nth 5 row) (nth 6 row)))
                                  (funcall rows))
-                         '(("local/app/report" "→ sql" "select * from users")
-                           ("prod/app" "error" "delete from orders")
-                           ("local/app" "SELECT 3" "select id from orders"))))
+                         '(("local/app/report" "→ sql" "Users report" "select * from users")
+                           ("prod/app" "error" "" "delete from orders")
+                           ("local/app" "SELECT 3" "" "select id from orders"))))
           (should (eq (get-text-property 0 'face (nth 1 (nth 1 (funcall rows))))
                       'devtools-production))
           (devtools-sql-history-filter-text "ORDERS")
@@ -1725,7 +1746,7 @@
           (should (equal mode-line-process " [text \"ORDERS\", local]"))
           (devtools-sql-history-clear-filters)
           (devtools-sql-history-filter-exports)
-          (should (equal (nth 5 (car (funcall rows))) "select * from users"))
+          (should (equal (nth 6 (car (funcall rows))) "select * from users"))
           (devtools-sql-history-clear-filters)
           ;; Delete the entry at point, from the file too, once confirmed.
           (goto-char (point-min))
@@ -1743,7 +1764,7 @@
           (let ((kill-ring nil))
             (goto-char (point-min))
             (devtools-sql-history-copy (tabulated-list-get-id))
-            (should (equal (car kill-ring) "select * from users"))))))))
+            (should (equal (car kill-ring) "--# Users report\nselect * from users"))))))))
 
 (ert-deftest devtools-test-history-entry-navigation ()
   (devtools-test--with-history

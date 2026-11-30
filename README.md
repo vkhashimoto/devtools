@@ -574,8 +574,10 @@ session or pool, and only if `g` could run it (`devtools-sql-result-allow-rerun`
 With `devtools-mode` on, every query run (`C-c C-c`, `g`,
 `devtools-sql-run-string`) and every export is recorded: when, where (environment,
 datasource, query file and line, session or pool), how long, its timeout, how
-many rows, the statements' command tags or the error, the query itself and, for exports, the
-format, file and table.  `C-c d p h` lists them, newest first, in `*SQL History*`:
+many rows, the statements' command tags or the error, the query itself, its
+description (its `--#` line, if any) and, for exports, the format, file and table.
+`C-c d p h` lists them, newest first, in `*SQL History*`, the description in a
+column of its own, before the query (which leaves its `--#` and `--!` lines out):
 
 | Key   | Action                                                              |
 |-------|---------------------------------------------------------------------|
@@ -617,8 +619,9 @@ History*`:
 | HTTP requests                | `devtools-http-history` | `*HTTP History*`     |
 | Both, merged by time         | `devtools-history`      | `*Devtools History*` |
 
-The keys are the same in the three lists.  In the combined one, a Kind column
-says `SQL` or `HTTP`, and each key acts on the entry at point as its own list
+The keys are the same in the three lists, and so is the Description column, empty
+for a query or request without one (`s` finds descriptions too).  In the combined
+one, a Kind column says `SQL` or `HTTP`, and each key acts on the entry at point as its own list
 would: `RET` goes to the query or the request, `r` runs the query or sends the
 request again, `w` copies either, `k` deletes it from its own history.  `o`, `e`
 (and the `x` filter) are about exports of queries: on a request, `?` shows them
@@ -953,13 +956,15 @@ functions file you trust.
 With `devtools-mode` on, every request sent (`C-c C-c`, `C-c C-t`, `g` in a
 response buffer, `r` in the history) is recorded when it ends, answered or
 failed: when, where (environment, API, request file, the line of its `##` and its
-block as written), the method and URL, the status, size and time taken or the
-error, its timeout, and the request itself as a **template**: parameters
+block as written), its description (the text of its `##` line), the method and
+URL, the status, size and time taken or the error, its timeout, and the request
+itself as a **template**: parameters
 replaced by the values they had, function calls kept as written,
 `{{(my-oauth-token "acme")}}`.  A request that `#@@ resend = true` sends once
 more is an entry of its own, saying `Resent after 401` in `v`.  A request whose
 calls fail is not sent, so not recorded.  `M-x devtools-http-history` lists them,
-newest first, in `*HTTP History*`:
+newest first, in `*HTTP History*`, the description in a column of its own, before
+the request:
 
 | Key   | Action                                                              |
 |-------|---------------------------------------------------------------------|

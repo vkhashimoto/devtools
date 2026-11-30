@@ -112,10 +112,30 @@
 
 ;;; Entries
 
+(ert-deftest devtools-request-history-test-description ()
+  ;; A block's ## line is its description, in its template and its entry.
+  (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+    (devtools-http-test--with-file "## Create an order\nPOST /orders\n#!\n\n##\nGET /x\n#!\n"
+      (devtools-http-test--goto "POST")
+      (let ((template (apply #'devtools-http-request-template (devtools-http--block-bounds))))
+        (should (equal (plist-get template :description) "Create an order"))
+        (should (equal (plist-get (devtools-http-send-entry '(:name "api") 'local nil nil
+                                                            (list :template template) (float-time))
+                                  :description)
+                       "Create an order")))
+      ;; An empty ## line describes nothing.
+      (devtools-http-test--goto "GET /x")
+      (let ((template (apply #'devtools-http-request-template (devtools-http--block-bounds))))
+        (should-not (plist-get template :description))
+        (should-not (plist-member (devtools-http-send-entry '(:name "api") 'local nil nil
+                                                            (list :template template) (float-time))
+                                  :description))))))
+
 (ert-deftest devtools-request-history-test-request-text ()
   (let ((entry (devtools-request-history-test--entry
                 "/orders"
                 :text "## Create an order\n#@ customer = acme\nPOST /orders\n\n{}\n#!"
+                :description "Create an order"
                 :template '(:method "POST" :url "/orders?c={{(my-client)}}"
                             :headers (("Authorization" . "Bearer {{(my-token \"acme\")}}")
                                       ("Content-Type" . "application/json"))
@@ -159,13 +179,14 @@ Content-Type: application/json
                                   "/users" :time 1764400002.0 :profile 'prod :status nil :size nil
                                   :error "connection refused"))
       (devtools-http-history-add (devtools-request-history-test--entry
-                                  "/orders/7" :time 1764400003.0 :name "orders" :status 404))
+                                  "/orders/7" :time 1764400003.0 :name "orders" :status 404
+                                  :description "Order 7"))
       (save-window-excursion (devtools-http-history))
       (with-current-buffer "*HTTP History*"
         (should (equal (mapcar (lambda (row) (cdr row)) (devtools-request-history-test--rows))
-                       '(("local/api/orders" "120 B" "0.25" "404" "GET http://api.test/orders/7")
-                         ("prod/api" "" "0.25" "error" "GET http://api.test/users")
-                         ("local/api" "120 B" "0.25" "200" "GET http://api.test/orders"))))
+                       '(("local/api/orders" "120 B" "0.25" "404" "Order 7" "GET http://api.test/orders/7")
+                         ("prod/api" "" "0.25" "error" "" "GET http://api.test/users")
+                         ("local/api" "120 B" "0.25" "200" "" "GET http://api.test/orders"))))
         (should (eq (get-text-property 0 'face (aref (cadr (nth 1 tabulated-list-entries)) 1))
                     'devtools-production))
         (devtools-http-history-filter-text "ORDERS")
@@ -401,21 +422,23 @@ GET /slow
   (devtools-test--with-history
     (devtools-request-history-test--with-history
       (let ((devtools-profiles '((local) (prod))))
-        (devtools-sql-history-add (devtools-test--entry "select 1" :time 1764400001.0))
+        (devtools-sql-history-add (devtools-test--entry "--# One\nselect 1" :time 1764400001.0
+                                                        :description "One"))
         (devtools-http-history-add (devtools-request-history-test--entry "/a" :time 1764400002.0))
         (devtools-sql-history-add (devtools-test--entry "select * from users" :time 1764400003.0
                                                         :profile 'prod
                                                         :export '(:format "csv" :file "/tmp/u.csv")))
         (devtools-http-history-add (devtools-request-history-test--entry "/b" :time 1764400004.0
-                                                                         :file "/tmp/b.http" :line 1))
+                                                                         :file "/tmp/b.http" :line 1
+                                                                         :description "B"))
         (save-window-excursion (devtools-history))
         (with-current-buffer "*Devtools History*"
           ;; Merged by time, newest first, a Kind column saying which.
           (should (equal (mapcar #'cdr (devtools-request-history-test--rows))
-                         '(("HTTP" "local/api" "0.25" "200" "GET http://api.test/b")
-                           ("SQL" "prod/app" "0.25" "→ csv" "select * from users")
-                           ("HTTP" "local/api" "0.25" "200" "GET http://api.test/a")
-                           ("SQL" "local/app" "0.25" "SELECT 3" "select 1"))))
+                         '(("HTTP" "local/api" "0.25" "200" "B" "GET http://api.test/b")
+                           ("SQL" "prod/app" "0.25" "→ csv" "" "select * from users")
+                           ("HTTP" "local/api" "0.25" "200" "" "GET http://api.test/a")
+                           ("SQL" "local/app" "0.25" "SELECT 3" "One" "select 1"))))
           ;; Each key acts as the row's own history does.
           (let (called)
             (cl-letf (((symbol-function 'devtools-sql-history-run) (lambda (e) (push (list 'sql e) called)))
@@ -435,7 +458,7 @@ GET /slow
           (let ((kill-ring nil))
             (goto-char (point-min))
             (devtools-history-copy (tabulated-list-get-id))
-            (should (equal (car kill-ring) "##\nGET /b\n#!\n"))
+            (should (equal (car kill-ring) "## B\nGET /b\n#!\n"))
             (forward-line 1)
             (devtools-history-copy (tabulated-list-get-id))
             (should (equal (car kill-ring) "select * from users")))
@@ -476,7 +499,7 @@ GET /slow
               (should (string-match-p "^Datasource +prod/app$" (buffer-string)))
               (should (string-match-p "^Export +csv to /tmp/u.csv" (buffer-string)))
               (devtools-history-entry-next 2)
-              (should (equal (plist-get devtools-history--shown :sql) "select 1"))
+              (should (equal (plist-get devtools-history--shown :sql) "--# One\nselect 1"))
               (should-error (devtools-history-entry-next) :type 'user-error)
               (devtools-history-entry-previous)
               (should (equal (plist-get devtools-history--shown :url) "http://api.test/a"))))

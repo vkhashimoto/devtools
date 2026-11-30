@@ -29,10 +29,12 @@ An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
                :auth bearer or basic (credentials from auth-source,
                by the URL's host), :auth-login (the login of the
                auth-source entry to use, else the first for the
-               host), :insecure (skip TLS checks) and
-               :request-timeout.  #@@ base-url, auth, auth-login,
-               insecure and timeout lines in a request file override
-               them.
+               host), :insecure (skip TLS checks),
+               :request-timeout, and :values, a plist of what the
+               functions of request files read per environment, see
+               `devtools-http-value'.  #@@ base-url, auth,
+               auth-login, insecure and timeout lines in a request
+               file override them.
   :request-timeout
                how long an HTTP request may take, as :statement-timeout
                below; an API's own :request-timeout overrides it, and a

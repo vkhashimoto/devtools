@@ -40,9 +40,12 @@
 ;; {{(FN ARG ...)}}, in a request or a setting's value, calls an Elisp
 ;; function each time the request is sent, see
 ;; `devtools-http-execute': the request is kept as a template, its
-;; parameters replaced and its calls not made yet.  Functions read the
-;; request with `devtools-http-parameter', `devtools-http-setting' and
-;; `devtools-http-context', send requests of their own with
+;; parameters replaced and its calls not made yet.  Functions live in
+;; functions.el, shared by every environment and loaded when it changed
+;; (`devtools-http-functions-file').  They read the request with
+;; `devtools-http-parameter', `devtools-http-setting' and
+;; `devtools-http-context', what differs per environment from the APIs'
+;; :values with `devtools-http-value', send requests of their own with
 ;; `devtools-http-fetch', and keep their values with
 ;; `devtools-http-cached'; a request whose response matches its #@@
 ;; invalidate-on drops the cached values it used, and with #@@ resend
@@ -770,11 +773,42 @@ setting is unknown or a call is not one."
 
 (defcustom devtools-http-functions
   '((authinfo . devtools-http-authinfo)
-    (setting . devtools-http--setting-function))
+    (setting . devtools-http--setting-function)
+    (value . devtools-http--value-function))
   "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
 A call looks NAME up here first, then calls the Elisp function NAME."
   :type '(alist :key-type symbol :value-type function)
   :group 'devtools)
+
+(defcustom devtools-http-functions-file nil
+  "File of Elisp functions for {{(...)}}, loaded before they are called.
+It is shared by every environment: a function reads what differs per
+environment with `devtools-http-value'.  Nil means functions.el in
+`devtools-http-request-directory'.  It is loaded when a call needs a
+function, the first time and again whenever it changed; a missing file
+is no error.  It runs as any Elisp you load: only use one you trust."
+  :type '(choice (const :tag "functions.el in the request directory" nil) file)
+  :group 'devtools)
+
+(defvar devtools-http--functions-loaded nil
+  "The functions file loaded, as (FILE . MODIFICATION-TIME), or nil.")
+
+(defun devtools-http--functions-file ()
+  "Return the file `devtools-http-functions-file' names."
+  (expand-file-name (or devtools-http-functions-file
+                        (expand-file-name "functions.el" devtools-http-request-directory))))
+
+(defun devtools-http--load-functions ()
+  "Load the functions file if it exists and changed since it was loaded.
+Signal a `user-error' if loading it fails."
+  (let* ((file (devtools-http--functions-file))
+         (time (file-attribute-modification-time (file-attributes file))))
+    (when (and time (not (equal devtools-http--functions-loaded (cons file time))))
+      (condition-case err
+          (load file nil t t)
+        (error (user-error "Loading %s failed: %s" (abbreviate-file-name file)
+                           (error-message-string err))))
+      (setq devtools-http--functions-loaded (cons file time)))))
 
 (defvar devtools-http-context nil
   "The request whose {{(...)}} calls are being made, for the functions called.
@@ -789,9 +823,9 @@ A plist:
                `devtools-http-evaluate-request' puts them in the
                request; nil while they are made
   :template    the request's template, see `devtools-http-request-template'.
-`devtools-http-parameter' and `devtools-http-setting' read parameters
-and settings so that `devtools-http-cached' knows what a value depends
-on.")
+`devtools-http-parameter', `devtools-http-setting' and
+`devtools-http-value' read parameters, settings and the APIs' :values
+so that `devtools-http-cached' knows what a value depends on.")
 
 (cl-defstruct (devtools-http--state (:constructor devtools-http--make-state)
                                     (:copier nil))
@@ -880,6 +914,58 @@ Signal a `user-error' if it has no value."
   (or (devtools-http-setting name)
       (user-error "The setting %s has no value for this request" name)))
 
+(defun devtools-http--value-key (name)
+  "Return NAME, a keyword, symbol or string, as a keyword of :values."
+  (let ((text (format "%s" name)))
+    (intern (if (string-prefix-p ":" text) text (concat ":" text)))))
+
+(defun devtools-http--value-api (api-name)
+  "Return the API named API-NAME of the request being made's environment.
+Without API-NAME, the request's own API.  Both as the profiles define
+them now; signal a `user-error' if there is no such API."
+  (let ((profile (devtools-http--state-profile devtools-http--state)))
+    (if (null api-name)
+        (devtools-http--state-api devtools-http--state)
+      (or (seq-find (lambda (api) (equal (plist-get api :name) (format "%s" api-name)))
+                    (plist-get (cdr (assq profile devtools-profiles)) :http))
+          (user-error "No API `%s' in %s" api-name profile)))))
+
+(defun devtools-http--value (key api)
+  "Return the value of KEY, a keyword, in the :values of API, or nil."
+  (plist-get (plist-get api :values) key))
+
+(defun devtools-http-value (name &optional api)
+  "Return the value NAME in the :values of an API, for the request being made.
+For functions called by {{(...)}}, to read what differs per
+environment:
+
+  (:name \"api\" :base-url \"https://api.staging.internal\"
+   :values (:token-url \"https://auth.staging.internal/token\"
+            :client-id \"devtools-staging\"))
+
+  (devtools-http-value :token-url)
+
+NAME is a keyword, a symbol or a string (:token-url, token-url,
+\"token-url\").  API is the name of the API, of the request's
+environment, whose :values to read; without it, the request's own API.
+Nil if it has no such value, or outside a request.  A value cached by
+`devtools-http-cached' is reused only while the values it read so are
+unchanged."
+  (when devtools-http--state
+    (let* ((key (devtools-http--value-key name))
+           (api (devtools-http--value-api api))
+           (value (devtools-http--value key api)))
+      (devtools-http--note-read 'value (cons (plist-get api :name) key) value)
+      value)))
+
+(defun devtools-http--value-function (name &optional api)
+  "Return the value NAME of API's :values: {{(value NAME [API])}}.
+See `devtools-http-value'; signal a `user-error' if it has none."
+  (or (devtools-http-value name api)
+      (user-error "No %s in the :values of %s/%s"
+                  (devtools-http--value-key name) (devtools-http--state-profile devtools-http--state)
+                  (plist-get (devtools-http--value-api api) :name))))
+
 (defun devtools-http--secret (host &optional port login)
   "Return the auth-source credentials for HOST, PORT and LOGIN, or nil.
 PORT and LOGIN narrow the search when given.  The result is a plist
@@ -912,7 +998,9 @@ the API's :auth does: {{(authinfo)}} in a header or the body.  Signal a
 (defun devtools-http--function (name where)
   "Return the function a call of NAME in WHERE calls.
 That is NAME's in `devtools-http-functions', else the Elisp function
-NAME; signal a `user-error' if there is neither."
+NAME, the functions file loaded first (see `devtools-http-functions-file');
+signal a `user-error' if there is neither."
+  (devtools-http--load-functions)
   (or (alist-get name devtools-http-functions)
       (and (fboundp name) name)
       (user-error "Unknown function `%s' in %s: not in `devtools-http-functions', nor an Elisp function"
@@ -1051,7 +1139,7 @@ Each is a list of entries, newest first, plists:
   :key      their key
   :value    the value
   :reads    what computing it read, (KIND NAME VALUE): KIND
-            `parameter' or `setting', see `devtools-http-parameter'
+            `parameter', `setting' or `value', see `devtools-http-parameter'
   :entries  the entries it used, of nested cached functions
   :expires  when it expires, as `float-time', or nil.")
 
@@ -1064,8 +1152,9 @@ Each is a list of entries, newest first, plists:
   "The `devtools-http--recording's of the values being computed, innermost first.")
 
 (defun devtools-http--note-read (kind name value)
-  "Note that the values being computed read VALUE of the KIND NAME."
-  (let ((read (list kind (downcase (format "%s" name)) value)))
+  "Note that the values being computed read VALUE of the KIND NAME.
+For KIND `value', NAME is (API-NAME . KEY)."
+  (let ((read (list kind (if (eq kind 'value) name (downcase (format "%s" name))) value)))
     (dolist (recording devtools-http--recordings)
       (cl-pushnew read (devtools-http--recording-reads recording) :test #'equal))))
 
@@ -1073,9 +1162,12 @@ Each is a list of entries, newest first, plists:
   "Return non-nil if what the cache ENTRY read still has the same values."
   (let ((devtools-http--recordings nil))
     (seq-every-p (pcase-lambda (`(,kind ,name ,value))
-                   (equal (if (eq kind 'parameter)
-                              (devtools-http--parameter-value name)
-                            (devtools-http--setting-text name))
+                   (equal (pcase kind
+                            ('parameter (devtools-http--parameter-value name))
+                            ('setting (devtools-http--setting-text name))
+                            ;; The API it was read from, which may be gone.
+                            ('value (when-let* ((api (ignore-errors (devtools-http--value-api (car name)))))
+                                      (devtools-http--value (cdr name) api))))
                           value))
                  (plist-get entry :reads))))
 
@@ -1143,9 +1235,10 @@ For functions called by {{(...)}}, such as one fetching a token:
 
 The arguments are those of the call of the function KEY under way, if
 KEY names one; a value is kept per KEY, environment and arguments, for
-SECONDS (nil: until dropped), and reused only while the
-parameters and settings BODY read (see `devtools-http-parameter' and
-`devtools-http-setting') still have the same values; else BODY is run
+SECONDS (nil: until dropped), and reused only while the parameters,
+settings and values BODY read (see `devtools-http-parameter',
+`devtools-http-setting' and `devtools-http-value') still have the same
+values; else BODY is run
 again, and that value kept too.  A nil value is not kept, nor is
 anything outside a request.
 

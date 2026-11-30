@@ -567,5 +567,97 @@ X-Value: {{(devtools-http-user-functions-test--flaky)}}
     (should-not (get-buffer response))
     (should-not devtools-http-user-functions-test--requests)))
 
+;;; Values per environment and the functions file
+
+(defconst devtools-http-user-functions-test--apis
+  '((:name "api" :base-url "http://api.test"
+     :values (:client-id "api-client" :token-url "http://auth.test/token"))
+    (:name "auth" :base-url "http://auth.test" :values (:client-id "auth-client")))
+  "Two APIs of an environment, with :values.")
+
+(ert-deftest devtools-http-user-functions-test-values ()
+  (devtools-http-test--with-profiles devtools-http-user-functions-test--apis
+    (devtools-http-test--with-file "## A
+GET /x
+X-Own: {{(value \"client-id\")}}
+X-Auth: {{(value client-id \"auth\")}}
+X-Url: {{(value :token-url)}}
+#!
+"
+      (devtools-http-test--goto "GET")
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (devtools-http-user-functions-test--header request "X-Own") "api-client"))
+        (should (equal (devtools-http-user-functions-test--header request "X-Auth") "auth-client"))
+        (should (equal (devtools-http-user-functions-test--header request "X-Url") "http://auth.test/token"))))
+    (pcase-dolist (`(,call . ,message)
+                   '(("(value \"client-id\" \"nope\")" . "No API `nope' in local")
+                     ("(value \"secret\")" . "No :secret in the :values of local/api")
+                     ("(value \"token-url\" \"auth\")" . "No :token-url in the :values of local/auth")))
+      (devtools-http-test--with-file (format "## A\nGET /x\nX: {{%s}}\n#!\n" call)
+        (should (string-match-p (regexp-quote (format-message message))
+                                (devtools-http-test--error #'devtools-http-test--resolve))))))
+  ;; Outside a request, nothing.
+  (should-not (devtools-http-value :client-id)))
+
+(defvar devtools-http-user-functions-test--computed 0
+  "How many times `devtools-http-user-functions-test--per-environment' computed its value.")
+
+(defun devtools-http-user-functions-test--per-environment ()
+  "A cached value made from the API's :values, as a token would be."
+  (devtools-http-cached 'devtools-http-user-functions-test--per-environment
+    (cl-incf devtools-http-user-functions-test--computed)
+    (format "%s@%s" (devtools-http-value :client-id) (devtools-http-value :client-id "auth"))))
+
+(ert-deftest devtools-http-user-functions-test-values-cached ()
+  (let ((devtools-http--cache (make-hash-table :test #'equal))
+        (devtools-http-user-functions-test--computed 0))
+    (devtools-http-test--with-profiles (copy-tree devtools-http-user-functions-test--apis)
+      (devtools-http-test--with-file
+          "## A\nGET /x\nX: {{(devtools-http-user-functions-test--per-environment)}}\n#!\n"
+        (devtools-http-test--goto "GET")
+        (let ((value (lambda ()
+                       (devtools-http-user-functions-test--header (devtools-http-test--resolve) "X"))))
+          (should (equal (funcall value) "api-client@auth-client"))
+          (should (equal (funcall value) "api-client@auth-client"))
+          (should (= devtools-http-user-functions-test--computed 1))
+          ;; The profile's :values edited, of the other API too: computed again.
+          (plist-put (plist-get (cadr (plist-get (cdar devtools-profiles) :http)) :values)
+                     :client-id "new-auth")
+          (should (equal (funcall value) "api-client@new-auth"))
+          (should (= devtools-http-user-functions-test--computed 2)))))))
+
+(ert-deftest devtools-http-user-functions-test-functions-file ()
+  (let* ((devtools-http-request-directory (make-temp-file "devtools-http" t))
+         (devtools-http-functions-file nil)
+         (devtools-http--functions-loaded nil)
+         (file (expand-file-name "functions.el" devtools-http-request-directory))
+         (define (lambda (body time)
+                   (with-temp-file file
+                     (insert ";;; functions.el  -*- lexical-binding: t; -*-\n" body "\n"))
+                   (set-file-times file time))))
+    (unwind-protect
+        (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
+          (devtools-http-test--with-file
+              "## A\nGET /x\nX: {{(devtools-http-user-functions-test--from-file)}}\n#!\n"
+            (devtools-http-test--goto "GET")
+            ;; No file: the function is unknown, no error about the file.
+            (should (string-match-p "Unknown function"
+                                    (devtools-http-test--error #'devtools-http-test--resolve)))
+            ;; Loaded when a call needs it.
+            (funcall define "(defun devtools-http-user-functions-test--from-file () \"one\")"
+                     (time-subtract nil 60))
+            (should (equal (devtools-http-user-functions-test--header (devtools-http-test--resolve) "X")
+                           "one"))
+            ;; Loaded again once it changed.
+            (funcall define "(defun devtools-http-user-functions-test--from-file () \"two\")" nil)
+            (should (equal (devtools-http-user-functions-test--header (devtools-http-test--resolve) "X")
+                           "two"))
+            ;; A file that fails to load stops the request.
+            (funcall define "(defun devtools-http-user-functions-test--from-file (" (time-add nil 60))
+            (should (string-match-p "Loading .*functions\\.el failed"
+                                    (devtools-http-test--error #'devtools-http-test--resolve)))))
+      (fmakunbound 'devtools-http-user-functions-test--from-file)
+      (delete-directory devtools-http-request-directory t))))
+
 (provide 'devtools-http-user-functions-test)
 ;;; devtools-http-user-functions-test.el ends here

@@ -810,6 +810,9 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   - `{{(setting "base-url")}}`: a setting's value in force, after overrides,
     such as the base URL in a body (`{{base-url}}` would be a parameter).  In
     Elisp, `devtools-http-setting`.
+  - `{{(value "client-id")}}`: a value of the API's `:values`, see below;
+    `{{(value "client-id" "auth")}}` for another API of the environment.  In
+    Elisp, `devtools-http-value`.
 - A function sees the request: `(devtools-http-parameter "client")` (the block's
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
   the variable `devtools-http-context`, a plist with `:profile`, `:api`,
@@ -823,6 +826,48 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   30s by default) and `:insecure`.  It returns `(:status :headers :body :json)`,
   `:json` being the body parsed (hash tables) when it is JSON.  Any status is
   returned; a network error signals one.  `C-g` stops it.
+
+**Where functions live.**  `functions.el` in `devtools-http-request-directory`,
+next to the environments' directories, is loaded when a call needs a function:
+the first time, and again whenever it changed, so editing it needs no reload
+(`devtools-http-functions-file` names another file).  It is shared by every
+environment; what differs per environment goes in the profiles, in an API's
+`:values`, which functions read with `devtools-http-value`:
+
+```elisp
+(staging
+ :http ((:name "api" :base-url "https://api.staging.internal/v1"
+         :values (:token-url "https://auth.staging.internal/oauth/token"
+                  :client-id "devtools-staging"))))
+(prod
+ :http ((:name "api" :base-url "https://api.prod.internal/v1"
+         :values (:token-url "https://auth.prod.internal/oauth/token"
+                  :client-id "devtools-prod"))))
+```
+
+```elisp
+;; functions.el: one function, every environment.
+(defun my-oauth-token ()
+  (devtools-http-cached 'my-oauth-token :ttl 3300
+    (let* ((url (devtools-http-value :token-url))
+           (client (devtools-http-value :client-id))
+           (reply (devtools-http-fetch
+                   :method "POST" :url url
+                   :form `(("grant_type" . "client_credentials")
+                           ("client_id" . ,client)
+                           ("client_secret" . ,(devtools-http-authinfo
+                                                (url-host (url-generic-parse-url url))
+                                                client))))))
+      (gethash "access_token" (plist-get reply :json)))))
+```
+
+- `(devtools-http-value :token-url)` reads the `:values` of the request's own
+  API, in its environment; `(devtools-http-value :token-url "auth")` those of the
+  environment's API named `auth`, for a token every API of the environment shares.
+  The name is a keyword, a symbol or a string; nil when there is no such value,
+  an unknown API stopping the request.
+- The client secret stays in authinfo, one line per environment
+  (`machine auth.staging.internal login devtools-staging password …`).
 
 **Caching.**  A function fetching a token would fetch one for every request;
 `devtools-http-cached` keeps its value.  An OAuth2 client-credentials token:
@@ -855,9 +900,10 @@ Authorization: Bearer {{(my-oauth-token)}}
 - `(devtools-http-cached KEY :ttl SECONDS BODY…)` keeps BODY's value per KEY,
   environment and arguments (those the function named KEY was called with), for
   SECONDS (without `:ttl`, until dropped).
-- A value is reused only while the parameters and settings BODY read
-  (`devtools-http-parameter`, `devtools-http-setting`, or a relative
-  `devtools-http-fetch` URL, which reads `base-url`) have the same values:
+- A value is reused only while the parameters, settings and `:values` BODY read
+  (`devtools-http-parameter`, `devtools-http-setting`, `devtools-http-value`, or
+  a relative `devtools-http-fetch` URL, which reads `base-url`) have the same
+  values, so editing a profile's `:values` fetches a new token:
   another client gets another token, and going back to the first reuses its
   own.  A cached function calling another depends on what that one read too.
 - Nothing is kept for a nil value, nor outside a request.  `M-x
@@ -879,7 +925,8 @@ when it is no longer good:
   the block), a match only drops the values: the next send gets new ones.
 
 **Trust.**  `{{(…)}}` runs Elisp from request files, as a file-local `eval:`
-does: only use request files you trust.
+does, and `functions.el` is loaded as any Elisp: only use request files and a
+functions file you trust.
 
 ## devtools-server
 
@@ -969,6 +1016,8 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-http-max-body-size`: how much of a response body is read (10 MB).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
+- `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
+  `functions.el` in `devtools-http-request-directory`).
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `setting`).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-sql-block` / `devtools-sql-block-production`.

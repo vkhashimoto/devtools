@@ -19,6 +19,7 @@
 (require 'devtools-sql-expand-region)
 (require 'devtools-sql-block)
 (require 'devtools-http)
+(require 'devtools-http-find)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules

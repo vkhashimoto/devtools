@@ -657,6 +657,30 @@ In a block, in this order:
 4. a blank line and the body, everything up to the `#!`, sent as written
    (`#` lines in it included); trailing blank lines are dropped.
 
+**Finding** works as for query files, with `f`, `F`, `s` and `S` in the HTTP
+menu.  A request file's description is its first line when that is a `#`
+comment (not `##`, `#@` or `#!`); a request's is the rest of its `##` line.
+
+- `M-x devtools-http-find-file` (`f`) lists the environment's request files with
+  their descriptions, so any word of either finds a file; every API's default
+  file is listed, even before it exists.  `M-x devtools-http-find-file-everywhere`
+  (`F`) lists those of every environment, each prefixed with its name.
+- `M-x devtools-http-find-request` (`s`) lists the described requests of the
+  environment's files with where they are, so any word of either finds a request,
+  and goes to its `##` line.  Open files are read as they are, unsaved changes
+  included.  `M-x devtools-http-find-request-everywhere` (`S`) looks in every
+  environment.
+
+```
+Request [staging]:
+Get an order     api:4
+Create an order  api/orders:8
+```
+
+In a request or response buffer they look in that buffer's environment; a
+prefix argument to `devtools-http-find-file` or `devtools-http-find-request`
+looks in every environment.
+
 **Parameters** work as in query files, written `{{name}}` (`:name` would clash with
 `host:8080` and JSON), in the URL, headers and body:
 

@@ -17,7 +17,7 @@
 ;; The file still holds the requests as written, so it is readable by
 ;; you only.
 ;;
-;; M-x devtools-http-history lists them, newest first:
+;; M-x devtools-http-history (C-c d h h) lists them, newest first:
 ;;
 ;;   n/p  next/previous entry, shown if v shows one
 ;;   RET  go to the request in its file   v  show the whole entry

@@ -1029,6 +1029,7 @@
   (should (transient-get-suffix 'devtools-menu "-e"))
   (should (eq (devtools-test--menu-command 'devtools-menu "p") 'devtools-menu-postgres))
   (should (eq (devtools-test--menu-command 'devtools-menu "h") 'devtools-menu-http))
+  (should (eq (devtools-test--menu-command 'devtools-menu "H") 'devtools-history))
   (pcase-dolist (`(,key . ,command) '(("p" . devtools-sql-connect)
                                       ("q" . devtools-sql-query)
                                       ("n" . devtools-sql-query-named)
@@ -1039,8 +1040,15 @@
                                       ("h" . devtools-sql-history)))
     (should (eq (devtools-test--menu-command 'devtools-menu-postgres key) command)))
   (pcase-dolist (`(,key . ,command) '(("q" . devtools-http-request)
-                                      ("n" . devtools-http-request-named)))
-    (should (eq (devtools-test--menu-command 'devtools-menu-http key) command))))
+                                      ("n" . devtools-http-request-named)
+                                      ("f" . devtools-http-find-file)
+                                      ("F" . devtools-http-find-file-everywhere)
+                                      ("s" . devtools-http-find-request)
+                                      ("S" . devtools-http-find-request-everywhere)
+                                      ("h" . devtools-http-history)))
+    (should (eq (devtools-test--menu-command 'devtools-menu-http key) command)))
+  ;; HTTP has no REPL.
+  (should-error (transient-get-suffix 'devtools-menu-http "p")))
 
 (ert-deftest devtools-test-menu-old-keys-gone ()
   ;; The module commands are only in the submenus, with no aliases.
@@ -1049,8 +1057,31 @@
   (dolist (command '(devtools-sql-connect devtools-sql-query devtools-sql-query-named
                      devtools-sql-find-file devtools-sql-find-file-everywhere
                      devtools-sql-find-query devtools-sql-find-query-everywhere
-                     devtools-sql-history devtools-http-request devtools-http-request-named))
+                     devtools-sql-history devtools-http-request devtools-http-request-named
+                     devtools-http-find-file devtools-http-find-file-everywhere
+                     devtools-http-find-request devtools-http-find-request-everywhere
+                     devtools-http-history))
     (should-error (transient-get-suffix 'devtools-menu command))))
+
+(ert-deftest devtools-test-menu-loads-on-its-own ()
+  ;; devtools-menu.el requires every command it binds.
+  (let ((default-directory (file-name-directory (locate-library "devtools-menu"))))
+    (should (zerop (call-process
+                    (expand-file-name invocation-name invocation-directory) nil nil nil
+                    "-Q" "--batch" "-L" "."
+                    "--eval" (format "(setq load-path (append load-path '%S))" load-path)
+                    "--eval" "(require 'devtools-menu)"
+                    "--eval"
+                    (format "(dolist (command '%S) (unless (fboundp command) (error \"Unbound: %%s\" command)))"
+                            '(devtools-switch-profile devtools-menu-postgres devtools-menu-http
+                              devtools-history devtools-sql-connect devtools-sql-query
+                              devtools-sql-query-named devtools-sql-find-file
+                              devtools-sql-find-file-everywhere devtools-sql-find-query
+                              devtools-sql-find-query-everywhere devtools-sql-history
+                              devtools-http-request devtools-http-request-named
+                              devtools-http-find-file devtools-http-find-file-everywhere
+                              devtools-http-find-request devtools-http-find-request-everywhere
+                              devtools-http-history)))))))
 
 ;;; Commands follow the current buffer
 
@@ -1189,6 +1220,46 @@
           (should (eq (oref transient--prefix command) 'devtools-menu-http))
           (devtools-test--press "q")))
       (should (eq used 'staging)))))
+
+(ert-deftest devtools-test-menu-environment-into-http-find ()
+  ;; -e reaches the HTTP submenu's find commands, not the current environment.
+  (devtools-test--with-profiles
+    (setq devtools-profiles
+          (append devtools-profiles
+                  '((staging :http ((:name "api" :base-url "http://127.0.0.1:8088")))
+                    (other :http ((:name "api" :base-url "http://127.0.0.1:8088"))))))
+    (let ((devtools--current-profile 'other)
+          (devtools-http-request-directory (file-name-as-directory
+                                            (make-temp-file "devtools-http" t)))
+          prompts)
+      (unwind-protect
+          (progn
+            (make-directory (expand-file-name "staging" devtools-http-request-directory))
+            (write-region "## Status\nGET /status/200\n#!\n" nil
+                          (expand-file-name "staging/api.http" devtools-http-request-directory)
+                          nil 'silent)
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (prompt collection &rest _)
+                         (push prompt prompts)
+                         (if (string-prefix-p "Request" prompt)
+                             (car (car collection))
+                           "staging"))))
+              (dolist (key '("f" "s"))
+                (save-window-excursion
+                  (call-interactively #'devtools-menu)
+                  (devtools-test--press "-e")
+                  (devtools-test--press "h")
+                  (devtools-test--press key)
+                  (should (eq devtools-http-profile 'staging)))))
+            (should (member "Request file [staging]: " prompts))
+            (should (member "Request [staging]: " prompts))
+            (should (eq (devtools-current-profile) 'other)))
+        (dolist (buffer (buffer-list))
+          (when (and (buffer-file-name buffer)
+                     (string-prefix-p (file-truename devtools-http-request-directory)
+                                      (file-truename (buffer-file-name buffer))))
+            (kill-buffer buffer)))
+        (delete-directory devtools-http-request-directory t)))))
 
 (ert-deftest devtools-test-menu-prefix-argument-in-submenu ()
   ;; C-c d p C-u q is the same as C-c d p n: the prefix argument reaches q.

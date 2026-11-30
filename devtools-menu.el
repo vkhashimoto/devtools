@@ -6,7 +6,10 @@
 ;; a key of your choice; add or rebind entries with `transient-append-suffix'
 ;; and friends.  Each module has a submenu of its own: p for Postgres
 ;; (`devtools-menu-postgres'), h for HTTP (`devtools-menu-http'), so that
-;; C-c d p q opens a query file and C-c d h q a request file.
+;; C-c d p q opens a query file and C-c d h q a request file.  Both use
+;; the same letters: q and n open files, f F s S find them, h is the
+;; module's history.  H, in the top menu, lists both histories together
+;; (`devtools-history').
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -21,6 +24,10 @@
 (require 'devtools-profiles)
 (require 'devtools-sql)
 (require 'devtools-http)
+(require 'devtools-sql-history)
+(require 'devtools-http-find)
+(require 'devtools-http-history)
+(require 'devtools-history)
 
 (defun devtools-menu--title ()
   "Menu heading with the current environment."
@@ -108,7 +115,12 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
   "HTTP commands; the -e of `devtools-menu' applies to them."
   [:description (lambda () (devtools-menu--submenu-title "HTTP"))
    ("q" "Request file" devtools-http-request)
-   ("n" "Named request file" devtools-http-request-named)]
+   ("n" "Named request file" devtools-http-request-named)
+   ("f" "Find request file" devtools-http-find-file)
+   ("F" "Find in all environments" devtools-http-find-file-everywhere)
+   ("s" "Find request by description" devtools-http-find-request)
+   ("S" "Find request in all environments" devtools-http-find-request-everywhere)
+   ("h" "History of requests" devtools-http-history)]
   (interactive)
   (devtools-menu--setup-submenu 'devtools-menu-http))
 
@@ -121,7 +133,9 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
     ("-e" devtools-menu--environment)]
    ["Modules"
     ("p" "Postgres" devtools-menu-postgres)
-    ("h" "HTTP" devtools-menu-http)]])
+    ("h" "HTTP" devtools-menu-http)]
+   ["History"
+    ("H" "Queries and requests" devtools-history)]])
 
 (provide 'devtools-menu)
 ;;; devtools-menu.el ends here

@@ -21,7 +21,8 @@
 ;;
 ;; Both look in the environment of `devtools-http-command-profile', or in
 ;; every environment with a prefix argument; `devtools-http-find-file-everywhere'
-;; and `devtools-http-find-request-everywhere' do that without one.
+;; and `devtools-http-find-request-everywhere' do that without one.  In
+;; the menu they are C-c d h f, F, s and S.
 
 ;;; Code:
 

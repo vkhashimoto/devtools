@@ -66,6 +66,7 @@ The menu has the environment at the top and a submenu per module.
 | `C-c d -e` | Environment for the next command only             |
 | `C-c d p`  | Postgres submenu                                  |
 | `C-c d h`  | HTTP submenu                                      |
+| `C-c d H`  | History of queries and requests together (see [History](#history)) |
 
 Postgres:
 
@@ -86,21 +87,29 @@ HTTP (see [HTTP](#http)):
 |-------------|---------------------------------------------------|
 | `C-c d h q` | Default request file of an HTTP API               |
 | `C-c d h n` | Named request file of an HTTP API (new or existing) |
+| `C-c d h f` | Find a request file of the environment by name or description |
+| `C-c d h F` | Find a request file of any environment |
+| `C-c d h s` | Find a request of the environment by its `##` description |
+| `C-c d h S` | Find a request of any environment by its description |
+| `C-c d h h` | History of requests (see [History of requests](#history-of-requests)) |
 
 In a query file, a psql REPL or a result buffer, Postgres' `p`, `q`, `n`, `f`
 and `s` use that buffer's environment rather than the current one, and `p`,
-`q` and `n` offer its datasource as the default (`RET` picks it).
+`q` and `n` offer its datasource as the default (`RET` picks it).  Likewise in
+a request file or a response buffer for HTTP's `q`, `n`, `f` and `s`, `q` and
+`n` offering its API.
 
 To use another environment for one command without switching, set `-e` in
 the menu first, then pick the command in a submenu: `C-c d -e local RET p f`
-finds files in `local` while the current environment stays as it is.  The
-menu shows which environment applies (`For this command (default local)`, or
-`For this command: local` once set), so does the submenu's heading
-(`Postgres  environment: local   for this command (-e)`), and `-e` is unset
-again the next time the menu opens.
+finds files in `local` (`C-c d -e local RET h s`, requests) while the current
+environment stays as it is.  The menu shows which environment applies
+(`For this command (default local)`, or `For this command: local` once set), so
+does the submenu's heading (`Postgres  environment: local   for this command (-e)`),
+and `-e` is unset again the next time the menu opens.
 
 A prefix argument typed before `C-c d` does not reach the command you pick; type
-it inside the submenu instead (`C-c d p C-u q` is the same as `C-c d p n`).
+it inside the submenu instead (`C-c d p C-u q` is the same as `C-c d p n`,
+`C-c d h C-u f` as `C-c d h F`).
 
 Each datasource (an entry under `:postgres`) has a default query file,
 `<environment>/<datasource>.sql`, and as many named ones as you like,
@@ -608,16 +617,15 @@ keeps the newest `devtools-sql-history-size` entries (1000; 0 records nothing).
 It holds the queries' text, literals included, so the file is created readable
 by you only.
 
-HTTP requests have a history of their own, `M-x devtools-http-history`
-(`*HTTP History*`, see [History of requests](#history-of-requests)), and
-`M-x devtools-history` lists both together, newest first, in `*Devtools
-History*`:
+HTTP requests have a history of their own, `C-c d h h` (`*HTTP History*`, see
+[History of requests](#history-of-requests)), and `C-c d H` lists both
+together, newest first, in `*Devtools History*`:
 
-| View                         | Command                 | Buffer               |
-|------------------------------|-------------------------|----------------------|
-| Queries and exports          | `devtools-sql-history`  | `*SQL History*`      |
-| HTTP requests                | `devtools-http-history` | `*HTTP History*`     |
-| Both, merged by time         | `devtools-history`      | `*Devtools History*` |
+| View                 | Key         | Command                 | Buffer               |
+|----------------------|-------------|-------------------------|----------------------|
+| Queries and exports  | `C-c d p h` | `devtools-sql-history`  | `*SQL History*`      |
+| HTTP requests        | `C-c d h h` | `devtools-http-history` | `*HTTP History*`     |
+| Both, merged by time | `C-c d H`   | `devtools-history`      | `*Devtools History*` |
 
 The keys are the same in the three lists, and so is the Description column, empty
 for a query or request without one (`s` finds descriptions too).  In the combined
@@ -700,19 +708,20 @@ In a block, in this order:
 4. a blank line and the body, everything up to the `#!`, sent as written
    (`#` lines in it included); trailing blank lines are dropped.
 
-**Finding** works as for query files, with `f`, `F`, `s` and `S` in the HTTP
-menu.  A request file's description is its first line when that is a `#`
+**Finding** works as for query files, with the same letters in the HTTP
+submenu.  A request file's description is its first line when that is a `#`
 comment (not `##`, `#@` or `#!`); a request's is the rest of its `##` line.
 
-- `M-x devtools-http-find-file` (`f`) lists the environment's request files with
-  their descriptions, so any word of either finds a file; every API's default
-  file is listed, even before it exists.  `M-x devtools-http-find-file-everywhere`
-  (`F`) lists those of every environment, each prefixed with its name.
-- `M-x devtools-http-find-request` (`s`) lists the described requests of the
-  environment's files with where they are, so any word of either finds a request,
-  and goes to its `##` line.  Open files are read as they are, unsaved changes
-  included.  `M-x devtools-http-find-request-everywhere` (`S`) looks in every
-  environment.
+- `C-c d h f` (`devtools-http-find-file`) lists the environment's request files
+  with their descriptions, so any word of either finds a file; every API's
+  default file is listed, even before it exists.  `C-c d h F`
+  (`devtools-http-find-file-everywhere`) lists those of every environment, each
+  prefixed with its name.
+- `C-c d h s` (`devtools-http-find-request`) lists the described requests of the
+  environment's files with where they are, so any word of either finds a
+  request, and goes to its `##` line.  Open files are read as they are, unsaved
+  changes included.  `C-c d h S` (`devtools-http-find-request-everywhere`) looks
+  in every environment.
 
 ```
 Request [staging]:
@@ -720,9 +729,9 @@ Get an order     api:4
 Create an order  api/orders:8
 ```
 
-In a request or response buffer they look in that buffer's environment; a
-prefix argument to `devtools-http-find-file` or `devtools-http-find-request`
-looks in every environment.
+In a request or response buffer they look in that buffer's environment, and
+`-e` picks another one for once (`C-c d -e prod RET h f`); a prefix argument
+(`C-c d h C-u f`) looks in every environment.
 
 **Parameters** work as in query files, written `{{name}}` (`:name` would clash with
 `host:8080` and JSON), in the URL, headers and body:
@@ -962,9 +971,9 @@ itself as a **template**: parameters
 replaced by the values they had, function calls kept as written,
 `{{(my-oauth-token "acme")}}`.  A request that `#@@ resend = true` sends once
 more is an entry of its own, saying `Resent after 401` in `v`.  A request whose
-calls fail is not sent, so not recorded.  `M-x devtools-http-history` lists them,
-newest first, in `*HTTP History*`, the description in a column of its own, before
-the request:
+calls fail is not sent, so not recorded.  `C-c d h h` lists them, newest first,
+in `*HTTP History*` (`C-c d H` with the queries, see [History](#history)), the
+description in a column of its own, before the request:
 
 | Key   | Action                                                              |
 |-------|---------------------------------------------------------------------|
@@ -992,7 +1001,7 @@ function, is kept like the rest of the file's text.)
   the profiles define it now (an error if it is gone): its calls are made again
   (the cache keeps that cheap), its settings apply again, and `:auth` adds its
   `Authorization` again.  The response goes to the request file's response buffer
-  when the file is still there.
+  when the file is still there, and `RET` there goes to the request.
 - `w` copies the request as it was sent, as a block from `##` to `#!`: its
   settings (a timeout typed with `C-c C-t` as `#@@ timeout`), the request line
   with the URL as written, its own headers and its body, parameters replaced and
@@ -1101,7 +1110,8 @@ The server's own log is in `*devtools-server stderr*`.
   of requests is saved (`devtools/http-history.eld`, next to the history of
   queries) and how many entries it keeps.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
-  `devtools-sql-block` / `devtools-sql-block-production`.
+  `devtools-sql-block` / `devtools-sql-block-production` /
+  `devtools-http-status-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 
 ## Nix

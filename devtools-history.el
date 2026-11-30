@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 
-;; M-x devtools-history lists the history of queries and exports
+;; M-x devtools-history (C-c d H) lists the history of queries and exports
 ;; (devtools-sql-history.el) and that of HTTP requests
 ;; (devtools-http-history.el) together, newest first, in
 ;; *Devtools History*.  Each history keeps its own file; this list reads

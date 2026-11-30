@@ -1197,11 +1197,15 @@
                      (lambda (&rest _) (devtools-test--conn 'local "app")))
                     ((symbol-function 'completing-read) (lambda (&rest _) "report"))
                     ((symbol-function 'read-string) (lambda (&rest _) "Monthly revenue")))
-            (save-window-excursion
-              (call-interactively #'devtools-menu)
-              (devtools-test--press "p")
-              (devtools-test--press "C-u q")
-              (should (string-suffix-p "/local/app/report.sql" buffer-file-name))))
+            ;; Unlike the command loop, `devtools-test--press' does not
+            ;; reset the prefix argument: bound here, the C-u cannot reach
+            ;; the tests that run after this one.
+            (let (prefix-arg current-prefix-arg)
+              (save-window-excursion
+                (call-interactively #'devtools-menu)
+                (devtools-test--press "p")
+                (devtools-test--press "C-u q")
+                (should (string-suffix-p "/local/app/report.sql" buffer-file-name)))))
         (dolist (buffer (buffer-list))
           (when (and (buffer-file-name buffer)
                      (string-prefix-p devtools-sql-query-directory (buffer-file-name buffer)))

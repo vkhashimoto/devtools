@@ -82,6 +82,36 @@ func readFile(t *testing.T, file string) string {
 	return string(data)
 }
 
+func TestPostgresExportOneResult(t *testing.T) {
+	c := startServer(t)
+	openDemo(t, c, nil)
+	file := filepath.Join(t.TempDir(), "first.csv")
+	sql := "select id from orders where id < 3 order by id; update orders set status = status; select 'last' as a"
+
+	// The first statement's rows, though a later one returns rows too.
+	result, err := exportDemo(t, c, map[string]any{"sql": sql, "format": "csv", "file": file, "result": 1})
+	if err != nil || !result.Exported || result.Rows != 2 || len(result.Commands) != 3 {
+		t.Fatalf("got %+v, %+v", result, err)
+	}
+	if got := readFile(t, file); got != "id\n1\n2\n" {
+		t.Errorf("file: %q", got)
+	}
+	// A statement without rows, or past the last one: nothing exported,
+	// the file left as it was.
+	for _, n := range []int{2, 9} {
+		result, err = exportDemo(t, c, map[string]any{"sql": sql, "format": "csv", "file": file, "result": n})
+		if err != nil || result.Exported {
+			t.Errorf("result %d: got %+v, %+v", n, result, err)
+		}
+	}
+	if got := readFile(t, file); got != "id\n1\n2\n" {
+		t.Errorf("file changed: %q", got)
+	}
+	if _, err := exportDemo(t, c, map[string]any{"sql": sql, "format": "csv", "file": file, "result": -1}); err == nil || err.Code != codeInvalidParams {
+		t.Errorf("negative result: %+v", err)
+	}
+}
+
 func TestPostgresExport(t *testing.T) {
 	c := startServer(t)
 	openDemo(t, c, nil)

@@ -27,8 +27,9 @@ type exportResult struct {
 }
 
 // export runs every statement of params.SQL and writes the rows of the
-// last one that returns rows to params.File: as CSV, or as INSERT
-// statements into params.Table.  It writes to a temporary file next to
+// last one that returns rows to params.File, or of statement
+// params.Result (from 1) when given: as CSV, or as INSERT statements
+// into params.Table.  It writes to a temporary file next to
 // it and renames it only once every statement succeeded, so a failed
 // run leaves params.File as it was.  It runs on params.Session when
 // given, else on a connection from the pool.  query/cancel with
@@ -41,6 +42,7 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 		Format     string `json:"format"`
 		File       string `json:"file"`
 		Table      string `json:"table"`
+		Result     int    `json:"result"`
 		RunID      string `json:"runId"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
@@ -50,6 +52,9 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 	defer done()
 	if params.Format != "csv" && params.Format != "sql" {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "format must be csv or sql"}
+	}
+	if params.Result < 0 {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "result must be a statement's number, from 1"}
 	}
 	if !filepath.IsAbs(params.File) {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "file must be an absolute path"}
@@ -73,7 +78,7 @@ func (s *server) export(ctx context.Context, raw json.RawMessage) (any, error) {
 	var result exportResult
 	tx, err := s.run(ctx, params.Connection, params.Session, func(conn *pgx.Conn) error {
 		var err error
-		result, err = writeExport(ctx, conn, params.SQL, tmp, params.Format, params.Table)
+		result, err = writeExport(ctx, conn, params.SQL, tmp, params.Format, params.Table, params.Result)
 		return err
 	})
 	if err != nil {
@@ -105,16 +110,17 @@ func fileError(err error) *rpcError {
 
 // writeExport runs sql on conn with the simple protocol and writes the
 // rows of each statement that returns rows to out, starting it over
-// each time, so the last such statement's rows are what remains.
-func writeExport(ctx context.Context, conn *pgx.Conn, sql string, out *os.File, format, table string) (exportResult, error) {
+// each time, so the last such statement's rows are what remains.  With
+// only (from 1), only the rows of that statement are written.
+func writeExport(ctx context.Context, conn *pgx.Conn, sql string, out *os.File, format, table string, only int) (exportResult, error) {
 	types := conn.TypeMap()
 	started := time.Now()
 	w := bufio.NewWriterSize(out, 64*1024)
 	var result exportResult
 	reader := conn.PgConn().Exec(ctx, sql)
-	for reader.NextResult() {
+	for statement := 1; reader.NextResult(); statement++ {
 		rows := reader.ResultReader()
-		if fields := rows.FieldDescriptions(); len(fields) > 0 {
+		if fields := rows.FieldDescriptions(); len(fields) > 0 && (only == 0 || only == statement) {
 			if err := restart(out, w); err != nil {
 				reader.Close()
 				return result, fileError(err)

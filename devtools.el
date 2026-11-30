@@ -19,6 +19,8 @@
 (require 'devtools-sql-expand-region)
 (require 'devtools-sql-block)
 (require 'devtools-http)
+(require 'devtools-http-history)
+(require 'devtools-history)
 (require 'devtools-http-find)
 (require 'devtools-menu)
 
@@ -45,6 +47,7 @@ changing this to apply it."
   "Show the current environment, apply window rules and link query files.
 Request files are linked to their API too.
 Also record queries and exports in the history (`devtools-sql-history'),
+HTTP requests in theirs (`devtools-http-history'),
 and report when `devtools-profiles' changes the settings of an open
 connection."
   :global t
@@ -52,6 +55,7 @@ connection."
   (remove-hook 'find-file-hook #'devtools-sql-link-query-file)
   (remove-hook 'find-file-hook #'devtools-http-link-request-file)
   (remove-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
+  (remove-hook 'devtools-http-send-functions #'devtools-http-history-add)
   (remove-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
   (setq display-buffer-alist
         (seq-remove (lambda (rule) (memq rule devtools--installed-display-rules))
@@ -65,6 +69,7 @@ connection."
     (add-hook 'find-file-hook #'devtools-sql-link-query-file)
     (add-hook 'find-file-hook #'devtools-http-link-request-file)
     (add-hook 'devtools-sql-run-functions #'devtools-sql-history-add)
+    (add-hook 'devtools-http-send-functions #'devtools-http-history-add)
     (add-variable-watcher 'devtools-profiles #'devtools-sql--profiles-watcher)
     (push devtools--mode-line-entry mode-line-misc-info)))
 

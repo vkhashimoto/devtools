@@ -26,6 +26,8 @@
 ;;
 ;; In the buffer v opens, RET goes to the query in its file, and n/p (or M-n/M-p)
 ;; show the next/previous entry of the list, moving the list along.
+;;
+;; devtools-history.el lists queries and HTTP requests together.
 
 ;;; Code:
 
@@ -140,16 +142,20 @@ It is appended to the file, which is trimmed to the newest
               (seq-take devtools-sql-history--entries devtools-sql-history-size))))
     (devtools-sql-history--refresh-buffers)))
 
+(defun devtools-sql-history--delete-all ()
+  "Delete the whole history, and its file."
+  (when (file-exists-p devtools-sql-history-file)
+    (delete-file devtools-sql-history-file))
+  (setq devtools-sql-history--entries nil
+        devtools-sql-history--file-count 0
+        devtools-sql-history--loaded t)
+  (devtools-sql-history--refresh-buffers))
+
 (defun devtools-sql-history-clear ()
   "Delete the whole history, and its file."
   (interactive)
   (when (yes-or-no-p "Delete the whole history of queries and exports? ")
-    (when (file-exists-p devtools-sql-history-file)
-      (delete-file devtools-sql-history-file))
-    (setq devtools-sql-history--entries nil
-          devtools-sql-history--file-count 0
-          devtools-sql-history--loaded t)
-    (devtools-sql-history--refresh-buffers)
+    (devtools-sql-history--delete-all)
     (message "History deleted")))
 
 ;;; Entries
@@ -190,19 +196,22 @@ It is appended to the file, which is trimmed to the newest
 (defvar-local devtools-sql-history--filters nil
   "Filters of the history buffer: plist (:text :profile :exports).")
 
+(defun devtools-sql-history--has-text-p (entry text)
+  "Return non-nil if ENTRY's query, datasource or exported file has TEXT.
+Case does not matter."
+  (or (string-search (downcase text) (downcase (plist-get entry :sql)))
+      (when-let* ((written (plist-get entry :file-sql)))
+        (string-search (downcase text) (downcase written)))
+      (string-search (downcase text)
+                     (downcase (devtools-sql-history--datasource entry)))
+      (when-let* ((file (plist-get (plist-get entry :export) :file)))
+        (string-search (downcase text) (downcase file)))))
+
 (defun devtools-sql-history--match-p (entry)
   "Return non-nil if ENTRY passes this buffer's filters."
   (let ((text (plist-get devtools-sql-history--filters :text))
         (profile (plist-get devtools-sql-history--filters :profile)))
-    (and (or (null text)
-             (let ((case-fold-search t))
-               (or (string-search (downcase text) (downcase (plist-get entry :sql)))
-                   (when-let* ((written (plist-get entry :file-sql)))
-                     (string-search (downcase text) (downcase written)))
-                   (string-search (downcase text)
-                                  (downcase (devtools-sql-history--datasource entry)))
-                   (when-let* ((file (plist-get (plist-get entry :export) :file)))
-                     (string-search (downcase text) (downcase file))))))
+    (and (or (null text) (devtools-sql-history--has-text-p entry text))
          (or (null profile) (eq profile (plist-get entry :profile)))
          (or (not (plist-get devtools-sql-history--filters :exports))
              (plist-get entry :export)))))
@@ -226,12 +235,13 @@ It is appended to the file, which is trimmed to the newest
     (setq mode-line-process (unless (string-empty-p filters) (concat " [" filters "]")))))
 
 (defun devtools-sql-history--refresh-buffers ()
-  "Refresh the history buffers that are open."
+  "Refresh the history buffers that are open, those listing queries.
+That is those of `devtools-sql-history' and `devtools-history'."
   (dolist (buffer (buffer-list))
-    (when (eq (buffer-local-value 'major-mode buffer) 'devtools-sql-history-mode)
+    (when (memq (buffer-local-value 'major-mode buffer)
+                '(devtools-sql-history-mode devtools-history-mode))
       (with-current-buffer buffer
-        (devtools-sql-history--refresh)
-        (tabulated-list-print t)))))
+        (tabulated-list-revert)))))
 
 (defun devtools-sql-history--set-filter (key value)
   "Set the filter KEY to VALUE and show the entries that pass."
@@ -386,47 +396,51 @@ with the timeout it had."
 (defvar-local devtools-sql-history--shown nil
   "The history entry this buffer shows.")
 
-(defun devtools-sql-history--show-entry (entry)
-  "Show the whole of ENTRY in the entry buffer, and return the buffer."
+(defun devtools-sql-history--insert-entry (entry)
+  "Insert the whole of ENTRY: where and how it ran, and its query."
   (let ((export (plist-get entry :export))
         (field (lambda (label value)
                  (when value
                    (insert (propertize (format "%-11s" label) 'font-lock-face 'bold)
                            value "\n")))))
-    (with-current-buffer (get-buffer-create devtools-sql-history--entry-buffer)
-      (unless (derived-mode-p 'devtools-sql-history-entry-mode)
-        (devtools-sql-history-entry-mode))
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (funcall field "Time" (format-time-string "%Y-%m-%d %H:%M:%S" (plist-get entry :time)))
-        (funcall field "Datasource" (devtools-sql-history--datasource entry))
-        (funcall field "File" (when-let* ((file (plist-get entry :file)))
-                                (format "%s:%s" (abbreviate-file-name file) (plist-get entry :line))))
-        (funcall field "Ran on" (pcase (plist-get entry :target)
-                                  ('session "the file's session")
-                                  ('pool "the pool")
-                                  (_ "nothing ran: rows of the result buffer")))
-        (funcall field "Elapsed" (when-let* ((elapsed (plist-get entry :elapsed)))
-                                   (format "%.2fs" elapsed)))
-        (funcall field "Timeout" (when-let* ((timeout (plist-get entry :timeout)))
-                                   (devtools-sql-format-timeout timeout)))
-        (funcall field "Rows" (when-let* ((rows (plist-get entry :rows))) (number-to-string rows)))
-        (funcall field "Statements" (when-let* ((commands (plist-get entry :commands)))
-                                      (string-join commands ", ")))
-        (funcall field "Error" (when-let* ((error (plist-get entry :error)))
-                                 (propertize error 'font-lock-face 'error)))
-        (funcall field "Export" (when export
-                                  (format "%s to %s%s" (plist-get export :format)
-                                          (abbreviate-file-name (plist-get export :file))
-                                          (if-let* ((table (plist-get export :table)))
-                                              (format " (INSERT INTO %s)" table)
-                                            ""))))
-        (insert "\n" (devtools-sql-result--fontify-sql (plist-get entry :sql)) "\n"))
-      (setq devtools-sql-history--shown entry)
-      (goto-char (point-min))
-      (dolist (window (get-buffer-window-list nil nil t))
-        (set-window-point window (point-min)))
-      (current-buffer))))
+    (funcall field "Time" (format-time-string "%Y-%m-%d %H:%M:%S" (plist-get entry :time)))
+    (funcall field "Datasource" (devtools-sql-history--datasource entry))
+    (funcall field "File" (when-let* ((file (plist-get entry :file)))
+                            (format "%s:%s" (abbreviate-file-name file) (plist-get entry :line))))
+    (funcall field "Ran on" (pcase (plist-get entry :target)
+                              ('session "the file's session")
+                              ('pool "the pool")
+                              (_ "nothing ran: rows of the result buffer")))
+    (funcall field "Elapsed" (when-let* ((elapsed (plist-get entry :elapsed)))
+                               (format "%.2fs" elapsed)))
+    (funcall field "Timeout" (when-let* ((timeout (plist-get entry :timeout)))
+                               (devtools-sql-format-timeout timeout)))
+    (funcall field "Rows" (when-let* ((rows (plist-get entry :rows))) (number-to-string rows)))
+    (funcall field "Statements" (when-let* ((commands (plist-get entry :commands)))
+                                  (string-join commands ", ")))
+    (funcall field "Error" (when-let* ((error (plist-get entry :error)))
+                             (propertize error 'font-lock-face 'error)))
+    (funcall field "Export" (when export
+                              (format "%s to %s%s" (plist-get export :format)
+                                      (abbreviate-file-name (plist-get export :file))
+                                      (if-let* ((table (plist-get export :table)))
+                                          (format " (INSERT INTO %s)" table)
+                                        ""))))
+    (insert "\n" (devtools-sql-result--fontify-sql (plist-get entry :sql)) "\n")))
+
+(defun devtools-sql-history--show-entry (entry)
+  "Show the whole of ENTRY in the entry buffer, and return the buffer."
+  (with-current-buffer (get-buffer-create devtools-sql-history--entry-buffer)
+    (unless (derived-mode-p 'devtools-sql-history-entry-mode)
+      (devtools-sql-history-entry-mode))
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (devtools-sql-history--insert-entry entry))
+    (setq devtools-sql-history--shown entry)
+    (goto-char (point-min))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (set-window-point window (point-min)))
+    (current-buffer)))
 
 (defun devtools-sql-history-view (entry)
   "Show the whole of ENTRY: where and how it ran, and its query.

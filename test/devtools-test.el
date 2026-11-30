@@ -12,6 +12,8 @@
 ;; Tests that turn on `devtools-mode' must not record in the real history.
 (setq devtools-sql-history-file (make-temp-file "devtools-history" nil ".eld"))
 (add-hook 'kill-emacs-hook (lambda () (delete-file devtools-sql-history-file)))
+(setq devtools-http-history-file (make-temp-file "devtools-http-history" nil ".eld"))
+(add-hook 'kill-emacs-hook (lambda () (delete-file devtools-http-history-file)))
 
 (defmacro devtools-test--with-profiles (&rest body)
   "Run BODY with sample profiles and a temporary authinfo file."

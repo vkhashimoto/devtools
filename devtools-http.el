@@ -50,6 +50,9 @@
 ;; `devtools-http-cached'; a request whose response matches its #@@
 ;; invalidate-on drops the cached values it used, and with #@@ resend
 ;; = true is sent once more.
+;;
+;; With `devtools-mode' on, each request sent is recorded in the HTTP
+;; history, its template as it was, see devtools-http-history.el.
 
 ;;; Code:
 
@@ -1382,6 +1385,55 @@ see `devtools-http-request-template', with its calls made, see
     (devtools-server-request "query/cancel" (list :runId id) #'ignore)
     t))
 
+(defvar devtools-http-send-functions nil
+  "Functions called when a request sent ends, answered or failed.
+Each is called with a plist describing it, made by
+`devtools-http-send-entry'.  A request sent once more after its
+response dropped cached values (#@@ resend) ends on its own, so each
+send is described.  A request whose calls fail is not sent, so not
+described.")
+
+(defun devtools-http--template-url (template api)
+  "Return the URL of TEMPLATE to API, its function calls as written.
+A relative URL is joined to the base URL as written: TEMPLATE's
+base-url setting, else API's :base-url.  A URL starting with a call, or
+without a base URL, is returned as written."
+  (let ((url (plist-get template :url))
+        (base (or (cdr (assoc-string "base-url" (plist-get template :settings) t))
+                  (plist-get api :base-url))))
+    (if (or (string-match-p "\\`\\(?:https?://\\|{{\\)" url) (null base) (string-empty-p base))
+        url
+      (concat (string-remove-suffix "/" base) (if (string-prefix-p "/" url) "" "/") url))))
+
+(defun devtools-http-send-entry (api profile name location request started &rest props)
+  "Return the plist describing a request sent, for `devtools-http-send-functions'.
+It has :time (STARTED, a float time) :profile (PROFILE) :api (API's
+name) :name (NAME, the request file's name, nil for the default file)
+:file :line and :text (the request file, the line of the block's ##
+line and the block as written, from LOCATION, see
+`devtools-http--request-location'; :file is nil without a file, and
+LOCATION's marker is left out) :method :url (see
+`devtools-http--template-url') :timeout (REQUEST's, in milliseconds,
+left out when nil) :elapsed (seconds since STARTED) :template
+\(REQUEST's template, see `devtools-http-request-template'), then
+PROPS, those that are not nil: :status and :size (the response's
+status and body size in bytes), :error (its message, on failure) and
+:resent (the status it was sent again after).  No value made by a
+function call or found in auth-source is in it: the template keeps
+its calls as written, and only the request's own headers."
+  (let ((template (plist-get request :template)))
+    (append (list :time started :profile profile :api (plist-get api :name) :name name
+                  :file (plist-get location :file) :line (plist-get location :line)
+                  :text (plist-get location :text)
+                  :method (plist-get template :method)
+                  :url (devtools-http--template-url template api))
+            (when-let* ((timeout (plist-get request :timeout)))
+              (list :timeout timeout))
+            (list :elapsed (- (float-time) started)
+                  :template template)
+            (cl-loop for (key value) on props by #'cddr
+                     when value append (list key value)))))
+
 (defun devtools-http-execute (api profile template &optional source location)
   "Send the request TEMPLATE to API in PROFILE and show the response.
 TEMPLATE is made by `devtools-http-request-template'; its function
@@ -1389,9 +1441,12 @@ calls are made now, see `devtools-http-evaluate-request', so a failing
 one is a `user-error' and nothing is sent.  SOURCE is the request file
 it comes from, if any: its response buffer shows the response, and
 \\<devtools-http-request-mode-map>\\[devtools-http-cancel] there cancels it.  LOCATION, a plist (:file :line
-:marker :text), is where the request's block is in its file, see
-`devtools-http--request-location'.  Sending it again from the response
-buffer sends TEMPLATE again, its calls made anew, from LOCATION.
+:marker :text), is where the request's block is in its file, nil if it
+came from none, see `devtools-http--request-location': \\<devtools-http-response-mode-map>\\[devtools-http-response-visit-request] in the
+response buffer goes there, and `devtools-http-send-functions' get its
+:file, :line and :text.  Its :marker is optional; it is never
+recorded.  Sending it again from the response buffer sends TEMPLATE
+again, its calls made anew, with the same LOCATION.
 
 If the response matches the request's #@@ invalidate-on, the cached
 values its calls used are dropped (see `devtools-http-cached'); with
@@ -1466,7 +1521,12 @@ is the status of the response it is sent again after, see
                (with-current-buffer buffer
                  (setq devtools-http-response--info
                        (plist-put devtools-http-response--info :dropped dropped))))
-             (devtools-http-response-show buffer response elapsed)))))))
+             (devtools-http-response-show buffer response elapsed))))
+         (run-hook-with-args 'devtools-http-send-functions
+                             (devtools-http-send-entry
+                              api profile name location request started
+                              :status (plist-get response :status) :size (plist-get response :size)
+                              :error (plist-get error :message) :resent resent)))))
     buffer))
 
 (defun devtools-http--request-location (start end)

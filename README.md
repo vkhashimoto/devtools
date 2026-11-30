@@ -606,6 +606,26 @@ keeps the newest `devtools-sql-history-size` entries (1000; 0 records nothing).
 It holds the queries' text, literals included, so the file is created readable
 by you only.
 
+HTTP requests have a history of their own, `M-x devtools-http-history`
+(`*HTTP History*`, see [History of requests](#history-of-requests)), and
+`M-x devtools-history` lists both together, newest first, in `*Devtools
+History*`:
+
+| View                         | Command                 | Buffer               |
+|------------------------------|-------------------------|----------------------|
+| Queries and exports          | `devtools-sql-history`  | `*SQL History*`      |
+| HTTP requests                | `devtools-http-history` | `*HTTP History*`     |
+| Both, merged by time         | `devtools-history`      | `*Devtools History*` |
+
+The keys are the same in the three lists.  In the combined one, a Kind column
+says `SQL` or `HTTP`, and each key acts on the entry at point as its own list
+would: `RET` goes to the query or the request, `r` runs the query or sends the
+request again, `w` copies either, `k` deletes it from its own history.  `o`, `e`
+(and the `x` filter) are about exports of queries: on a request, `?` shows them
+faded and they say so.  `D` there deletes both histories.  `v` shows an entry of
+either kind, and `n` / `p` in that buffer go through the combined list.
+Deleting or recording an entry refreshes every history list open.
+
 ## HTTP
 
 An environment lists its APIs under `:http`, next to `:postgres`:
@@ -928,6 +948,59 @@ when it is no longer good:
 does, and `functions.el` is loaded as any Elisp: only use request files and a
 functions file you trust.
 
+### History of requests
+
+With `devtools-mode` on, every request sent (`C-c C-c`, `C-c C-t`, `g` in a
+response buffer, `r` in the history) is recorded when it ends, answered or
+failed: when, where (environment, API, request file, the line of its `##` and its
+block as written), the method and URL, the status, size and time taken or the
+error, its timeout, and the request itself as a **template**: parameters
+replaced by the values they had, function calls kept as written,
+`{{(my-oauth-token "acme")}}`.  A request that `#@@ resend = true` sends once
+more is an entry of its own, saying `Resent after 401` in `v`.  A request whose
+calls fail is not sent, so not recorded.  `M-x devtools-http-history` lists them,
+newest first, in `*HTTP History*`:
+
+| Key   | Action                                                              |
+|-------|---------------------------------------------------------------------|
+| `n` / `p` | Next / previous entry; while `v` shows an entry, show this one instead |
+| `RET` | Go to the request in its file (its block found by its text, else its old line) |
+| `v`   | Show the whole entry and request                                    |
+| `r`   | Send the request again, its function calls made anew               |
+| `w`   | Copy the request, as a block                                        |
+| `s` / `E` | Filter by text, by environment                                  |
+| `c`   | Clear the filters                                                   |
+| `k`   | Delete the entry                                                    |
+| `D`   | Delete the whole history of requests                                |
+| `g`   | Refresh                                                             |
+| `?`   | Menu with all of the above, those that would not work faded         |
+
+**No secrets in the history.**  Nothing a function returned is kept: headers,
+URL parts, bodies and settings made by calls stay as written.  Only the
+request's own headers are kept, so not the API's `:headers`, nor the
+`Authorization` its `:auth` adds from auth-source.  The URL shown and kept is the
+template's, joined to the base URL as written (`#@@ base-url`, else `:base-url`),
+its calls unevaluated.  (A secret you write in a request file as is, outside a
+function, is kept like the rest of the file's text.)
+
+- `r` sends the template again to the API of that name in the environment, as
+  the profiles define it now (an error if it is gone): its calls are made again
+  (the cache keeps that cheap), its settings apply again, and `:auth` adds its
+  `Authorization` again.  The response goes to the request file's response buffer
+  when the file is still there.
+- `w` copies the request as it was sent, as a block from `##` to `#!`: its
+  settings (a timeout typed with `C-c C-t` as `#@@ timeout`), the request line
+  with the URL as written, its own headers and its body, parameters replaced and
+  calls as written.  Pasted in a request file of the API, it sends the same
+  request.
+- In the buffer `v` opens, `RET` goes to the request in its file and `n` / `p`
+  (or `M-n` / `M-p`) show the next / previous entry of the list.
+
+The history is saved in `devtools-http-history-file`, one entry per line (a
+damaged line is skipped), and keeps the newest `devtools-http-history-size`
+entries (1000; 0 records nothing).  It holds the requests as written, so the
+file is created readable by you only.
+
 ## devtools-server
 
 Emacs and the server talk JSON-RPC 2.0 over the server's stdin/stdout, framed
@@ -1019,6 +1092,9 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
   `functions.el` in `devtools-http-request-directory`).
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `setting`).
+- `devtools-http-history-file`, `devtools-http-history-size`: where the history
+  of requests is saved (`devtools/http-history.eld`, next to the history of
+  queries) and how many entries it keeps.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-sql-block` / `devtools-sql-block-production`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.

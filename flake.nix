@@ -40,7 +40,7 @@
         epkgs:
         epkgs.trivialBuild {
           pname = "devtools";
-          version = "0.0.2";
+          version = "0.0.3";
           inherit src;
           packageRequires = elispDeps epkgs;
         };

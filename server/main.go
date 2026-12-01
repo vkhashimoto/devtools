@@ -10,7 +10,7 @@ import (
 	"os"
 )
 
-var version = "0.0.2"
+var version = "0.0.3"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")

@@ -21,6 +21,34 @@ Add to your init file, to install devtools from GitHub and load it:
 `:vc` line.  `transient`, which devtools needs, comes with Emacs 30, else it is
 installed from GNU ELPA along with devtools.
 
+With a package manager that installs from git, give it the repository and add
+`examples` to the files it builds from, so that the example profiles are found
+next to `devtools.el`:
+
+```elisp
+;; elpaca, with elpaca-use-package
+(use-package devtools
+  :ensure (:host github :repo "vkhashimoto/devtools" :files (:defaults "examples"))
+  :demand t
+  :bind ("C-c d" . devtools-menu)
+  :config
+  (load (expand-file-name "examples/profiles.el"
+                          (file-name-directory (locate-library "devtools"))))
+  (devtools-mode 1))
+
+;; straight.el
+(use-package devtools
+  :straight (:host github :repo "vkhashimoto/devtools" :files (:defaults "examples"))
+  :demand t
+  :bind ("C-c d" . devtools-menu)
+  :config
+  (load (expand-file-name "examples/profiles.el"
+                          (file-name-directory (locate-library "devtools"))))
+  (devtools-mode 1))
+```
+
+With your own profiles, leave out `:files` and the `load` of the examples.
+
 ## The example profiles
 
 The example profiles point every environment at two servers on this machine,
@@ -41,17 +69,44 @@ after `direnv allow`).  Everything else goes through devtools-server.
 
 ## devtools-server
 
-Queries run through **devtools-server** (`server/`, Go).  Build it from a clone
-of the repository with Go 1.25 or later, with or without Nix (`nix develop`
-provides Go); Go downloads the dependencies listed in `server/go.mod`:
+Queries run through **devtools-server** (`server/`, Go).  Emacs needs to find it
+on `exec-path`, or set `devtools-server-program` to its full path.  Emacs starts
+it on first use.  See [devtools-server](server.md) for what it does.
+
+**With Nix**, the flake has it as `devtools-server`:
+
+```sh
+nix profile install github:vkhashimoto/devtools#devtools-server
+nix run github:vkhashimoto/devtools#devtools-server -- --version   # prints its version
+```
+
+From another flake, such as your NixOS or home-manager configuration, take
+`github:vkhashimoto/devtools` as an input and use its package, or its overlay,
+which adds `pkgs.devtools-server`:
+
+```nix
+{
+  inputs.devtools.url = "github:vkhashimoto/devtools";
+  inputs.devtools.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, devtools, ... }: {
+    # NixOS: in a module, its package…
+    #   environment.systemPackages = [ devtools.packages.${pkgs.stdenv.hostPlatform.system}.devtools-server ];
+    # …or the overlay:
+    #   nixpkgs.overlays = [ devtools.overlays.default ];
+    #   environment.systemPackages = [ pkgs.devtools-server ];
+    # home-manager: home.packages, the same way.
+  };
+}
+```
+
+**Without Nix**, build it from a clone of the repository with Go 1.25 or later;
+Go downloads the dependencies listed in `server/go.mod`:
 
 ```sh
 git clone https://github.com/vkhashimoto/devtools && cd devtools
 (cd server && go build -o ~/.local/bin/devtools-server .)
 ```
-
-Emacs needs to find it on `exec-path`, or set `devtools-server-program` to its
-full path.  Emacs starts it on first use.  See [devtools-server](server.md) for what it does.
 
 ## Passwords and tokens
 
@@ -68,8 +123,9 @@ or in a file encrypted with sops, see [Secrets in sops files](sops.md).
 To install it through Nix with your own Emacs, take the flake
 `github:vkhashimoto/devtools` as an input, add its `overlays.default` to your
 nixpkgs and use `emacsPackages.devtools` (or `epkgs.devtools` in
-`emacsWithPackages`).  `packages.default` is compiled for the flake's Emacs,
-which may differ from yours.
+`emacsWithPackages`), and `pkgs.devtools-server` for the server (see
+[devtools-server](#devtools-server)).  `packages.default` is compiled for the
+flake's Emacs, which may differ from yours.
 
 ## Try it with the demo database
 

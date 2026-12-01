@@ -48,17 +48,20 @@ starts on first use (see [devtools-server](docs/server.md)).
   (devtools-mode 1))
 ```
 
-devtools-server and the demo database are built from a clone of the repository:
+devtools-server comes from the flake, or is built from a clone of the repository,
+where the demo database is too:
 
 ```sh
+nix profile install github:vkhashimoto/devtools#devtools-server
+
 git clone https://github.com/vkhashimoto/devtools && cd devtools
-(cd server && go build -o ~/.local/bin/devtools-server .)
+(cd server && go build -o ~/.local/bin/devtools-server .)   # without Nix
 nix develop -c scripts/demo-db.sh start   # a demo database to try it on
 ```
 
 Then `C-c d p q`, pick `app`, write a query and press `C-c C-c`.
-[Setup](docs/setup.md) has the details: what the example profiles need,
-psql, passwords, installing with Nix.
+[Setup](docs/setup.md) has the details: elpaca and straight.el, what the example
+profiles need, psql, passwords, installing with Nix.
 
 ## Documentation
 

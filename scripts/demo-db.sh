@@ -11,7 +11,7 @@ case "${1:-}" in
     if [ ! -d "$root/pgdata" ]; then
       mkdir -p "$root"
       echo "$PGPASSWORD" > "$root/pw"
-      initdb -D "$root/pgdata" -U dev --pwfile="$root/pw" --auth=scram-sha-256 >/dev/null
+      initdb -D "$root/pgdata" -U dev -E UTF8 --pwfile="$root/pw" --auth=scram-sha-256 >/dev/null
       rm "$root/pw"
     fi
     pg_ctl -D "$root/pgdata" status >/dev/null ||

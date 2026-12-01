@@ -11,8 +11,9 @@
 ;; {{(sops KEY)}}.  KEY is a dotted path, "prod.db.password", a number
 ;; for an element of a list; FILE defaults to `devtools-sops-file'.
 ;;
-;; sops decrypts with a key the file was encrypted for, GPG or age:
-;; `devtools-sops-key-type' says which is tried first, GPG by default.
+;; sops decrypts with a key the file was encrypted for, GPG or age; for
+;; a file encrypted for both, `devtools-sops-try-first' says which it
+;; tries first, GPG by default.
 ;; A file is decrypted once and kept in memory until it changes, or
 ;; until `devtools-sops-forget'; nothing decrypted is written to disk.
 
@@ -33,10 +34,12 @@ to your home directory when this is nil."
   :type '(choice (const :tag "None" nil) file)
   :group 'devtools)
 
-(defcustom devtools-sops-key-type 'gpg
-  "The key sops tries first to decrypt a file: `gpg' or `age'.
-A file encrypted for both is decrypted with this one if it can be,
-else with the other; one encrypted for a single key, with that key.
+(defcustom devtools-sops-try-first 'gpg
+  "The key sops tries first for a file encrypted for both GPG and age.
+`gpg' or `age'.  This is no choice of key: a file encrypted for one
+key only is always decrypted with that key, and one for both falls
+back to the other if this one fails.  Only which key comes first
+changes, such as `age' to never be asked for a GPG passphrase.
 Emacs runs sops without a terminal, so with GPG, gpg-agent needs a
 graphical pinentry to ask for a passphrase it has not cached."
   :type '(choice (const :tag "GPG" gpg) (const :tag "age" age))
@@ -76,9 +79,10 @@ Signal a `user-error' if there is none or it does not exist."
     file))
 
 (defun devtools-sops--environment ()
-  "Return `process-environment' for sops, with the key type and age key file."
+  "Return `process-environment' for sops, with the key it tries first.
+And with the age key file, if `devtools-sops-age-key-file' is set."
   (append (list (concat "SOPS_DECRYPTION_ORDER="
-                        (if (eq devtools-sops-key-type 'age) "age,pgp" "pgp,age")))
+                        (if (eq devtools-sops-try-first 'age) "age,pgp" "pgp,age")))
           (and devtools-sops-age-key-file
                (list (concat "SOPS_AGE_KEY_FILE=" (expand-file-name devtools-sops-age-key-file))))
           process-environment))

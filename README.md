@@ -1120,9 +1120,11 @@ on its own.
 
 **GPG or age.**  sops decrypts a file with a key it was encrypted for, a GPG
 key or an [age](https://age-encryption.org) key, as `.sops.yaml` or `sops
-encrypt --pgp FINGERPRINT` / `--age age1…` chose.  `devtools-sops-key-type`
-says which one is tried first for a file encrypted for both, `gpg` (the default)
-or `age`; a file encrypted for one key only is decrypted with it either way.
+encrypt --pgp FINGERPRINT` / `--age age1…` chose: the file decides, not
+devtools.  A file encrypted for one key only is always decrypted with it.  For a
+file encrypted for both, `devtools-sops-try-first` says which one sops tries
+first, `gpg` (the default) or `age`, falling back to the other: `age` never asks
+for a passphrase, `gpg` does when gpg-agent's cache has expired.
 
 - **GPG**: gpg-agent asks for the passphrase, unless it has it cached
   (`default-cache-ttl` in `~/.gnupg/gpg-agent.conf`).  Emacs runs sops without a
@@ -1228,7 +1230,7 @@ The server's own log is in `*devtools-server stderr*`.
   `functions.el` in `devtools-http-request-directory`).
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`).
 - `devtools-sops-file`: the sops file `(sops KEY)` looks in;
-  `devtools-sops-key-type`: `gpg` (the default) or `age`, the key tried first;
+  `devtools-sops-try-first`: `gpg` (the default) or `age`, the key tried first for a file encrypted for both;
   `devtools-sops-age-key-file`: the age key file (default: sops's own);
   `devtools-sops-program`: the sops program.
 - `devtools-http-history-file`, `devtools-http-history-size`: where the history

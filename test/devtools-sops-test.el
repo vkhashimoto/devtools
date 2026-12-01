@@ -81,7 +81,7 @@ only (gpg.yaml)."
 
 (defmacro devtools-sops-test--with-keys (&rest body)
   "Run BODY with the fixture's keys and nothing decrypted yet.
-`devtools-sops-file' is its both.yaml, and the key type GPG.  Skip
+`devtools-sops-file' is its both.yaml, and GPG tried first.  Skip
 the test without sops, age-keygen or gpg."
   (declare (indent 0))
   `(progn
@@ -90,7 +90,7 @@ the test without sops, age-keygen or gpg."
             (process-environment (devtools-sops-test--gnupg-environment dir))
             (devtools-sops-program "sops")
             (devtools-sops-file (expand-file-name "both.yaml" dir))
-            (devtools-sops-key-type 'gpg)
+            (devtools-sops-try-first 'gpg)
             (devtools-sops-age-key-file (expand-file-name "age.txt" dir)))
        (devtools-sops-forget)
        (unwind-protect
@@ -179,7 +179,7 @@ one line per run.  Return the script's file name."
       (should (equal (devtools-sops-secret "api.token") "tok"))
       (should (= (length (devtools-sops-test--log devtools-sops-program)) 3)))))
 
-(ert-deftest devtools-sops-test-key-type ()
+(ert-deftest devtools-sops-test-try-first ()
   (devtools-sops-test--with-keys
     (let ((devtools-sops-program (devtools-sops-test--script dir "sops-logged" "sops"))
           (gpg (devtools-sops-test--script dir "gpg-logged" "gpg")))
@@ -192,7 +192,7 @@ one line per run.  Return the script's file name."
       ;; ... and with age first, without GPG.
       (devtools-sops-forget)
       (delete-file (concat gpg ".log"))
-      (let ((devtools-sops-key-type 'age)
+      (let ((devtools-sops-try-first 'age)
             (devtools-sops-age-key-file nil)
             (process-environment (cons (concat "SOPS_AGE_KEY_FILE=" (expand-file-name "age.txt" dir))
                                        process-environment)))
@@ -202,9 +202,9 @@ one line per run.  Return the script's file name."
                        (format "order=age,pgp age=%s" (expand-file-name "age.txt" dir))))
         (should-not (devtools-sops-test--log gpg)))
       ;; A file for one key only is decrypted with it, whichever comes first.
-      (let ((devtools-sops-key-type 'gpg))
+      (let ((devtools-sops-try-first 'gpg))
         (should (equal (devtools-sops-secret "db.password" "age.yaml") "s3cret")))
-      (let ((devtools-sops-key-type 'age))
+      (let ((devtools-sops-try-first 'age))
         (should (equal (devtools-sops-secret "db.password" "gpg.yaml") "s3cret"))))))
 
 (ert-deftest devtools-sops-test-failures ()

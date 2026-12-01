@@ -33,7 +33,7 @@
         );
       };
 
-      version = "0.0.3";
+      version = "0.0.4";
 
       # Elisp dependencies, shared by the package and the tests.
       elispDeps = epkgs: [ epkgs.transient ];

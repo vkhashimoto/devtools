@@ -1044,7 +1044,7 @@ tied to the host it is sent to.  A file encrypted with
 can be kept in git, next to the profiles:
 
 ```yaml
-# ~/secrets/devtools.yaml, before `sops encrypt -i ~/secrets/devtools.yaml`
+# ~/secrets/devtools.yaml, before it is encrypted
 staging:
   db: stg-password
   api-token: eyJhbGciOi…
@@ -1064,6 +1064,21 @@ prod:
  :http ((:name "api" :base-url "https://api.prod.internal"
          :auth bearer :auth-secret (sops "prod.api-token"))))
 ```
+
+`examples/secrets.yaml` holds the secrets of the example profiles this way, and
+`examples/sops.yaml` is a `.sops.yaml` saying which key to encrypt for. To use
+them, copy both and put your GPG fingerprint (or age public key) in the
+`.sops.yaml`:
+
+```sh
+mkdir -p ~/secrets
+cp examples/secrets.yaml ~/secrets/devtools.yaml
+cp examples/sops.yaml ~/secrets/.sops.yaml     # then edit its key
+cd ~/secrets && sops encrypt -i devtools.yaml  # sops reads .sops.yaml from here
+```
+
+`sops edit ~/secrets/devtools.yaml` changes the file later, decrypted in your
+editor, from any directory.
 
 - `(sops KEY)` is the value at `KEY` in `devtools-sops-file`, a dotted path;
   a number stands for an element of a list (`servers.0.password`).

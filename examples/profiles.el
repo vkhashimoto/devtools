@@ -24,8 +24,9 @@
 ;; for staging and prod, httpbin's /post standing for a token endpoint.
 ;;
 ;; Any of them can come from a file encrypted with sops instead, see
-;; "Secrets in sops files" in the README: :password (sops "local.db")
-;; on a connection, :auth-secret (sops "prod.token") on an API.
+;; "Secrets in sops files" in the README and secrets.yaml, next to this
+;; file, which holds them all: :password (sops "local.db") on a
+;; connection, :auth-secret (sops "prod.httpbin.token") on an API.
 
 ;; Functions called by {{(...)}} in request files: my-token.
 (setq devtools-http-functions-file

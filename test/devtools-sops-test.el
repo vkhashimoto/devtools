@@ -28,6 +28,13 @@ enabled: true
 (defvar devtools-sops-test--dir nil
   "The fixture's directory, made on first use, see `devtools-sops-test--fixture'.")
 
+(defconst devtools-sops-test--examples
+  (expand-file-name "../examples/" (file-name-directory (or load-file-name buffer-file-name)))
+  "The directory of the examples, secrets.yaml and sops.yaml among them.")
+
+(defvar devtools-sops-test--fingerprint nil
+  "The fingerprint of the fixture's GPG key.")
+
 (defun devtools-sops-test--run (program &rest args)
   "Run PROGRAM with ARGS and return its output; signal an error if it fails."
   (with-temp-buffer
@@ -68,7 +75,8 @@ only (gpg.yaml)."
                                             ("age.yaml" "--age" ,recipient)
                                             ("gpg.yaml" "--pgp" ,fingerprint)))
             (apply #'devtools-sops-test--run "sops" "encrypt"
-                   (append keys (list "--output" (expand-file-name name dir) plain)))))
+                   (append keys (list "--output" (expand-file-name name dir) plain))))
+          (setq devtools-sops-test--fingerprint fingerprint))
         (setq devtools-sops-test--dir dir))))
 
 (defmacro devtools-sops-test--with-keys (&rest body)
@@ -215,6 +223,32 @@ one line per run.  Return the script's file name."
     (let ((devtools-sops-program "devtools-no-such-sops"))
       (should (equal (devtools-sops-test--error (lambda () (devtools-sops-secret "db.password")))
                      (format-message "No devtools-no-such-sops program: install sops, or set `devtools-sops-program'"))))))
+
+(ert-deftest devtools-sops-test-example ()
+  ;; examples/secrets.yaml, encrypted as its comment says, with
+  ;; examples/sops.yaml as .sops.yaml, the fixture's key in it.
+  (devtools-sops-test--with-keys
+    (let* ((examples devtools-sops-test--examples)
+           (secrets (expand-file-name "secrets" dir))
+           (default-directory (file-name-as-directory secrets))
+           (devtools-sops-file (expand-file-name "devtools.yaml" secrets)))
+      (make-directory secrets t)
+      (copy-file (expand-file-name "secrets.yaml" examples) devtools-sops-file t)
+      (with-temp-file ".sops.yaml"
+        (insert-file-contents (expand-file-name "sops.yaml" examples))
+        (should (search-forward "0000000000000000000000000000000000000000" nil t))
+        (replace-match devtools-sops-test--fingerprint t t))
+      (devtools-sops-test--run "sops" "encrypt" "-i" "devtools.yaml")
+      (with-temp-buffer
+        (insert-file-contents devtools-sops-file)
+        (should-not (search-forward "devpass" nil t)))
+      (pcase-dolist (`(,key . ,value) '(("local.db" . "devpass")
+                                        ("staging.client-secret" . "STG-SECRET")
+                                        ("prod.httpbin.token" . "any-token")
+                                        ("prod.httpbin.password" . "pass")
+                                        ("prod.client-secret" . "PRD-SECRET")
+                                        ("prod.replicas.0" . "devpass")))
+        (should (equal (devtools-sops-secret key) value))))))
 
 ;;; Postgres and HTTP
 

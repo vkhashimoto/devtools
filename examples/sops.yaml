@@ -1,0 +1,12 @@
+# Example .sops.yaml: which keys `sops encrypt` encrypts for.  Copy it as
+# .sops.yaml next to your secrets file, see secrets.yaml, and put your
+# key in it: a GPG key, an age key, or both (each one can decrypt).
+creation_rules:
+  - path_regex: \.yaml$
+    # GPG: your key's fingerprint, from gpg --list-secret-keys.
+    pgp: >-
+      0000000000000000000000000000000000000000
+    # age, instead or as well: your public key, from
+    # age-keygen -y ~/.config/sops/age/keys.txt.
+    # age: >-
+    #   age1...

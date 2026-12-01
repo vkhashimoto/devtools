@@ -1,5 +1,5 @@
 {
-  description = "devtools.el: databases, clusters and APIs inside Emacs";
+  description = "devtools.el: Postgres databases and HTTP APIs inside Emacs";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

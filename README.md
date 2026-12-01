@@ -1,8 +1,9 @@
 # devtools.el
 
-Databases, clusters and APIs for the current environment, inside Emacs.
-This first slice covers **environment profiles**, a **menu**, **Postgres** and
-**HTTP** requests.
+Postgres databases and HTTP APIs for the current environment, inside Emacs:
+**environment profiles**, a **menu**, **Postgres** queries and **HTTP**
+requests, with their **history**, and secrets from auth-source or **sops**
+files.
 
 ## Features
 

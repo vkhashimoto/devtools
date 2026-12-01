@@ -139,7 +139,7 @@ select * from invoices where customer = :customer and issued >= now() - interval
 
 `--@@ name = value` lines are settings of devtools itself, kept apart from
 parameters so that a setting and a parameter can share a name.  The one setting
-so far is `timeout`, below.
+is `timeout`, below.
 
 ## Timeouts
 

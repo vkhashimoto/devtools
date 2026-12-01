@@ -33,7 +33,7 @@
 ;; `--@@ NAME = VALUE' lines are settings rather than parameters, kept
 ;; apart so that a setting and a parameter can share a name; they apply
 ;; from outside blocks too.  `devtools-sql-query-settings' returns
-;; either kind for a query.  The one setting so far is `timeout', see
+;; either kind for a query.  The one setting is `timeout', see
 ;; `devtools-sql-query-timeout'.
 
 ;;; Code:

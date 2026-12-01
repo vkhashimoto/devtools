@@ -126,7 +126,7 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
 
 ;;;###autoload (autoload 'devtools-menu "devtools-menu" nil t)
 (transient-define-prefix devtools-menu ()
-  "Databases, clusters and APIs for the current environment."
+  "Postgres databases and HTTP APIs for the current environment."
   [:description devtools-menu--title
    ["Environment"
     ("e" "Switch" devtools-switch-profile :transient t)

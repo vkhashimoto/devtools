@@ -1,7 +1,7 @@
 # devtools-server
 
 Emacs and the server talk JSON-RPC 2.0 over the server's stdin/stdout, framed
-like LSP (`Content-Length` headers).  Methods so far:
+like LSP (`Content-Length` headers).  Its methods:
 
 | Method             | Purpose                                                    |
 |--------------------|------------------------------------------------------------|

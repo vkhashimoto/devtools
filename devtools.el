@@ -1,4 +1,4 @@
-;;; devtools.el --- Databases, clusters and APIs in one place  -*- lexical-binding: t; -*-
+;;; devtools.el --- Postgres databases and HTTP APIs per environment  -*- lexical-binding: t; -*-
 
 ;; Version: 0.0.2
 ;; Package-Requires: ((emacs "29.1") (transient "0.7"))

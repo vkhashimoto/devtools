@@ -9,7 +9,7 @@
 ;;; Code:
 
 (defgroup devtools nil
-  "Databases, clusters and APIs in one place."
+  "Postgres databases and HTTP APIs per environment."
   :group 'tools
   :prefix "devtools-")
 

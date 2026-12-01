@@ -1,0 +1,419 @@
+# HTTP
+
+An environment lists its APIs under `:http`, next to `:postgres`:
+
+```elisp
+(staging
+ :request-timeout "30s"                   ; every API of the environment
+ :http ((:name "api" :base-url "https://api.staging.internal/v1"
+         :headers (("Accept" . "application/json"))
+         :auth bearer)
+        (:name "local-dev" :base-url "https://localhost:8443"
+         :insecure t                      ; self-signed certificate
+         :request-timeout "none")))       ; overrides the environment's
+```
+
+- `:base-url` is put in front of relative URLs (`GET /orders` →
+  `https://api.staging.internal/v1/orders`).
+- `:headers` go with every request; a header of the same name in a request
+  replaces one of these.
+- `:auth bearer` sends the auth-source secret of the host the request goes to as
+  `Authorization: Bearer …`; `:auth basic` sends login and secret.  Nothing is
+  sent without `:auth`, and a request with its own `Authorization` keeps it:
+
+  ```
+  machine api.staging.internal login token password eyJhbGciOi…
+  ```
+
+- `:auth-login` picks the auth-source entry by its login, for a host with
+  several (a bearer token and a basic login, say); without it, the first entry
+  for the host and port is used, whatever its login.
+- `:auth-secret (sops "KEY")` takes the secret from a sops file instead of
+  auth-source, see [Secrets in sops files](sops.md).
+- `:insecure t` skips TLS checks; `:request-timeout` limits how long a request
+  may take, the environment's own applying to every API without one.
+- `:values` holds what the functions of request files read per environment,
+  see [Functions](#functions).
+
+A request file's `#@@` settings override these keys, see [Settings](#settings).
+
+## Keys
+
+| Key         | Action                                            |
+|-------------|---------------------------------------------------|
+| `C-c d h q` | Default request file of an HTTP API               |
+| `C-c d h n` | Named request file of an HTTP API (new or existing) |
+| `C-c d h f` | Find a request file of the environment by name or description |
+| `C-c d h F` | Find a request file of any environment |
+| `C-c d h s` | Find a request of the environment by its `##` description |
+| `C-c d h S` | Find a request of any environment by its description |
+| `C-c d h h` | History of requests (see [History of requests](#history-of-requests)) |
+
+## Request files
+
+`C-c d h q` opens an API's default request file, `<environment>/<api>.http`, and
+`C-c d h n` a named one, `<environment>/<api>/<name>.http` (asking for a
+description, its first line `# …`, when new), under
+`devtools-http-request-directory`.  Each file has its own response buffer
+(`*HTTP Response: staging/api*`, `*HTTP Response: staging/api/orders*`).
+
+## Requests
+
+**A request is a block**, from a `##` line, its description, to a `#!` line, as
+`--#`…`--!` is a query.  An HTTP request has a blank line between its headers and
+its body, so blank lines can't end one: there is no request outside a block,
+and a `##` without its `#!` is an invalid block, which `C-c C-c` refuses.  The
+bar of query files marks the block at point, what `C-c C-c` would send, in the
+environment's color, and nothing outside blocks; an invalid block gets a dashed
+bar (`devtools-block-invalid`), up to the next `##` line, so a missing `#!`
+shows before you send.
+
+```
+# Orders API
+@id = 42
+
+## Get an order
+GET /orders/{{id}}
+#!
+
+## Create an order
+#@ customer = acme
+#@@ timeout = 5s
+POST /orders
+Content-Type: application/json
+
+{
+  "customer": "{{customer}}"
+}
+#!
+```
+
+In a block, in this order:
+
+1. parameter (`#@`, `@`), setting (`#@@`) and comment (`#`) lines;
+2. the request line, `METHOD URL` (an `HTTP/1.1` after it is ignored), or the
+   URL alone for a `GET`;
+3. headers, `Name: value`, with `#` comment lines among them if you like;
+4. a blank line and the body, everything up to the `#!`, sent as written
+   (`#` lines in it included); trailing blank lines are dropped.
+
+## Finding requests
+
+**Finding** works as for query files, with the same letters in the HTTP
+submenu.  A request file's description is its first line when that is a `#`
+comment (not `##`, `#@` or `#!`); a request's is the rest of its `##` line.
+
+- `C-c d h f` (`devtools-http-find-file`) lists the environment's request files
+  with their descriptions, so any word of either finds a file; every API's
+  default file is listed, even before it exists.  `C-c d h F`
+  (`devtools-http-find-file-everywhere`) lists those of every environment, each
+  prefixed with its name.
+- `C-c d h s` (`devtools-http-find-request`) lists the described requests of the
+  environment's files with where they are, so any word of either finds a
+  request, and goes to its `##` line.  Open files are read as they are, unsaved
+  changes included.  `C-c d h S` (`devtools-http-find-request-everywhere`) looks
+  in every environment.
+
+```
+Request [staging]:
+Get an order     api:4
+Create an order  api/orders:8
+```
+
+In a request or response buffer they look in that buffer's environment, and
+`-e` picks another one for once (`C-c d -e prod RET h f`); a prefix argument
+(`C-c d h C-u f`) looks in every environment.
+
+## Parameters
+
+**Parameters** work as in query files, written `{{name}}` (`:name` would clash with
+`host:8080` and JSON), in the URL, headers and body:
+
+- `#@ name = value`, the comment form like `--@`, or REST Client's
+  `@name = value`.  The value is the rest of the line, as written (no quotes needed).
+- **Inside a block**, they apply to that request when it is sent, and nothing is kept.
+- **Outside blocks**, a line applies to nothing by itself: `C-c C-c` on it (or on a
+  region holding only such lines) **binds** it for the file, shown in the header
+  line, until `@unset name` (run the same way), `C-c C-u` or the buffer goes.
+  Unlike REST Client, `@id = 42` at the top of the file is not used until you run it.
+- A block's own lines win over what is bound; a parameter without a value stops
+  the request, naming it.  `{{$guid}}` and other non-names are sent as written.
+
+## Settings
+
+**Settings**, `#@@ name = value`, override the API's keys for the requests below
+them outside blocks, or for their block only.  From the strongest: the block's
+`#@@` line, the latest one outside blocks above the block, the API's key, then
+(for `timeout`) the environment's:
+
+| Setting    | Overrides                   | Value                                                        |
+|------------|-----------------------------|--------------------------------------------------------------|
+| `base-url` | `:base-url`                 | an `http://` or `https://` URL; credentials are looked up for the host it points at |
+| `timeout`  | `:request-timeout`, else the environment's | a duration as for queries (`500ms`, `30s`, `10min`), `0` or `none` |
+| `auth`     | `:auth`                     | `bearer`, `basic`, or `none` to send no `Authorization` of the API's |
+| `auth-login` | `:auth-login`             | the login of the auth-source entry to use; without, the first for the host and port |
+| `insecure` | `:insecure`                 | `true` or `false` (`yes` or `no`): skip TLS checks or not   |
+| `invalidate-on` | —                      | statuses (`401`), classes (`5xx`) and function calls (`(token-expired-p)`), or `none`: when to drop the cached values the request used, see [Functions](#functions) |
+| `resend`   | —                           | `true` or `false` (the default): send once more after `invalidate-on` dropped cached values |
+
+```
+#@@ base-url = https://localhost:8443/v1
+#@@ insecure = yes
+
+## Health, without a token
+#@@ auth = none
+GET /health
+#!
+```
+
+- Values may hold parameters: `#@@ base-url = https://{{host}}/v1`, a parameter
+  without a value stopping the request as in the request itself, and function
+  calls, `{{(…)}}` (see [Functions](#functions)).
+- **Only settings override the API's keys, never parameters**: `@base-url = …`
+  is a parameter like any other, and `{{base-url}}` means only that parameter.
+- Names and booleans are case-insensitive.  An unknown setting, or an invalid
+  value (a boolean other than true, false, yes or no, a URL without `http://`
+  or `https://`…), stops the request.
+
+## Keys in a request file
+
+| Key       | Action                                                          |
+|-----------|-----------------------------------------------------------------|
+| `C-c C-c` | Send the request of the block at point; outside blocks, on a parameter line (or a region of them), bind or unbind those parameters |
+| `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
+| `C-c C-k` | Cancel what this file is sending                                |
+| `C-c C-u` | Unbind every parameter bound in this file                       |
+
+## The response buffer
+
+The response buffer shows the status line, the number of headers (`h` shows
+them), and the body: JSON indented and highlighted (only whitespace changes, so
+`1.10` stays `1.10`), anything else as it came, a binary body by its size.  Its
+header line has the request, the status, the time taken, the size and the
+timeout.  Redirects are followed; bodies over `devtools-http-max-body-size`
+(10 MB) are cut, and say so.
+
+In a response buffer (`devtools-http-response-mode`):
+
+| Key   | Action                                                              |
+|-------|---------------------------------------------------------------------|
+| `?`   | Menu of these commands; those that would not work now are faded     |
+| `RET` | Go to the request's block in its file (its `##` line)               |
+| `g`   | Send the same request again, with the same parameter values, its function calls made again |
+| `k`   | Cancel it while it runs                                             |
+| `h`   | Show or hide the headers                                            |
+| `w`   | Copy the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
+| `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
+| `q`   | Quit                                                                |
+
+`RET` follows the block through the edits made since while its file stays open;
+otherwise it goes to the line the block was on, or finds it by its text, saying
+so if it moved or changed since it was sent.  A binary body is never copied:
+`w` says so, and `W` copies the status line and headers only.
+
+## Functions
+
+`{{(fn arg …)}}` in the URL, a header, the body or a setting's value calls an
+Elisp function when the request is sent, and puts what it returns there: a
+string, or a number, formatted.  Nothing to declare, any function will do:
+
+```
+## Orders of a client
+#@ client = acme corp
+GET /orders?since={{(format-time-string "%F")}}
+X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
+#!
+```
+
+- Arguments are strings, numbers, symbols and parameters, `{{name}}`, each
+  one string, spaces and all: `{{(my-oauth-token "staging" {{client}})}}`.
+  Anything else (a call in a call), an unbalanced call, an unknown function, one
+  failing or returning anything but a string or a number: nothing is sent, and
+  the minibuffer says why.
+- The calls are made each time the request is sent, so `g` in the response buffer
+  makes them again.
+- `devtools-http-functions` gives some functions a short name, looked up first:
+  - `{{(authinfo)}}`: the auth-source secret of the host (and port) the request
+    goes to, as `:auth` takes it, in a header or the body;
+    `{{(authinfo "HOST")}}` or `{{(authinfo "HOST" "LOGIN")}}` for another one.
+    Without one, the error gives the authinfo line to add.  In Elisp,
+    `devtools-http-authinfo`.
+  - `{{(sops "KEY")}}`: the value at `KEY` in `devtools-sops-file`, or
+    `{{(sops "KEY" "FILE")}}` in another sops file, see
+    [Secrets in sops files](sops.md).  In Elisp,
+    `devtools-sops-secret`.
+  - `{{(setting "base-url")}}`: a setting's value in force, after overrides,
+    such as the base URL in a body (`{{base-url}}` would be a parameter).  In
+    Elisp, `devtools-http-setting`.
+  - `{{(value "client-id")}}`: a value of the API's `:values`, see below;
+    `{{(value "client-id" "auth")}}` for another API of the environment.  In
+    Elisp, `devtools-http-value`.
+- A function sees the request: `(devtools-http-parameter "client")` (the block's
+  value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
+  the variable `devtools-http-context`, a plist with `:profile`, `:api`,
+  `:method`, `:url`, `:parameters`, `:settings` and `:template` (the request
+  before its calls).
+- `devtools-http-fetch` sends a request and waits for it, through devtools-server
+  like any request (same TLS, timeouts, redirects): `:method` (POST with a body,
+  else GET), `:url` (a relative one is joined to the request's base URL, after
+  overrides), `:headers` (an alist), `:body`, or `:form` (an alist, sent
+  URL-encoded) or `:json-body` (sent as JSON), `:timeout` (seconds or a duration,
+  30s by default) and `:insecure`.  It returns `(:status :headers :body :json)`,
+  `:json` being the body parsed (hash tables) when it is JSON.  Any status is
+  returned; a network error signals one.  `C-g` stops it.
+
+**Where functions live.**  `functions.el` in `devtools-http-request-directory`,
+next to the environments' directories, is loaded when a call needs a function:
+the first time, and again whenever it changed, so editing it needs no reload
+(`devtools-http-functions-file` names another file).  It is shared by every
+environment; what differs per environment goes in the profiles, in an API's
+`:values`, which functions read with `devtools-http-value`:
+
+```elisp
+(staging
+ :http ((:name "api" :base-url "https://api.staging.internal/v1"
+         :values (:token-url "https://auth.staging.internal/oauth/token"
+                  :client-id "devtools-staging"))))
+(prod
+ :http ((:name "api" :base-url "https://api.prod.internal/v1"
+         :values (:token-url "https://auth.prod.internal/oauth/token"
+                  :client-id "devtools-prod"))))
+```
+
+```elisp
+;; functions.el: one function, every environment.
+(defun my-oauth-token ()
+  (devtools-http-cached 'my-oauth-token :ttl 3300
+    (let* ((url (devtools-http-value :token-url))
+           (client (devtools-http-value :client-id))
+           (reply (devtools-http-fetch
+                   :method "POST" :url url
+                   :form `(("grant_type" . "client_credentials")
+                           ("client_id" . ,client)
+                           ("client_secret" . ,(devtools-http-authinfo
+                                                (url-host (url-generic-parse-url url))
+                                                client))))))
+      (gethash "access_token" (plist-get reply :json)))))
+```
+
+- `(devtools-http-value :token-url)` reads the `:values` of the request's own
+  API, in its environment; `(devtools-http-value :token-url "auth")` those of the
+  environment's API named `auth`, for a token every API of the environment shares.
+  The name is a keyword, a symbol or a string; nil when there is no such value,
+  an unknown API stopping the request.
+- The client secret stays in authinfo, one line per environment
+  (`machine auth.staging.internal login devtools-staging password …`).
+
+**Caching.**  A function fetching a token would fetch one for every request;
+`devtools-http-cached` keeps its value.  An OAuth2 client-credentials token:
+
+```elisp
+(defun my-oauth-token ()
+  (devtools-http-cached 'my-oauth-token :ttl 3500
+    (gethash "access_token"
+             (plist-get (devtools-http-fetch
+                         :method "POST" :url "https://auth.example.com/oauth/token"
+                         :form `(("grant_type" . "client_credentials")
+                                 ("client_id" . ,(devtools-http-parameter "client"))
+                                 ("client_secret" . ,(devtools-http-authinfo
+                                                      "auth.example.com"
+                                                      (devtools-http-parameter "client")))))
+                        :json))))
+```
+
+```
+#@@ invalidate-on = 401
+#@@ resend = true
+
+## Orders of a client
+#@ client = acme
+GET /orders
+Authorization: Bearer {{(my-oauth-token)}}
+#!
+```
+
+- `(devtools-http-cached KEY :ttl SECONDS BODY…)` keeps BODY's value per KEY,
+  environment and arguments (those the function named KEY was called with), for
+  SECONDS (without `:ttl`, until dropped).
+- A value is reused only while the parameters, settings and `:values` BODY read
+  (`devtools-http-parameter`, `devtools-http-setting`, `devtools-http-value`, or
+  a relative `devtools-http-fetch` URL, which reads `base-url`) have the same
+  values, so editing a profile's `:values` fetches a new token:
+  another client gets another token, and going back to the first reuses its
+  own.  A cached function calling another depends on what that one read too.
+- Nothing is kept for a nil value, nor outside a request.  `M-x
+  devtools-http-clear-cache` drops every value.
+
+**Invalidation.**  The function says how long a value lasts; the request says
+when it is no longer good:
+
+- `#@@ invalidate-on = 401 403 5xx (token-expired-p)` lists statuses, classes
+  (`4xx`, `5xx`) and function calls, mixed.  A function gets the response, a
+  plist `(:status :headers :body :json)`, the request, and the call's arguments;
+  non-nil is a match.
+- When the response matches, every cached value the request used, directly or
+  through nested functions, is dropped; the header line says `1 cached value
+  dropped`.
+- `#@@ resend = true` then makes the calls again and sends the request once
+  more; the header line says `resent after 401`, and a call failing then shows in
+  the response buffer.  By default (`false`, which also turns off a `true` above
+  the block), a match only drops the values: the next send gets new ones.
+
+**Trust.**  `{{(…)}}` runs Elisp from request files, as a file-local `eval:`
+does, and `functions.el` is loaded as any Elisp: only use request files and a
+functions file you trust.
+
+## History of requests
+
+With `devtools-mode` on, every request sent (`C-c C-c`, `C-c C-t`, `g` in a
+response buffer, `r` in the history) is recorded when it ends, answered or
+failed: when, where (environment, API, request file, the line of its `##` and its
+block as written), its description (the text of its `##` line), the method and
+URL, the status, size and time taken or the error, its timeout, and the request
+itself as a **template**: parameters
+replaced by the values they had, function calls kept as written,
+`{{(my-oauth-token "acme")}}`.  A request that `#@@ resend = true` sends once
+more is an entry of its own, saying `Resent after 401` in `v`.  A request whose
+calls fail is not sent, so not recorded.  `C-c d h h` lists them, newest first,
+in `*HTTP History*` (`C-c d H` with the queries, see [History](history.md)), the
+description in a column of its own, before the request:
+
+| Key   | Action                                                              |
+|-------|---------------------------------------------------------------------|
+| `n` / `p` | Next / previous entry; while `v` shows an entry, show this one instead |
+| `RET` | Go to the request in its file (its block found by its text, else its old line) |
+| `v`   | Show the whole entry and request                                    |
+| `r`   | Send the request again, its function calls made anew               |
+| `w`   | Copy the request, as a block                                        |
+| `s` / `E` | Filter by text, by environment                                  |
+| `c`   | Clear the filters                                                   |
+| `k`   | Delete the entry                                                    |
+| `D`   | Delete the whole history of requests                                |
+| `g`   | Refresh                                                             |
+| `?`   | Menu with all of the above, those that would not work faded         |
+
+**No secrets in the history.**  Nothing a function returned is kept: headers,
+URL parts, bodies and settings made by calls stay as written.  Only the
+request's own headers are kept, so not the API's `:headers`, nor the
+`Authorization` its `:auth` adds from auth-source.  The URL shown and kept is the
+template's, joined to the base URL as written (`#@@ base-url`, else `:base-url`),
+its calls unevaluated.  (A secret you write in a request file as is, outside a
+function, is kept like the rest of the file's text.)
+
+- `r` sends the template again to the API of that name in the environment, as
+  the profiles define it now (an error if it is gone): its calls are made again
+  (the cache keeps that cheap), its settings apply again, and `:auth` adds its
+  `Authorization` again.  The response goes to the request file's response buffer
+  when the file is still there, and `RET` there goes to the request.
+- `w` copies the request as it was sent, as a block from `##` to `#!`: its
+  settings (a timeout typed with `C-c C-t` as `#@@ timeout`), the request line
+  with the URL as written, its own headers and its body, parameters replaced and
+  calls as written.  Pasted in a request file of the API, it sends the same
+  request.
+- In the buffer `v` opens, `RET` goes to the request in its file and `n` / `p`
+  (or `M-n` / `M-p`) show the next / previous entry of the list.
+
+The history is saved in `devtools-http-history-file`, one entry per line (a
+damaged line is skipped), and keeps the newest `devtools-http-history-size`
+entries (1000; 0 records nothing).  It holds the requests as written, so the
+file is created readable by you only.

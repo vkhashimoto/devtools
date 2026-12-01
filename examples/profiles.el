@@ -26,7 +26,7 @@
 ;; The sops environment takes its secrets from a file encrypted with
 ;; sops instead: secrets.yaml, next to this file, holds them all.
 ;; Encrypt a copy and set `devtools-sops-file' to it, see "Secrets in
-;; sops files" in the README.
+;; sops files" in docs/sops.md.
 
 ;; Functions called by {{(...)}} in request files: my-token.
 (setq devtools-http-functions-file

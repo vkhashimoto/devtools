@@ -38,17 +38,21 @@ starts on first use (see [devtools-server](docs/server.md)).
 
 ```elisp
 (use-package devtools
-  :ensure nil
-  :load-path "~/code/poc/devtools"
+  :vc (:url "https://github.com/vkhashimoto/devtools" :rev :newest)
   :demand t
   :bind ("C-c d" . devtools-menu)
   :config
-  (load "~/code/poc/devtools/examples/profiles.el")  ; or your own profiles
+  ;; The example profiles, from the installed package; or your own.
+  (load (expand-file-name "examples/profiles.el"
+                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 ```
 
+devtools-server and the demo database are built from a clone of the repository:
+
 ```sh
-cd server && go build -o ~/.local/bin/devtools-server .
+git clone https://github.com/vkhashimoto/devtools && cd devtools
+(cd server && go build -o ~/.local/bin/devtools-server .)
 nix develop -c scripts/demo-db.sh start   # a demo database to try it on
 ```
 

@@ -2,18 +2,24 @@
 
 ## Loading devtools
 
-Add to `config.org` *after* the magit section (it needs `transient`):
+Add to your init file, to install devtools from GitHub and load it:
 
 ```elisp
 (use-package devtools
-  :ensure nil
-  :load-path "~/code/poc/devtools"
+  :vc (:url "https://github.com/vkhashimoto/devtools" :rev :newest)
   :demand t
   :bind ("C-c d" . devtools-menu)
   :config
-  (load "~/code/poc/devtools/examples/profiles.el")  ; or your own profiles
+  ;; The example profiles, from the installed package; or your own.
+  (load (expand-file-name "examples/profiles.el"
+                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 ```
+
+`:vc` in `use-package` needs Emacs 30.  On Emacs 29, install it first with
+`M-x package-vc-install RET https://github.com/vkhashimoto/devtools`, and drop the
+`:vc` line.  `transient`, which devtools needs, comes with Emacs 30, else it is
+installed from GNU ELPA along with devtools.
 
 ## The example profiles
 
@@ -35,12 +41,13 @@ after `direnv allow`).  Everything else goes through devtools-server.
 
 ## devtools-server
 
-Queries run through **devtools-server** (`server/`, Go).  Build it with Go 1.25
-or later, with or without Nix (`nix develop` provides Go); Go downloads the
-dependencies listed in `server/go.mod`:
+Queries run through **devtools-server** (`server/`, Go).  Build it from a clone
+of the repository with Go 1.25 or later, with or without Nix (`nix develop`
+provides Go); Go downloads the dependencies listed in `server/go.mod`:
 
 ```sh
-cd server && go build -o ~/.local/bin/devtools-server .
+git clone https://github.com/vkhashimoto/devtools && cd devtools
+(cd server && go build -o ~/.local/bin/devtools-server .)
 ```
 
 Emacs needs to find it on `exec-path`, or set `devtools-server-program` to its
@@ -58,12 +65,15 @@ or in a file encrypted with sops, see [Secrets in sops files](sops.md).
 
 ## With Nix
 
-To install it through Nix with your own Emacs, add `overlays.default` to your
+To install it through Nix with your own Emacs, take the flake
+`github:vkhashimoto/devtools` as an input, add its `overlays.default` to your
 nixpkgs and use `emacsPackages.devtools` (or `epkgs.devtools` in
 `emacsWithPackages`).  `packages.default` is compiled for the flake's Emacs,
 which may differ from yours.
 
 ## Try it with the demo database
+
+From a clone of the repository:
 
 ```sh
 nix develop -c scripts/demo-db.sh start   # stop: nix develop -c scripts/demo-db.sh stop

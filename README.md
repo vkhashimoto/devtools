@@ -22,7 +22,9 @@ Add to `config.org` *after* the magit section (it needs `transient`):
 The example profiles point every environment at two servers on this machine,
 the demo database (below) and an [httpbin](https://github.com/postmanlabs/httpbin)
 on `127.0.0.1:8088`, and list the
-authinfo lines they need in their first comment.  They also point
+authinfo lines they need in their first comment; their `sops` environment takes
+its secrets from a sops file instead, see
+[Secrets in sops files](#secrets-in-sops-files).  They also point
 `devtools-http-functions-file` at `examples/functions.el`, the token function
 their request files can call.
 
@@ -1041,33 +1043,42 @@ auth-source finds a secret by host, port and login, which doesn't fit every
 secret: two databases with the same user on one server, a token that isn't
 tied to the host it is sent to.  A file encrypted with
 [sops](https://github.com/getsops/sops) finds it by its path instead, and
-can be kept in git, next to the profiles:
+can be kept in git, next to the profiles.  `examples/secrets.yaml` holds the
+secrets of the example profiles this way; before it is encrypted:
 
 ```yaml
-# ~/secrets/devtools.yaml, before it is encrypted
-staging:
-  db: stg-password
-  api-token: eyJhbGciOi…
+local:
+  db: devpass
 prod:
-  db: prd-password
-  reports-db: other-password
+  httpbin:
+    token: any-token
+    password: pass
 ```
+
+The `sops` environment of `examples/profiles.el` takes its secrets from it, by
+their path:
 
 ```elisp
-(setq devtools-sops-file "~/secrets/devtools.yaml")
+(setq devtools-sops-file "~/secrets/devtools.yaml")   ; the encrypted copy, below
 
-(prod
- :postgres ((:name "app" :host "pg.prod" :user "app" :database "app"
-             :password (sops "prod.db"))
-            (:name "reports" :host "pg.prod" :user "app" :database "reports"
-             :password (sops "prod.reports-db")))
- :http ((:name "api" :base-url "https://api.prod.internal"
-         :auth bearer :auth-secret (sops "prod.api-token"))))
+(setq devtools-profiles
+      '((sops
+         :postgres ((:name "app" :host "localhost" :port 54329
+                     :user "dev" :database "app"
+                     :password (sops "local.db")))
+         :http ((:name "httpbin" :base-url "http://127.0.0.1:8088"
+                 :headers (("Accept" . "application/json"))
+                 :auth bearer :auth-secret (sops "prod.httpbin.token"))
+                (:name "httpbin-basic" :base-url "http://127.0.0.1:8088"
+                 :auth basic :auth-login "user"
+                 :auth-secret (sops "prod.httpbin.password"))))))
 ```
 
-`examples/secrets.yaml` holds the secrets of the example profiles this way, and
-`examples/sops.yaml` is a `.sops.yaml` saying which key to encrypt for. To use
-them, copy both and put your GPG fingerprint (or age public key) in the
+`(sops …)` is not a function: it is data inside the quoted profiles, which
+devtools reads.  Evaluated on its own, it fails with `void-function sops`.
+
+`examples/sops.yaml` is a `.sops.yaml` saying which key to encrypt for.  To use
+both, copy them and put your GPG fingerprint (or age public key) in the
 `.sops.yaml`:
 
 ```sh
@@ -1079,6 +1090,12 @@ cd ~/secrets && sops encrypt -i devtools.yaml  # sops reads .sops.yaml from here
 
 `sops edit ~/secrets/devtools.yaml` changes the file later, decrypted in your
 editor, from any directory.
+
+With `devtools-sops-file` set and the demo database and httpbin running, switch
+to the `sops` environment: `app` logs in with `local.db`, `GET /bearer` on
+`httpbin` answers with the token `any-token`, and `GET /basic-auth/user/pass` on
+`httpbin-basic` with 200.  `(devtools-sops-secret "local.db")` returns a value
+on its own.
 
 - `(sops KEY)` is the value at `KEY` in `devtools-sops-file`, a dotted path;
   a number stands for an element of a list (`servers.0.password`).

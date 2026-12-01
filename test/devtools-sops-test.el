@@ -248,7 +248,21 @@ one line per run.  Return the script's file name."
                                         ("prod.httpbin.password" . "pass")
                                         ("prod.client-secret" . "PRD-SECRET")
                                         ("prod.replicas.0" . "devpass")))
-        (should (equal (devtools-sops-secret key) value))))))
+        (should (equal (devtools-sops-secret key) value)))
+      ;; The sops environment of examples/profiles.el finds its secrets there.
+      (let ((devtools-profiles nil)
+            (devtools-http-functions-file nil)
+            (devtools--current-profile nil))
+        (load (expand-file-name "profiles.el" examples) nil t)
+        (should (equal (devtools-sql--password (car (devtools-env :postgres 'sops))) "devpass"))
+        (pcase-dolist (`(,api . ,authorization)
+                       `(("httpbin" . "Bearer any-token")
+                         ("httpbin-basic" . ,(concat "Basic " (base64-encode-string "user:pass" t)))))
+          (let ((request (devtools-http-evaluate-request
+                          '(:method "GET" :url "/get")
+                          (seq-find (lambda (a) (equal (plist-get a :name) api)) (devtools-env :http 'sops))
+                          'sops)))
+            (should (equal (cdr (assoc "Authorization" (plist-get request :headers))) authorization))))))))
 
 ;;; Postgres and HTTP
 

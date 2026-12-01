@@ -23,10 +23,10 @@
 ;; secrets the token function of functions.el, next to this file, sends
 ;; for staging and prod, httpbin's /post standing for a token endpoint.
 ;;
-;; Any of them can come from a file encrypted with sops instead, see
-;; "Secrets in sops files" in the README and secrets.yaml, next to this
-;; file, which holds them all: :password (sops "local.db") on a
-;; connection, :auth-secret (sops "prod.httpbin.token") on an API.
+;; The sops environment takes its secrets from a file encrypted with
+;; sops instead: secrets.yaml, next to this file, holds them all.
+;; Encrypt a copy and set `devtools-sops-file' to it, see "Secrets in
+;; sops files" in the README.
 
 ;; Functions called by {{(...)}} in request files: my-token.
 (setq devtools-http-functions-file
@@ -67,4 +67,17 @@
          :face (:foreground "white" :background "purple" :weight bold)
          :postgres ((:name "app" :host "localhost" :port 54329
                      :user "dev" :database "app"))
-         :http ((:name "httpbin" :base-url "http://127.0.0.1:8088")))))
+         :http ((:name "httpbin" :base-url "http://127.0.0.1:8088")))
+        (sops
+         ;; Every secret from `devtools-sops-file', by its path in it.
+         :color "teal"
+         :postgres ((:name "app" :host "localhost" :port 54329
+                     :user "dev" :database "app"
+                     :password (sops "local.db")))
+         :http ((:name "httpbin" :base-url "http://127.0.0.1:8088"
+                 :headers (("Accept" . "application/json"))
+                 :auth bearer :auth-secret (sops "prod.httpbin.token"))
+                ;; For /basic-auth/user/pass: login user, its password from sops.
+                (:name "httpbin-basic" :base-url "http://127.0.0.1:8088"
+                 :auth basic :auth-login "user"
+                 :auth-secret (sops "prod.httpbin.password"))))))

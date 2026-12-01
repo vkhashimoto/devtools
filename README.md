@@ -48,6 +48,8 @@ Passwords live in `~/.authinfo.gpg` (or `~/.authinfo`):
 machine localhost port 54329 login dev password devpass
 ```
 
+or in a file encrypted with sops, see [Secrets in sops files](#secrets-in-sops-files).
+
 ## Try it with the demo database
 
 ```sh
@@ -675,6 +677,8 @@ An environment lists its APIs under `:http`, next to `:postgres`:
 - `:auth-login` picks the auth-source entry by its login, for a host with
   several (a bearer token and a basic login, say); without it, the first entry
   for the host and port is used, whatever its login.
+- `:auth-secret (sops "KEY")` takes the secret from a sops file instead of
+  auth-source, see [Secrets in sops files](#secrets-in-sops-files).
 
 `C-c d h q` opens an API's default request file, `<environment>/<api>.http`, and
 `C-c d h n` a named one, `<environment>/<api>/<name>.http` (asking for a
@@ -851,6 +855,10 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
     `{{(authinfo "HOST")}}` or `{{(authinfo "HOST" "LOGIN")}}` for another one.
     Without one, the error gives the authinfo line to add.  In Elisp,
     `devtools-http-authinfo`.
+  - `{{(sops "KEY")}}`: the value at `KEY` in `devtools-sops-file`, or
+    `{{(sops "KEY" "FILE")}}` in another sops file, see
+    [Secrets in sops files](#secrets-in-sops-files).  In Elisp,
+    `devtools-sops-secret`.
   - `{{(setting "base-url")}}`: a setting's value in force, after overrides,
     such as the base URL in a body (`{{base-url}}` would be a parameter).  In
     Elisp, `devtools-http-setting`.
@@ -1027,6 +1035,75 @@ damaged line is skipped), and keeps the newest `devtools-http-history-size`
 entries (1000; 0 records nothing).  It holds the requests as written, so the
 file is created readable by you only.
 
+## Secrets in sops files
+
+auth-source finds a secret by host, port and login, which doesn't fit every
+secret: two databases with the same user on one server, a token that isn't
+tied to the host it is sent to.  A file encrypted with
+[sops](https://github.com/getsops/sops) finds it by its path instead, and
+can be kept in git, next to the profiles:
+
+```yaml
+# ~/secrets/devtools.yaml, before `sops encrypt -i ~/secrets/devtools.yaml`
+staging:
+  db: stg-password
+  api-token: eyJhbGciOi…
+prod:
+  db: prd-password
+  reports-db: other-password
+```
+
+```elisp
+(setq devtools-sops-file "~/secrets/devtools.yaml")
+
+(prod
+ :postgres ((:name "app" :host "pg.prod" :user "app" :database "app"
+             :password (sops "prod.db"))
+            (:name "reports" :host "pg.prod" :user "app" :database "reports"
+             :password (sops "prod.reports-db")))
+ :http ((:name "api" :base-url "https://api.prod.internal"
+         :auth bearer :auth-secret (sops "prod.api-token"))))
+```
+
+- `(sops KEY)` is the value at `KEY` in `devtools-sops-file`, a dotted path;
+  a number stands for an element of a list (`servers.0.password`).
+  `(sops KEY FILE)` looks in another file, a relative one being relative to
+  the directory of `devtools-sops-file` (or to your home without one).  The value
+  must be a string or a number.
+- `:password` on a Postgres connection replaces auth-source; without it, the
+  password still comes from auth-source.
+- `:auth-secret` on an API is the secret its `:auth` sends, instead of
+  auth-source's: the bearer token, or with `:auth basic` the password,
+  `:auth-login` being the login.  `#@@ auth` and `#@@ auth-login` still
+  override `:auth` and `:auth-login`.
+- In request files, `{{(sops "prod.api-token")}}` or
+  `{{(sops "client-secret" "~/secrets/keys.yaml")}}` puts a value in the URL, a
+  header, the body or a setting, as `{{(authinfo)}}` does.  In Elisp,
+  `devtools-sops-secret`.  The history keeps the call, not the value.
+- A file is decrypted once (by `sops decrypt`, its output parsed in memory,
+  nothing written to disk) and kept until it changes.
+  `M-x devtools-sops-forget` forgets them all.
+- When sops fails, the minibuffer says so with its first line, and the buffer
+  `*devtools sops*` shows everything sops said.
+
+**GPG or age.**  sops decrypts a file with a key it was encrypted for, a GPG
+key or an [age](https://age-encryption.org) key, as `.sops.yaml` or `sops
+encrypt --pgp FINGERPRINT` / `--age age1…` chose.  `devtools-sops-key-type`
+says which one is tried first for a file encrypted for both, `gpg` (the default)
+or `age`; a file encrypted for one key only is decrypted with it either way.
+
+- **GPG**: gpg-agent asks for the passphrase, unless it has it cached
+  (`default-cache-ttl` in `~/.gnupg/gpg-agent.conf`).  Emacs runs sops without a
+  terminal, so the pinentry must be a graphical one (`pinentry-qt`,
+  `pinentry-gnome3`…): with `pinentry-curses` or `pinentry-tty`, decrypting
+  fails.  Emacs waits while the pinentry is open.
+- **age**: a key file, by default sops's own (`$SOPS_AGE_KEY_FILE`, else
+  `~/.config/sops/age/keys.txt`), or `devtools-sops-age-key-file`.  Without a
+  passphrase on it, nothing is asked.
+
+`sops` needs to be on `exec-path`, or set `devtools-sops-program` to its full
+path; the flake's dev shell has it, with `age` and `gpg`.
+
 ## devtools-server
 
 Emacs and the server talk JSON-RPC 2.0 over the server's stdin/stdout, framed
@@ -1117,7 +1194,11 @@ The server's own log is in `*devtools-server stderr*`.
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
   `functions.el` in `devtools-http-request-directory`).
-- `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `setting`).
+- `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`).
+- `devtools-sops-file`: the sops file `(sops KEY)` looks in;
+  `devtools-sops-key-type`: `gpg` (the default) or `age`, the key tried first;
+  `devtools-sops-age-key-file`: the age key file (default: sops's own);
+  `devtools-sops-program`: the sops program.
 - `devtools-http-history-file`, `devtools-http-history-size`: where the history
   of requests is saved (`devtools/http-history.eld`, next to the history of
   queries) and how many entries it keeps.

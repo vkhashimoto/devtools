@@ -7,6 +7,9 @@
 ;;   (:name "api" :base-url "https://api.staging.internal"
 ;;    :headers (("Accept" . "application/json")) :auth bearer)
 ;;
+;; :auth takes its secret from auth-source, by the URL's host, or from
+;; a sops file with :auth-secret (sops KEY), see devtools-sops.el.
+;;
 ;; `devtools-http-request' opens a request file per environment and API,
 ;; ENV/API.http, or ENV/API/NAME.http, under
 ;; `devtools-http-request-directory'.  A request goes in a block, from a
@@ -65,6 +68,7 @@
 (require 'url-util)
 (require 'devtools-profiles)
 (require 'devtools-server)
+(require 'devtools-sops)
 (require 'devtools-sql)
 (require 'devtools-http-response)
 
@@ -483,19 +487,25 @@ API-LABEL names the API in the error if a relative URL has no BASE."
                      url api-label))
         (t (concat (string-remove-suffix "/" base) (if (string-prefix-p "/" url) "" "/") url))))
 
-(defun devtools-http--authorization (auth url &optional login)
+(defun devtools-http--authorization (auth url &optional login secret where)
   "Return the Authorization header AUTH asks for, for URL, or nil.
 AUTH is `bearer' (the secret as a bearer token), `basic' (login and
 secret), both found in auth-source by URL's host and port, or nil.
 With LOGIN, only an entry with that login is used; without, the first
-for the host and port, whatever its login."
+for the host and port, whatever its login.  With SECRET, an API's
+:auth-secret, (sops KEY) or (sops KEY FILE), the secret is the one it
+stands for instead, and LOGIN basic's login; WHERE names that API, as
+PROFILE/API."
   (when auth
     (let* ((parsed (url-generic-parse-url url))
            (host (url-host parsed))
            (port (url-portspec parsed))
-           (found (car (apply #'auth-source-search :host host :max 1 :require '(:secret)
-                              (append (and port (list :port (number-to-string port)))
-                                      (and login (list :user login))))))
+           (found (if secret
+                      (list :user login
+                            :secret (devtools-sops-value secret (format ":auth-secret of %s" where)))
+                    (car (apply #'auth-source-search :host host :max 1 :require '(:secret)
+                                (append (and port (list :port (number-to-string port)))
+                                        (and login (list :user login)))))))
            (secret (plist-get found :secret))
            (secret (if (functionp secret) (funcall secret) secret)))
       (unless secret
@@ -782,6 +792,7 @@ setting is unknown or a call is not one."
 
 (defcustom devtools-http-functions
   '((authinfo . devtools-http-authinfo)
+    (sops . devtools-sops-secret)
     (setting . devtools-http--setting-function)
     (value . devtools-http--value-function))
   "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
@@ -1333,7 +1344,8 @@ milliseconds (0 for none), replaces the timeout.
 
 API's :headers come first, a header of the same name in the request
 replacing it, then the Authorization its :auth (or the auth setting)
-asks for, unless the request has one.  Signal a `user-error', so that
+asks for, with the secret of its :auth-secret if it has one, unless
+the request has one.  Signal a `user-error', so that
 nothing is sent, if a call fails or a setting is invalid."
   (devtools-http--call-with-state
    template api profile
@@ -1357,7 +1369,9 @@ nothing is sent, if a call fails or a setting is invalid."
                              headers))
             (authorization (and (not (assoc-string "Authorization" headers t))
                                 (devtools-http--authorization (plist-get settings :auth) url
-                                                              (plist-get settings :auth-login))))
+                                                              (plist-get settings :auth-login)
+                                                              (plist-get api :auth-secret)
+                                                              (format "%s/%s" profile (plist-get api :name)))))
             (body (and (plist-get template :body)
                        (devtools-http--evaluate-text (plist-get template :body) "the body")))
             (typed (plist-get template :typed-timeout)))

@@ -22,14 +22,19 @@ An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:
                \"#rrggbb\"): bold, and as the background in production.
   :face        a face, or face attributes such as (:foreground \"white\"
                :background \"purple\"), for its name instead of :color.
-  :postgres    list of connection plists, see `devtools-sql-connect'.
+  :postgres    list of connection plists, see `devtools-sql-connect'
+               and devtools-sql.el; :password (sops KEY) takes the
+               password from a sops file instead of auth-source.
   :http        list of API plists, see devtools-http.el:
                (:name \"api\" :base-url \"https://...\"), plus optional
                :headers ((\"Accept\" . \"application/json\")),
                :auth bearer or basic (credentials from auth-source,
                by the URL's host), :auth-login (the login of the
                auth-source entry to use, else the first for the
-               host), :insecure (skip TLS checks),
+               host), :auth-secret (sops KEY) or (sops KEY FILE)
+               (the secret from a sops file instead, see
+               devtools-sops.el, :auth-login being basic's login),
+               :insecure (skip TLS checks),
                :request-timeout, and :values, a plist of what the
                functions of request files read per environment, see
                `devtools-http-value'.  #@@ base-url, auth,

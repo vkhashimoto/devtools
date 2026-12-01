@@ -66,6 +66,10 @@
           packages = [
             pkgs.postgresql
             pkgs.go
+            # sops and its keys, for the sops tests.
+            pkgs.sops
+            pkgs.age
+            pkgs.gnupg
           ];
         };
       });
@@ -78,6 +82,9 @@
               nativeBuildInputs = [
                 (pkgs.emacs.pkgs.withPackages elispDeps)
                 pkgs.postgresql
+                pkgs.sops
+                pkgs.age
+                pkgs.gnupg
               ];
             }
             ''

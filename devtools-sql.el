@@ -12,7 +12,8 @@
 ;; write asks first, however it is run; see
 ;; `devtools-sql-confirm-production-writes'.
 ;; Passwords come from auth-source (~/.authinfo.gpg), matched on host,
-;; port and user.  Without one, psql asks for it in the minibuffer.
+;; port and user, or from a sops file with :password (sops KEY), see
+;; devtools-sops.el.  Without one, psql asks for it in the minibuffer.
 ;;
 ;; `devtools-sql-connect' opens a psql REPL.  `devtools-sql-query' opens
 ;; a saved .sql file per environment/connection; in it, C-c C-c runs the
@@ -37,6 +38,7 @@
 (require 'auth-source)
 (require 'pulse)
 (require 'devtools-profiles)
+(require 'devtools-sops)
 (require 'devtools-sql-result)
 (require 'devtools-server)
 (require 'devtools-sql-parameters)
@@ -178,12 +180,16 @@ buffer's datasource, when of PROFILE, is the default choice."
          (devtools-production-p profile))))
 
 (defun devtools-sql--password (conn)
-  "Return the auth-source password for CONN, or nil."
-  (apply #'auth-source-pick-first-password
-         :host (or (plist-get conn :host) "localhost")
-         :port (format "%s" (or (plist-get conn :port) 5432))
-         (when-let* ((user (plist-get conn :user)))
-           (list :user user))))
+  "Return the password for CONN, or nil.
+That is the secret its :password stands for, (sops KEY) or (sops KEY
+FILE), else auth-source's for its host, port and user."
+  (if-let* ((spec (plist-get conn :password)))
+      (devtools-sops-value spec (format ":password of %s" (plist-get conn :name)))
+    (apply #'auth-source-pick-first-password
+           :host (or (plist-get conn :host) "localhost")
+           :port (format "%s" (or (plist-get conn :port) 5432))
+           (when-let* ((user (plist-get conn :user)))
+             (list :user user)))))
 
 (defun devtools-sql--environment (conn profile)
   "Return the extra environment variables for psql on CONN in PROFILE."

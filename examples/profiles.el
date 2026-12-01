@@ -22,6 +22,10 @@
 ;; auth-login = user for /basic-auth/user/pass); the last two, the client
 ;; secrets the token function of functions.el, next to this file, sends
 ;; for staging and prod, httpbin's /post standing for a token endpoint.
+;;
+;; Any of them can come from a file encrypted with sops instead, see
+;; "Secrets in sops files" in the README: :password (sops "local.db")
+;; on a connection, :auth-secret (sops "prod.token") on an API.
 
 ;; Functions called by {{(...)}} in request files: my-token.
 (setq devtools-http-functions-file

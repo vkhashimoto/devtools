@@ -23,8 +23,9 @@
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
 ;; describes the table at point, see devtools-sql-table.el; M-n and M-p
-;; move to the next and previous query.  M-f, M-b, M-d and M-DEL take a
-;; run of * as a word, see `devtools-sql-forward-word'.
+;; move to the next and previous query; C-S-o goes to a query of the
+;; file, by its --# description, see `devtools-imenu'.  M-f, M-b, M-d
+;; and M-DEL take a run of * as a word, see `devtools-sql-forward-word'.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
 ;; query runs, see devtools-sql-parameters.el.
 ;;
@@ -39,6 +40,7 @@
 (require 'sql)
 (require 'auth-source)
 (require 'pulse)
+(require 'imenu)
 (require 'devtools-profiles)
 (require 'devtools-sops)
 (require 'devtools-sql-result)
@@ -1659,6 +1661,104 @@ Words are those of `devtools-sql-forward-word'."
   (interactive "p")
   (devtools-sql-kill-word (- arg)))
 
+;;; Going to a query of this file
+
+(declare-function consult-imenu "ext:consult-imenu" ())
+
+(defun devtools-imenu ()
+  "Go to a query or request of this file, picked by its description.
+Those without one are listed by their first line.  It is
+`consult-imenu' when consult is installed, else `imenu'; see
+`devtools-sql-imenu-create-index' and `devtools-http-imenu-create-index'."
+  (interactive)
+  (call-interactively (if (fboundp 'consult-imenu) #'consult-imenu #'imenu)))
+
+(defvar-local devtools-imenu--saved nil
+  "The imenu settings this buffer had before a devtools mode set its own.
+Each is (VARIABLE LOCAL VALUE), LOCAL non-nil if it was buffer-local.")
+
+(defun devtools-imenu--setup (function enable)
+  "Make FUNCTION this buffer's imenu index if ENABLE, else restore the old.
+The index is made again each time it is used (`imenu-auto-rescan'), so
+it has what was added since, saved or not."
+  (if enable
+      (unless devtools-imenu--saved
+        (setq devtools-imenu--saved
+              (mapcar (lambda (variable)
+                        (list variable (local-variable-p variable) (symbol-value variable)))
+                      '(imenu-create-index-function imenu-auto-rescan)))
+        (setq-local imenu-create-index-function function
+                    imenu-auto-rescan t))
+    (pcase-dolist (`(,variable ,local ,value) devtools-imenu--saved)
+      (if local
+          (set (make-local-variable variable) value)
+        (kill-local-variable variable)))
+    (setq devtools-imenu--saved nil))
+  (setq imenu--index-alist nil))
+
+(defun devtools-imenu--label (text)
+  "Return TEXT, the first line of a query or request, as its label.
+Runs of spaces are one, and a long line is cut to 60 columns."
+  (truncate-string-to-width (replace-regexp-in-string "[ \t]+" " " (string-trim text))
+                            60 nil nil t))
+
+(defun devtools-imenu--index (entries)
+  "Return ENTRIES, each (LABEL . POSITION), as an imenu index.
+imenu keeps only one of the entries with the same label, so each of
+those gets its line number: LABEL (line N).  Positions are markers when
+`imenu-use-markers' says so."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (entry entries)
+      (cl-incf (gethash (car entry) counts 0)))
+    (mapcar (pcase-lambda (`(,label . ,position))
+              (cons (if (> (gethash label counts) 1)
+                        (format "%s (line %d)" label (line-number-at-pos position t))
+                      label)
+                    (if imenu-use-markers (copy-marker position) position)))
+            entries)))
+
+(defun devtools-sql--imenu-entry (start end)
+  "Return the imenu entry of the query between START and END, or nil.
+That is (LABEL . POSITION): its --# description and that line, else
+its first line of SQL and where it starts.  Nil when it has only
+parameter, setting and comment lines."
+  (save-excursion
+    (goto-char start)
+    (skip-chars-forward " \t\n" end)
+    (let ((query-start (point)))
+      (if (and (looking-at devtools-sql--query-marker-regexp)
+               (not (string-empty-p (match-string 1))))
+          (cons (match-string-no-properties 1) query-start)
+        (let ((case-fold-search t)
+              (skip (concat "[ \t]*\\(?:$\\|--\\)\\|" devtools-sql--setting-line-regexp
+                            "\\|" devtools-sql--unset-line-regexp
+                            "\\|" devtools-sql--set-command-regexp))
+              label)
+          (while (and (not label) (< (point) end))
+            (unless (looking-at skip)
+              (setq label (devtools-imenu--label
+                           (buffer-substring-no-properties (point) (line-end-position)))))
+            (forward-line 1))
+          (and label (cons label query-start)))))))
+
+(defun devtools-sql-imenu-create-index ()
+  "Return the imenu index of this query file: its queries, in order.
+A query is listed by its --# description, at its --# line; one without
+is listed by its first line of SQL, at its start.  Queries are those
+\\[devtools-sql-run] runs, see `devtools-sql--query-bounds-at'."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((between (concat "[ \t]*$\\|" devtools-sql--query-end-regexp))
+          entries)
+      (while (not (eobp))
+        (if (looking-at between)
+            (forward-line 1)
+          (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at (point))))
+            (when-let* ((entry (devtools-sql--imenu-entry start end)))
+              (push entry entries))
+            (goto-char (max end (line-beginning-position 2))))))
+      (devtools-imenu--index (nreverse entries)))))
+
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
 (autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
 
@@ -1676,13 +1776,15 @@ Words are those of `devtools-sql-forward-word'."
   "<remap> <kill-word>" #'devtools-sql-kill-word
   "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word
   "M-n" #'devtools-sql-next-query
-  "M-p" #'devtools-sql-previous-query)
+  "M-p" #'devtools-sql-previous-query
+  "C-S-o" #'devtools-imenu)
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.
 \\{devtools-sql-query-mode-map}"
   :lighter " DevSQL"
-  :keymap devtools-sql-query-mode-map)
+  :keymap devtools-sql-query-mode-map
+  (devtools-imenu--setup #'devtools-sql-imenu-create-index devtools-sql-query-mode))
 
 (provide 'devtools-sql)
 ;;; devtools-sql.el ends here

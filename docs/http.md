@@ -123,6 +123,11 @@ Get an order     api:4
 Create an order  api/orders:8
 ```
 
+In a request file, `C-S-o` (`devtools-imenu`) goes to a request of that file:
+its requests, in order, by their `##` description, or by `METHOD URL` when they
+have none.  It is `consult-imenu` with consult, else `imenu`; unsaved changes
+count.
+
 In a request or response buffer they look in that buffer's environment, and
 `-e` picks another one for once (`C-c d -e prod RET h f`); a prefix argument
 (`C-c d h C-u f`) looks in every environment.
@@ -187,6 +192,7 @@ GET /health
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
+| `C-S-o`   | Go to a request of this file, by its `##` description or `METHOD URL` (`consult-imenu`, else `imenu`) |
 
 ## expand-region
 

@@ -69,6 +69,11 @@ Unpaid invoices of the month  app:12
 Orders stuck in pending       app/cleanup:4
 ```
 
+In a query file, `C-S-o` (`devtools-imenu`) goes to a query of that file, as to
+a symbol elsewhere: its queries, in order, by their `--#` description, or by
+their first line of SQL when they have none.  It is `consult-imenu` with
+consult, else `imenu`; unsaved changes count.
+
 ## The query at point
 
 **The query at point** is what `C-c C-c` runs, `C-c C-e` exports and the bar
@@ -233,6 +238,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
+| `C-S-o`     | Go to a query of this file, by its `--#` description or first line (`consult-imenu`, else `imenu`) |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |

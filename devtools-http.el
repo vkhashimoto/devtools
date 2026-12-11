@@ -28,7 +28,8 @@
 ;; C-c C-c sends the request of the block at point through devtools-server
 ;; and shows the response in a response buffer, see
 ;; `devtools-http-response-mode'; C-c C-k cancels it.  M-n and M-p move
-;; to the next and previous request.
+;; to the next and previous request; C-S-o goes to a request of the file,
+;; by its ## description, see `devtools-imenu'.
 ;;
 ;; Parameters, {{name}}, work as in query files (see
 ;; devtools-sql-parameters.el): #@ name = value or @name = value lines
@@ -1686,6 +1687,52 @@ means no limit for this request."
       (user-error "No request of this file is running"))
     (message "Cancelling %s..." (if (cdr ids) (format "%d requests" (length ids)) "the request"))))
 
+;;; Going to a request of this file
+
+(defun devtools-http--imenu-request-label (start)
+  "Return the label of the request of the block from START, its ## line.
+That is METHOD URL; when the block can't be read, its request line as
+written; nil without one."
+  (save-excursion
+    (goto-char start)
+    (forward-line 1)
+    (let ((end (if (re-search-forward devtools-http--block-marker-regexp nil t)
+                   (line-beginning-position)
+                 (point-max))))
+      (condition-case nil
+          (let ((request (devtools-http--parse-block start end)))
+            (devtools-imenu--label (concat (plist-get request :method) " "
+                                           (plist-get request :url))))
+        (user-error
+         (goto-char start)
+         (forward-line 1)
+         (let ((case-fold-search t)
+               label)
+           (while (and (not label) (< (point) end))
+             (unless (or (looking-at "[ \t]*\\(?:$\\|#\\)")
+                         (devtools-http--variable-line)
+                         (looking-at devtools-http--unset-line-regexp))
+               (setq label (devtools-imenu--label
+                            (buffer-substring-no-properties (point) (line-end-position)))))
+             (forward-line 1))
+           label))))))
+
+(defun devtools-http-imenu-create-index ()
+  "Return the imenu index of this request file: its requests, in order.
+A request is listed by its ## description, else by its METHOD URL, at
+its ## line."
+  (save-excursion
+    (goto-char (point-min))
+    (let (entries)
+      (while (re-search-forward devtools-http--block-start-regexp nil t)
+        (let ((start (match-beginning 0))
+              (description (match-string-no-properties 1)))
+          (when-let* ((label (if (string-empty-p description)
+                                 (devtools-http--imenu-request-label start)
+                               description)))
+            (push (cons label start) entries))))
+      (devtools-imenu--index (nreverse entries)))))
+
 ;;; Modes
 
 (defconst devtools-http--methods-regexp
@@ -1720,7 +1767,9 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
 #@ and @ NAME = VALUE lines give {{NAME}} values, #@@ lines settings."
   (setq-local comment-start "# "
               comment-start-skip "#+[ \t]*"
-              font-lock-defaults '(devtools-http-mode-font-lock-keywords t)))
+              font-lock-defaults '(devtools-http-mode-font-lock-keywords t)
+              imenu-create-index-function #'devtools-http-imenu-create-index
+              imenu-auto-rescan t))
 
 (defvar-keymap devtools-http-request-mode-map
   "C-c C-c" #'devtools-http-send
@@ -1728,13 +1777,15 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-t" #'devtools-http-send-with-timeout
   "C-c C-u" #'devtools-http-parameters-clear
   "M-n" #'devtools-http-next-request
-  "M-p" #'devtools-http-previous-request)
+  "M-p" #'devtools-http-previous-request
+  "C-S-o" #'devtools-imenu)
 
 (define-minor-mode devtools-http-request-mode
   "Send the requests of a devtools request file into a response buffer.
 \\{devtools-http-request-mode-map}"
   :lighter " DevHTTP"
-  :keymap devtools-http-request-mode-map)
+  :keymap devtools-http-request-mode-map
+  (devtools-imenu--setup #'devtools-http-imenu-create-index devtools-http-request-mode))
 
 (provide 'devtools-http)
 ;;; devtools-http.el ends here

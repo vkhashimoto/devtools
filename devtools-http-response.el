@@ -13,7 +13,7 @@
 ;; RET goes to the request's block in its file.  w copies the JSON
 ;; value at point, in a JSON body, else the body (the region, if
 ;; active), W the whole response: status line, headers, a blank line
-;; and the body.  A binary body is never copied.  P pins the response,
+;; and the body.  A binary body is never copied.  t pins the response,
 ;; see devtools-saved.el.  ? shows these commands in a menu, those that
 ;; would not work now faded.
 
@@ -736,7 +736,7 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-http-response--nothing-to-copy-p)
     ("W" "Copy the whole response" devtools-http-response-copy-all
      :inapt-if devtools-http-response--no-response-p)
-    ("P" "Pin or unpin it, kept until deleted" devtools-http-response-toggle-pin
+    ("t" "Pin or unpin it, kept until deleted" devtools-http-response-toggle-pin
      :if devtools-http-response--saved-p)
     ("q" "Close window" quit-window)]])
 
@@ -750,7 +750,7 @@ Those that would not work now are faded and do nothing."
   "k" #'devtools-http-response-cancel
   "w" #'devtools-http-response-copy
   "W" #'devtools-http-response-copy-all
-  "P" #'devtools-http-response-toggle-pin)
+  "t" #'devtools-http-response-toggle-pin)
 
 (define-derived-mode devtools-http-response-mode special-mode "HTTP-Response"
   "The response to an HTTP request of a devtools request file.

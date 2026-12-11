@@ -571,7 +571,7 @@ not; not an `UPDATE`'s) is kept, with the rows fetched, for HTTP requests to
 read, `{{(result last 0 "id")}}`, on disk, numbered per environment from 0,
 apart from responses: `#5` after its row count, in its heading and in the
 header line.  A failed run keeps nothing; `g` and `M` run the query again, so
-their result sets get new numbers.  `P` pins the result at point, kept until
+their result sets get new numbers.  `t` pins the result at point, kept until
 deleted; the header line says `#5 pinned`.  See [Saved responses](http.md#saved-responses), for the
 limit and the files.
 
@@ -606,7 +606,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `M`       | Fetch more rows: run the query again showing `devtools-sql-result-max-rows` more rows of each result (N batches with a prefix argument) |
 | `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
-| `P`       | Pin or unpin the result at point, kept until deleted (see Result numbers above) |
+| `t`       | Pin or unpin the result at point, kept until deleted (see Result numbers above) |
 | `TAB`     | Show or hide the whole query                                  |
 | `RET`     | On the query: go to it in its file                            |
 | `q`       | Close the window                                              |

@@ -255,7 +255,7 @@ In a response buffer (`devtools-http-response-mode`):
 | `h`   | Show or hide the headers                                            |
 | `w`   | Copy the JSON value at point (see below), else the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
 | `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
-| `P`   | Pin or unpin the response, kept until deleted (see [Saved responses](#saved-responses)) |
+| `t`   | Pin or unpin the response, kept until deleted (see [Saved responses](#saved-responses)) |
 | `q`   | Quit                                                                |
 
 `RET` follows the block through the edits made since while its file stays open;
@@ -492,9 +492,9 @@ Content-Type: application/json
   `devtools-saved-response-status` and `(devtools-saved-result N ROW COLUMN
   PROFILE)`; without PROFILE, the request's environment, else the command's.
 
-**Pinning.**  `P` in a response buffer, or in a result buffer on the result at
+**Pinning.**  `t` in a response buffer, or in a result buffer on the result at
 point, pins it: the header line says `#3 pinned`, and it is kept until you
-delete it.  `P` again unpins it.
+delete it.  `t` again unpins it.
 
 **How many.**  Each environment keeps its newest `devtools-saved-responses-max`
 responses and `devtools-saved-results-max` result sets (10,000 each; nil for
@@ -510,7 +510,7 @@ newest first, pinned ones marked:
 | Key   | Action                                                    |
 |-------|-----------------------------------------------------------|
 | `n` / `p` | Next / previous line                                  |
-| `P`   | Pin or unpin the one at point                             |
+| `t`   | Pin or unpin the one at point                             |
 | `d`   | Delete it, asking first if it is pinned                   |
 | `g`   | Refresh                                                   |
 

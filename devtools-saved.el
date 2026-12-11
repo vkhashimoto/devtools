@@ -18,7 +18,7 @@
 ;;
 ;; Each environment keeps the newest `devtools-saved-responses-max'
 ;; responses and `devtools-saved-results-max' result sets, warning at
-;; 95%; at the limit the oldest one not pinned is dropped.  P in a
+;; 95%; at the limit the oldest one not pinned is dropped.  t in a
 ;; response or result buffer, or in M-x devtools-saved-list, pins one:
 ;; never dropped, nor cleared by M-x devtools-saved-clear; d in the list
 ;; deletes one.
@@ -241,7 +241,7 @@ Return nil, warning, if the entries left are all pinned."
                                               (reverse entries))))
                   (devtools-saved--warn
                    kind profile 'dropped
-                   (format-message "%s keeps %d %ss, the most `%s' allows: the oldest one not pinned is dropped for each new one, #%d first.  Pin those to keep with P in their buffer or in M-x devtools-saved-list"
+                   (format-message "%s keeps %d %ss, the most `%s' allows: the oldest one not pinned is dropped for each new one, #%d first.  Pin those to keep with t in their buffer or in M-x devtools-saved-list"
                                    profile max name variable (plist-get oldest :number)))
                   (devtools-saved--remove store kind profile oldest)
                   (setq entries (devtools-saved--store-entries store)))))
@@ -709,7 +709,7 @@ value is NULL."
   :parent special-mode-map
   "n" #'next-line
   "p" #'previous-line
-  "P" #'devtools-saved-list-toggle-pin
+  "t" #'devtools-saved-list-toggle-pin
   "d" #'devtools-saved-list-delete)
 
 (define-derived-mode devtools-saved-list-mode special-mode "Devtools Saved"
@@ -720,7 +720,7 @@ value is NULL."
 (defun devtools-saved-list (&optional profile)
   "Show the responses and result sets kept for PROFILE, newest first.
 Interactively, the command's environment (see
-`devtools-http-command-profile').  There, P pins or unpins the one at
+`devtools-http-command-profile').  There, t pins or unpins the one at
 point, d deletes it and g refreshes."
   (interactive)
   (let ((profile (devtools-saved--profile profile)))

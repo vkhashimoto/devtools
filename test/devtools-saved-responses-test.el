@@ -373,7 +373,7 @@ Warnings go to `devtools-saved-test--warnings'."
       (devtools-http-test--response-with-buffer nil
         (setq devtools-http-response--info (plist-put devtools-http-response--info :saved number))
         (devtools-http-test--response-show devtools-http-test--response-json)
-        (should (eq (key-binding "P") #'devtools-http-response-toggle-pin))
+        (should (eq (key-binding "t") #'devtools-http-response-toggle-pin))
         (devtools-http-response-toggle-pin)
         (should (string-match-p "  #0 pinned" (devtools-http-response--header-line)))
         (devtools-http-response-toggle-pin)
@@ -383,7 +383,7 @@ Warnings go to `devtools-saved-test--warnings'."
                                     (devtools-test--response (devtools-test--table '("a") '(("1")))
                                                              (devtools-test--table '("b") '(("2")))))
       ;; The result at point.
-      (should (eq (key-binding "P") #'devtools-sql-result-toggle-pin))
+      (should (eq (key-binding "t") #'devtools-sql-result-toggle-pin))
       (devtools-sql-result-next-result)
       (devtools-sql-result--track-point)
       (devtools-sql-result-toggle-pin)

@@ -21,7 +21,7 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
-;;   P    pin the result, kept until deleted (devtools-saved.el)
+;;   t    pin the result, kept until deleted (devtools-saved.el)
 ;;   M    fetch more rows: run the query again with a larger row limit
 ;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result at point (on the query, the last one with
@@ -1284,7 +1284,7 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-sql-result--all-rows-shown-p)
     ("k" "Cancel the running query" devtools-sql-result-cancel
      :inapt-if devtools-sql-result--not-running-p)
-    ("P" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
+    ("t" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
      :if devtools-sql-result--saved-at-point)
     ("q" "Close window" quit-window)]])
 
@@ -1315,7 +1315,7 @@ Those that would not work now are faded and do nothing."
   "g" #'devtools-sql-result-rerun
   "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
-  "P" #'devtools-sql-result-toggle-pin
+  "t" #'devtools-sql-result-toggle-pin
   "q" #'quit-window)
 
 (define-minor-mode devtools-sql-result-mode

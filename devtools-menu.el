@@ -9,8 +9,9 @@
 ;; C-c d p q opens a query file and C-c d h q a request file.  Both use
 ;; the same letters: q and n open files, f F s S find them, h is the
 ;; module's history.  H, in the top menu, lists both histories together
-;; (`devtools-history').  L reloads devtools, when it was loaded from its
-;; git checkout (`devtools-reload').
+;; (`devtools-history'); P and F visit the profiles and functions files,
+;; R loads them again (devtools-config.el).  L reloads devtools, when it
+;; was loaded from its git checkout (`devtools-reload').
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -30,6 +31,7 @@
 (require 'devtools-http-history)
 (require 'devtools-history)
 (require 'devtools-reload)
+(require 'devtools-config)
 
 (defun devtools-menu--title ()
   "Menu heading with the current environment."
@@ -126,6 +128,12 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
   (interactive)
   (devtools-menu--setup-submenu 'devtools-menu-http))
 
+(defun devtools-menu--profiles-file-description ()
+  "Label of the profiles file entry, noting when `devtools-profiles-file' is nil."
+  (concat "Profiles file"
+          (unless devtools-profiles-file
+            (propertize " (not set)" 'face 'shadow))))
+
 ;;;###autoload (autoload 'devtools-menu "devtools-menu" nil t)
 (transient-define-prefix devtools-menu ()
   "Postgres databases and HTTP APIs for the current environment."
@@ -138,6 +146,11 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
     ("h" "HTTP" devtools-menu-http)]
    ["History"
     ("H" "Queries and requests" devtools-history)]
+   ["Config"
+    ("P" devtools-open-profiles-file
+     :description devtools-menu--profiles-file-description)
+    ("F" "Functions file" devtools-open-functions-file)
+    ("R" "Reload both" devtools-reload-config)]
    ["Development"
     ("L" "Reload devtools" devtools-reload :if devtools-reload-checkout)]])
 

@@ -773,9 +773,9 @@ only if the user agrees; otherwise the current connection stays."
                   (force-mode-line-update)))
               (message "devtools: reopened %s (%s)" id changes))))))))
 
-(defun devtools-sql--report-profile-changes ()
-  "Report the open connections whose settings differ from the profiles.
-Nothing is reopened here: the next interactive run does that."
+(defun devtools-sql--profile-changes ()
+  "Return reports of the open connections whose settings differ from the profiles.
+A list of strings, one per connection."
   (let (reports)
     (pcase-dolist (`(,id . ,params) (devtools-server-opened-connections))
       (when (string-match "\\`\\([^/]+\\)/\\(.*\\)\\'" id)
@@ -796,13 +796,21 @@ Nothing is reopened here: the next interactive run does that."
                                 ", asking first if a session holds state"
                               ""))
                     reports))))))
-    (when reports
-      (message "devtools: %s" (string-join (nreverse reports) "; ")))))
+    (nreverse reports)))
+
+(defun devtools-sql--report-profile-changes ()
+  "Report the open connections whose settings differ from the profiles.
+Nothing is reopened here: the next interactive run does that."
+  (when-let* ((reports (devtools-sql--profile-changes)))
+    (message "devtools: %s" (string-join reports "; "))))
+
+(defvar devtools-sql--profiles-watcher-inhibit nil
+  "Non-nil while whoever sets `devtools-profiles' reports the changes itself.")
 
 (defun devtools-sql--profiles-watcher (_symbol _value operation _where)
   "Report profile changes to open connections once `devtools-profiles' is set.
 OPERATION is the kind of change, see `add-variable-watcher'."
-  (when (eq operation 'set)
+  (when (and (eq operation 'set) (not devtools-sql--profiles-watcher-inhibit))
     ;; Watchers run before the new value is in place.
     (run-at-time 0 nil #'devtools-sql--report-profile-changes)))
 

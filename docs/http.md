@@ -326,7 +326,10 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
 **Where functions live.**  `functions.el` in `devtools-http-request-directory`,
 next to the environments' directories, is loaded when a call needs a function:
 the first time, and again whenever it changed, so editing it needs no reload
-(`devtools-http-functions-file` names another file).  It is shared by every
+(`devtools-http-functions-file` names another file).  `C-c d F` opens it, making
+its directory and its `lexical-binding` line for a new one, and `C-c d R` loads
+it again at once, with the profiles file (see
+[the menu](environments.md#the-menu)).  It is shared by every
 environment; what differs per environment goes in the profiles, in an API's
 `:values`, which functions read with `devtools-http-value`:
 

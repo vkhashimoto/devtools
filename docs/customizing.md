@@ -7,6 +7,9 @@
 - `devtools-profiles`: environments and their connections, see
   [Environments](environments.md); `devtools-default-profile`: the one used
   until you pick one; `devtools-profile-changed-hook`: run after each switch.
+- `devtools-profiles-file`: a file that sets `devtools-profiles`, loaded by
+  devtools (`C-c d P` opens it, `C-c d R` reloads it), see
+  [The profiles file](setup.md#the-profiles-file).
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-block-indicator`: where the bar beside the query, or the request,
   at point is drawn (`margin`, `fringe` or nil).
@@ -48,7 +51,7 @@
   buffer's header line (a `format-time-string` format, default `%T`); the date
   comes first for a request sent before today.
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
-  `functions.el` in `devtools-http-request-directory`).
+  `functions.el` in `devtools-http-request-directory`); `C-c d F` opens it.
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`).
 - `devtools-http-history-file`, `devtools-http-history-size`: where the history
   of requests is saved (`devtools/http-history.eld`, next to the history of

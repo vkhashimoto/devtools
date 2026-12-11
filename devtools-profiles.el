@@ -5,6 +5,10 @@
 ;; A profile is one environment (local, staging, prod...) holding the
 ;; connection details for every tool.  Switching profiles points every
 ;; devtools command at that environment.
+;;
+;; `devtools-profiles-file' names a file of Elisp setting the profiles,
+;; which devtools loads itself: when `devtools-mode' is turned on, or at
+;; first use while there are no profiles yet.
 
 ;;; Code:
 
@@ -67,6 +71,17 @@ Without :color or :face, the name uses `devtools-profile', or
 `devtools-production' in production."
   :type '(alist :key-type symbol :value-type plist))
 
+(defcustom devtools-profiles-file nil
+  "File of Elisp that sets `devtools-profiles', or nil.
+It may set other options too, such as `devtools-http-functions-file'.
+devtools loads it when `devtools-mode' is turned on, or at first use
+while `devtools-profiles' is empty, and again with
+`devtools-reload-config'.  If loading it signals, `devtools-profiles'
+keeps its previous value.  Nil means devtools loads no file: set
+`devtools-profiles' yourself.  It runs as any Elisp you load: only use
+one you trust."
+  :type '(choice (const :tag "None" nil) file))
+
 (defcustom devtools-default-profile nil
   "Profile used until one is chosen with `devtools-switch-profile'.
 When nil, the first entry of `devtools-profiles' is used."
@@ -85,15 +100,52 @@ When nil, the first entry of `devtools-profiles' is used."
 (defvar devtools--current-profile nil
   "Name of the selected profile, or nil to use the default.")
 
-(defun devtools-current-profile ()
-  "Return the name of the selected profile.
-A selection that is no longer in `devtools-profiles' (renamed or
-removed) is ignored."
+(defvar devtools--profiles-file-loaded nil
+  "The profiles file loaded last, expanded, or nil.")
+
+(defun devtools--load-profiles-file ()
+  "Load `devtools-profiles-file'; return its name, or nil if it is not set.
+If loading it signals, `devtools-profiles' gets its previous value back
+and a `user-error' names the file and the error."
+  (when devtools-profiles-file
+    (let ((file (expand-file-name devtools-profiles-file))
+          (profiles devtools-profiles))
+      (condition-case err
+          (load file nil t t)
+        (error (setq devtools-profiles profiles)
+               (user-error "Loading %s failed: %s" (abbreviate-file-name file)
+                           (error-message-string err))))
+      (setq devtools--profiles-file-loaded file))))
+
+(defun devtools--load-profiles-file-once ()
+  "Load `devtools-profiles-file' unless it is the one loaded already.
+See `devtools--load-profiles-file'."
+  (when (and devtools-profiles-file
+             (not (equal (expand-file-name devtools-profiles-file)
+                         devtools--profiles-file-loaded)))
+    (devtools--load-profiles-file)))
+
+(defun devtools--selected-profile ()
+  "Return the name of the profile commands use, or nil if there is none.
+That is the selected one, if still in `devtools-profiles', else
+`devtools-default-profile', else the first."
   (or (and (assq devtools--current-profile devtools-profiles)
            devtools--current-profile)
       devtools-default-profile
-      (caar devtools-profiles)
-      (user-error "No profiles defined; set `devtools-profiles'")))
+      (caar devtools-profiles)))
+
+(defun devtools-current-profile ()
+  "Return the name of the selected profile.
+A selection that is no longer in `devtools-profiles' (renamed or
+removed) is ignored.  Without profiles, `devtools-profiles-file' is
+loaded first, if set and not loaded yet."
+  (unless devtools-profiles
+    (devtools--load-profiles-file-once))
+  (or (devtools--selected-profile)
+      (if devtools-profiles-file
+          (user-error "No profiles defined; set `devtools-profiles' in %s"
+                      (abbreviate-file-name devtools-profiles-file))
+        (user-error "No profiles defined; set `devtools-profiles' or `devtools-profiles-file'"))))
 
 (defun devtools--profile-plist (&optional profile)
   "Return the plist of PROFILE, defaulting to the selected profile."

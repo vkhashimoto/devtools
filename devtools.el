@@ -6,12 +6,13 @@
 
 ;;; Commentary:
 
-;; Entry point.  Load this, set `devtools-profiles', enable
-;; `devtools-mode' and bind `devtools-menu'.
+;; Entry point.  Load this, set `devtools-profiles-file' (or
+;; `devtools-profiles'), enable `devtools-mode' and bind `devtools-menu'.
 
 ;;; Code:
 
 (require 'devtools-profiles)
+(require 'devtools-config)
 (require 'devtools-sql)
 (require 'devtools-sql-schema)
 (require 'devtools-sql-history)
@@ -52,7 +53,8 @@ Request files are linked to their API too.
 Also record queries and exports in the history (`devtools-sql-history'),
 HTTP requests in theirs (`devtools-http-history'),
 and report when `devtools-profiles' changes the settings of an open
-connection."
+connection.  Turning it on loads `devtools-profiles-file', if set and
+not loaded yet."
   :global t
   :group 'devtools
   (remove-hook 'find-file-hook #'devtools-sql-link-query-file)
@@ -66,6 +68,10 @@ connection."
         devtools--installed-display-rules nil
         mode-line-misc-info (delete devtools--mode-line-entry mode-line-misc-info))
   (when devtools-mode
+    ;; A broken file must not stop the init file.
+    (condition-case err
+        (devtools--load-profiles-file-once)
+      (user-error (display-warning 'devtools (error-message-string err))))
     (setq devtools--installed-display-rules (copy-tree devtools-display-rules)
           display-buffer-alist (append devtools--installed-display-rules
                                        display-buffer-alist))

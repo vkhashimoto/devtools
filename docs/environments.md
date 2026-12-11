@@ -26,6 +26,9 @@ environments points every devtools command at it.
   default, the first); `C-c d e` in the menu, or `M-x devtools-switch-profile`,
   switches, and the mode line shows the current one with `devtools-mode` on.
   `devtools-profile-changed-hook` runs after each switch.
+- `devtools-profiles-file` names a file that sets them, which devtools loads,
+  see [The profiles file](setup.md#the-profiles-file); `C-c d P` opens it and
+  `C-c d R` loads it again.
 
 **Colors.**  `:color` gives an environment's name its color wherever it shows
 (mode line, menu, header lines, history, the query bar): bold, and as the
@@ -73,7 +76,21 @@ the top and a submenu per module.
 | `C-c d p`  | Postgres submenu, see [Postgres](postgres.md#keys) |
 | `C-c d h`  | HTTP submenu, see [HTTP](http.md#keys)            |
 | `C-c d H`  | History of queries and requests together (see [History](history.md)) |
+| `C-c d P`  | Open the profiles file, `devtools-profiles-file`  |
+| `C-c d F`  | Open the functions file of request files, see [Functions](http.md#functions) |
+| `C-c d R`  | Load the profiles file and the functions file again |
 | `C-c d L`  | Reload devtools; shown only when loaded from its git checkout, see [Development](development.md#reloading) |
+
+`P` without `devtools-profiles-file` says how to set it, and the menu shows
+`Profiles file (not set)`.  `F` makes the file's directory if needed, a new file
+starting with its `lexical-binding` line.  `R` loads the profiles file, if set,
+then the functions file, if it exists, and says in one message what it reloaded,
+which open connections have new settings (the next run reopens them, as when
+`devtools-profiles` changes), and which environment is now in use if the current
+one is gone: the default takes over, and `devtools-profile-changed-hook` runs.
+If the profiles file fails to load, `devtools-profiles` stays as it was (what the
+file set before the error stays set), the functions file is loaded all the same,
+and the message says which file failed and why.
 
 In a query file, a psql REPL or a result buffer, Postgres' `p`, `q`, `n`, `f`
 and `s` use that buffer's environment rather than the current one, and `p`,

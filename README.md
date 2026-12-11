@@ -14,7 +14,8 @@ files.
   See [Environments and the menu](docs/environments.md).
 - **A menu.**  `C-c d` opens a transient menu with the environment at the top
   and a submenu per module; `-e` runs one command in another environment
-  without switching.
+  without switching, and `P`, `F` and `R` open the profiles and functions files
+  and reload them.
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
   result buffer to move around, mark, copy and export.  Parameters, timeouts,
@@ -41,10 +42,11 @@ starts on first use (see [devtools-server](docs/server.md)).
   :vc (:url "https://github.com/vkhashimoto/devtools" :rev :newest)
   :demand t
   :bind ("C-c d" . devtools-menu)
+  :custom
+  ;; The example profiles, from the installed package; or your own file.
+  (devtools-profiles-file (expand-file-name "examples/profiles.el"
+                                            (file-name-directory (locate-library "devtools"))))
   :config
-  ;; The example profiles, from the installed package; or your own.
-  (load (expand-file-name "examples/profiles.el"
-                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 ```
 
@@ -67,7 +69,7 @@ profiles need, psql, passwords, installing with Nix.
 
 | Document | What it covers |
 |----------|----------------|
-| [Setup](docs/setup.md) | Loading devtools, the example profiles, devtools-server, psql, passwords, Nix, the demo database |
+| [Setup](docs/setup.md) | Loading devtools, the profiles file, the example profiles, devtools-server, psql, passwords, Nix, the demo database |
 | [Environments and the menu](docs/environments.md) | Profiles, colors, production, timeouts, the menu and its keys |
 | [Postgres](docs/postgres.md) | Query files, running queries, parameters, timeouts, sessions, the result buffer, completion, describing tables, expand-region, exports, the history of queries |
 | [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions, the history of requests |

@@ -1051,8 +1051,9 @@
   (should-error (transient-get-suffix 'devtools-menu-http "p")))
 
 (ert-deftest devtools-test-menu-old-keys-gone ()
-  ;; The module commands are only in the submenus, with no aliases.
-  (dolist (key '("q" "n" "f" "F" "s" "S" "r" "R"))
+  ;; The module commands are only in the submenus, with no aliases (F and
+  ;; R are the functions file and reloading now).
+  (dolist (key '("q" "n" "f" "s" "S" "r"))
     (should-error (transient-get-suffix 'devtools-menu key)))
   (dolist (command '(devtools-sql-connect devtools-sql-query devtools-sql-query-named
                      devtools-sql-find-file devtools-sql-find-file-everywhere

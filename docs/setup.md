@@ -9,10 +9,11 @@ Add to your init file, to install devtools from GitHub and load it:
   :vc (:url "https://github.com/vkhashimoto/devtools" :rev :newest)
   :demand t
   :bind ("C-c d" . devtools-menu)
+  :custom
+  ;; The example profiles, from the installed package; or your own file.
+  (devtools-profiles-file (expand-file-name "examples/profiles.el"
+                                            (file-name-directory (locate-library "devtools"))))
   :config
-  ;; The example profiles, from the installed package; or your own.
-  (load (expand-file-name "examples/profiles.el"
-                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 ```
 
@@ -31,9 +32,10 @@ next to `devtools.el`:
   :ensure (:host github :repo "vkhashimoto/devtools" :files (:defaults "examples"))
   :demand t
   :bind ("C-c d" . devtools-menu)
+  :custom
+  (devtools-profiles-file (expand-file-name "examples/profiles.el"
+                                            (file-name-directory (locate-library "devtools"))))
   :config
-  (load (expand-file-name "examples/profiles.el"
-                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 
 ;; straight.el
@@ -41,13 +43,33 @@ next to `devtools.el`:
   :straight (:host github :repo "vkhashimoto/devtools" :files (:defaults "examples"))
   :demand t
   :bind ("C-c d" . devtools-menu)
+  :custom
+  (devtools-profiles-file (expand-file-name "examples/profiles.el"
+                                            (file-name-directory (locate-library "devtools"))))
   :config
-  (load (expand-file-name "examples/profiles.el"
-                          (file-name-directory (locate-library "devtools"))))
   (devtools-mode 1))
 ```
 
-With your own profiles, leave out `:files` and the `load` of the examples.
+With your own profiles, leave out `:files` and point `devtools-profiles-file` at
+your file.
+
+## The profiles file
+
+`devtools-profiles-file` names a file of Elisp that sets `devtools-profiles`
+(see [Environments](environments.md)), and any other option, such as
+`devtools-http-functions-file`.  devtools loads it when `devtools-mode` is turned
+on, or at first use while there are no profiles yet.  `C-c d P` opens it, and
+`C-c d R` loads it again after an edit, with the functions file of request files
+(see [the menu](environments.md#the-menu)).  A file that fails to load leaves
+`devtools-profiles` as it was, and says which file and why.
+
+```elisp
+(setq devtools-profiles-file "~/.config/emacs/devtools-profiles.el")
+```
+
+Setting `devtools-profiles` yourself works too, in your init file or by loading
+a file of yours in `:config`, before `(devtools-mode 1)`; `C-c d R` then reloads
+the functions file only.
 
 ## The example profiles
 

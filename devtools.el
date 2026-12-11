@@ -26,6 +26,7 @@
 (require 'devtools-history)
 (require 'devtools-http-find)
 (require 'devtools-reload)
+(require 'devtools-find-open)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules

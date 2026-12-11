@@ -26,6 +26,8 @@
 ;; move to the next and previous query; C-S-o goes to a query of the
 ;; file, by its --# description, see `devtools-imenu'.  M-f, M-b, M-d
 ;; and M-DEL take a run of * as a word, see `devtools-sql-forward-word'.
+;; C-c C-o goes to another open file of the environment, see
+;; devtools-find-open.el.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
 ;; query runs, see devtools-sql-parameters.el.
 ;;
@@ -351,17 +353,25 @@ Files are PROFILE/CONNECTION.sql or PROFILE/CONNECTION/NAME.sql; for
     (devtools-sql--link-query-buffer conn profile
                                      (and (length= parts 3) (file-name-base (nth 2 parts))))))
 
+(defun devtools-sql--description ()
+  "Return the description of the query file in the current buffer, or nil.
+That is its first line, if a comment.  A --# line names the query below
+it instead, see `devtools-sql-find-query'; a --@ line sets a parameter,
+see `devtools-sql-resolve-query'.  Unsaved changes count."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (and (not (looking-at "[ \t]*--[#@]"))
+                 (looking-at "[ \t]*--+[ \t]*\\(.*?\\)[ \t]*$"))
+        (let ((text (match-string-no-properties 1)))
+          (unless (string-empty-p text) text))))))
+
 (defun devtools-sql--file-description (file)
-  "Return the description of the query FILE: its first line, if a comment.
-A --# line names the query below it instead, see `devtools-sql-find-query';
-a --@ line sets a parameter, see `devtools-sql-resolve-query'."
+  "Return the description of the query FILE, see `devtools-sql--description'."
   (with-temp-buffer
     (insert-file-contents file nil 0 4096)
-    (goto-char (point-min))
-    (when (and (not (looking-at "[ \t]*--[#@]"))
-               (looking-at "[ \t]*--+[ \t]*\\(.*?\\)[ \t]*$"))
-      (let ((text (match-string 1)))
-        (unless (string-empty-p text) text)))))
+    (devtools-sql--description)))
 
 (defun devtools-sql--query-files (profiles)
   "Return the query files of the datasources of PROFILES.
@@ -1725,6 +1735,7 @@ one are not listed."
 
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
 (autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
+(autoload 'devtools-find-open-environment "devtools-find-open" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
@@ -1741,7 +1752,8 @@ one are not listed."
   "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word
   "M-n" #'devtools-sql-next-query
   "M-p" #'devtools-sql-previous-query
-  "C-S-o" #'devtools-imenu)
+  "C-S-o" #'devtools-imenu
+  "C-c C-o" #'devtools-find-open-environment)
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.

@@ -70,7 +70,7 @@ profiles need, psql, passwords, installing with Nix.
 | Document | What it covers |
 |----------|----------------|
 | [Setup](docs/setup.md) | Loading devtools, the profiles file, the example profiles, devtools-server, psql, passwords, Nix, the demo database |
-| [Environments and the menu](docs/environments.md) | Profiles, colors, production, timeouts, the menu and its keys |
+| [Environments and the menu](docs/environments.md) | Profiles, colors, production, timeouts, the menu and its keys, going to open files |
 | [Postgres](docs/postgres.md) | Query files, running queries, parameters, timeouts, sessions, the result buffer, completion, describing tables, expand-region, exports, the history of queries |
 | [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions, the history of requests |
 | [History](docs/history.md) | The history of queries and requests together |

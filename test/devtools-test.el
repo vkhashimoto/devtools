@@ -1082,7 +1082,8 @@
                               devtools-http-request devtools-http-request-named
                               devtools-http-find-file devtools-http-find-file-everywhere
                               devtools-http-find-request devtools-http-find-request-everywhere
-                              devtools-http-history)))))))
+                              devtools-http-history devtools-find-open-environment
+                              devtools-find-open-module)))))))
 
 ;;; Commands follow the current buffer
 

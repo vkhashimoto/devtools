@@ -75,6 +75,8 @@ the top and a submenu per module.
 | `C-c d -e` | Environment for the next command only             |
 | `C-c d p`  | Postgres submenu, see [Postgres](postgres.md#keys) |
 | `C-c d h`  | HTTP submenu, see [HTTP](http.md#keys)            |
+| `C-c d o`  | Go to another open query or request file of the environment (see [Open files](#open-files)) |
+| `C-c d O`  | Go to another open file of this buffer's module, in any environment |
 | `C-c d H`  | History of queries and requests together (see [History](history.md)) |
 | `C-c d P`  | Open the profiles file, `devtools-profiles-file`  |
 | `C-c d F`  | Open the functions file of request files, see [Functions](http.md#functions) |
@@ -109,3 +111,26 @@ and `-e` is unset again the next time the menu opens.
 A prefix argument typed before `C-c d` does not reach the command you pick; type
 it inside the submenu instead (`C-c d p C-u q` is the same as `C-c d p n`,
 `C-c d h C-u f` as `C-c d h F`).
+
+## Open files
+
+`C-c d o` (`devtools-find-open-environment`) lists the other open query and
+request files of the environment, grouped by module; `C-c d O`
+(`devtools-find-open-module`) those of the current buffer's module (query files
+in a query file, a psql REPL or a result buffer; request files in a request file
+or a response buffer) in every environment, grouped by environment, and outside
+those, the open files of every module.  Each shows its environment (in its
+color), module, datasource or API, name and description, so any word finds it:
+
+```
+Open file [staging]:
+Postgres
+staging  Postgres  app/report  Monthly revenue by customer
+HTTP
+staging  HTTP      api         (default file)
+```
+
+Buffers count as they are, unsaved changes and those visiting no file included.
+The environment is the current buffer's, else the current one, and `-e` picks
+another (`C-c d -e prod RET o`).  In a query or request file, `C-c C-o` is
+`C-c d o` and `C-u C-c C-o` is `C-c d O`.

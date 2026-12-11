@@ -33,17 +33,25 @@
 
 ;;; Finding request files
 
+(defun devtools-http--description ()
+  "Return the description of the request file in the current buffer, or nil.
+That is its first line, if a comment.  A ## line starts a request
+instead, see `devtools-http-find-request'; #@ lines set parameters and
+settings, and #! ends a request.  Unsaved changes count."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (and (not (looking-at "[ \t]*#[#@!]"))
+                 (looking-at "[ \t]*#[ \t]*\\(.*?\\)[ \t]*$"))
+        (let ((text (match-string-no-properties 1)))
+          (unless (string-empty-p text) text))))))
+
 (defun devtools-http--file-description (file)
-  "Return the description of the request FILE: its first line, if a comment.
-A ## line starts a request instead, see `devtools-http-find-request';
-#@ lines set parameters and settings, and #! ends a request."
+  "Return the description of the request FILE, see `devtools-http--description'."
   (with-temp-buffer
     (insert-file-contents file nil 0 4096)
-    (goto-char (point-min))
-    (when (and (not (looking-at "[ \t]*#[#@!]"))
-               (looking-at "[ \t]*#[ \t]*\\(.*?\\)[ \t]*$"))
-      (let ((text (match-string 1)))
-        (unless (string-empty-p text) text)))))
+    (devtools-http--description)))
 
 (defun devtools-http--request-files (profiles)
   "Return the request files of the APIs of PROFILES.

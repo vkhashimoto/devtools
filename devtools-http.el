@@ -29,7 +29,8 @@
 ;; and shows the response in a response buffer, see
 ;; `devtools-http-response-mode'; C-c C-k cancels it.  M-n and M-p move
 ;; to the next and previous request; C-S-o goes to a request of the file,
-;; by its ## description, see `devtools-imenu'.
+;; by its ## description, see `devtools-imenu'.  C-c C-o goes to another
+;; open file of the environment, see devtools-find-open.el.
 ;;
 ;; Parameters, {{name}}, work as in query files (see
 ;; devtools-sql-parameters.el): #@ name = value or @name = value lines
@@ -1738,6 +1739,8 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
               imenu-create-index-function #'devtools-http-imenu-create-index
               imenu-auto-rescan t))
 
+(autoload 'devtools-find-open-environment "devtools-find-open" nil t)
+
 (defvar-keymap devtools-http-request-mode-map
   "C-c C-c" #'devtools-http-send
   "C-c C-k" #'devtools-http-cancel
@@ -1745,7 +1748,8 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-u" #'devtools-http-parameters-clear
   "M-n" #'devtools-http-next-request
   "M-p" #'devtools-http-previous-request
-  "C-S-o" #'devtools-imenu)
+  "C-S-o" #'devtools-imenu
+  "C-c C-o" #'devtools-find-open-environment)
 
 (define-minor-mode devtools-http-request-mode
   "Send the requests of a devtools request file into a response buffer.

@@ -12,6 +12,8 @@
 ;; (`devtools-history'); P and F visit the profiles and functions files,
 ;; R loads them again (devtools-config.el).  L reloads devtools, when it
 ;; was loaded from its git checkout (`devtools-reload').
+;; o and O go to the other open files of the environment or of the
+;; module (devtools-find-open.el).
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -32,6 +34,7 @@
 (require 'devtools-history)
 (require 'devtools-reload)
 (require 'devtools-config)
+(require 'devtools-find-open)
 
 (defun devtools-menu--title ()
   "Menu heading with the current environment."
@@ -144,6 +147,9 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
    ["Modules"
     ("p" "Postgres" devtools-menu-postgres)
     ("h" "HTTP" devtools-menu-http)]
+   ["Open files"
+    ("o" "Of this environment" devtools-find-open-environment)
+    ("O" "Of this module" devtools-find-open-module)]
    ["History"
     ("H" "Queries and requests" devtools-history)]
    ["Config"

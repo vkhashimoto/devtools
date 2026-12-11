@@ -131,6 +131,11 @@ In a request or response buffer they look in that buffer's environment, and
 `-e` picks another one for once (`C-c d -e prod RET h f`); a prefix argument
 (`C-c d h C-u f`) looks in every environment.
 
+To go back to a file already open, `C-c d o` (`C-c C-o` in a request file) lists
+the other open files of the environment, request and query files, and `C-c d O`
+(`C-u C-c C-o`) the open request files of every environment, with their
+descriptions too; see [Open files](environments.md#open-files).
+
 ## Parameters
 
 **Parameters** work as in query files, written `{{name}}` (`:name` would clash with
@@ -192,6 +197,7 @@ GET /health
 | `C-c C-u` | Unbind every parameter bound in this file                       |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
 | `C-S-o`   | Go to a request of this file, by its `##` description (`consult-imenu`, else `imenu`) |
+| `C-c C-o` | Go to another open file of the environment; `C-u` for the open request files of every environment (see [Open files](environments.md#open-files)) |
 
 ## expand-region
 

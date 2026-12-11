@@ -75,6 +75,11 @@ SQL follows it or not (a `--#` line alone works as a heading).  Queries without
 one aren't listed.  It is `consult-imenu` with consult, else `imenu`; unsaved
 changes count.
 
+To go back to a file already open, `C-c d o` (`C-c C-o` in a query file) lists
+the other open files of the environment, query and request files, and `C-c d O`
+(`C-u C-c C-o`) the open query files of every environment, with their
+descriptions too; see [Open files](environments.md#open-files).
+
 ## The query at point
 
 **The query at point** is what `C-c C-c` runs, `C-c C-e` exports and the bar
@@ -240,6 +245,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
 | `C-S-o`     | Go to a `--#` description of this file (`consult-imenu`, else `imenu`) |
+| `C-c C-o`   | Go to another open file of the environment; `C-u` for the open query files of every environment (see [Open files](environments.md#open-files)) |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |

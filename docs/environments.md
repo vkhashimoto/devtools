@@ -73,6 +73,7 @@ the top and a submenu per module.
 | `C-c d p`  | Postgres submenu, see [Postgres](postgres.md#keys) |
 | `C-c d h`  | HTTP submenu, see [HTTP](http.md#keys)            |
 | `C-c d H`  | History of queries and requests together (see [History](history.md)) |
+| `C-c d L`  | Reload devtools; shown only when loaded from its git checkout, see [Development](development.md#reloading) |
 
 In a query file, a psql REPL or a result buffer, Postgres' `p`, `q`, `n`, `f`
 and `s` use that buffer's environment rather than the current one, and `p`,

@@ -75,4 +75,4 @@ profiles need, psql, passwords, installing with Nix.
 | [Secrets in sops files](docs/sops.md) | Passwords and tokens from sops files, GPG or age |
 | [devtools-server](docs/server.md) | The server's JSON-RPC methods and commands |
 | [Customizing](docs/customizing.md) | Options, faces and menu entries |
-| [Development](docs/development.md) | The Nix flake and the tests |
+| [Development](docs/development.md) | The Nix flake, the tests, reloading devtools while developing it |

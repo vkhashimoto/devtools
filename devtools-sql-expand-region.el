@@ -13,7 +13,8 @@
 ;;                (where ..., left join customers c on ..., group by ...)
 ;;   statement  up to its ;, without the comments above it
 ;;   block      what C-c C-c runs: from a --# line to a --! line, or
-;;              the text between blank lines
+;;              the statement with the comments above it, in the text
+;;              between blank lines
 ;;
 ;; Each works inside parentheses too, so a subquery has its own items
 ;; and clauses.  A CASE ... END is a level of its own, like
@@ -102,8 +103,9 @@ closed is not one."
 
 (defun devtools-sql-er--block (pos)
   "Return (START . END) of the query around POS, as \\[devtools-sql-run] takes it.
-That is the lines from a --# line to a --! line, or the text between
-blank lines; see `devtools-sql--query-bounds-at'."
+That is the lines from a --# line to a --! line, or the statement at
+POS, comments above it included, in the text between blank lines; see
+`devtools-sql--query-bounds-at'."
   (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at pos)))
     (save-excursion
       (goto-char end)
@@ -335,7 +337,7 @@ region, then its branch: WHEN ... THEN ... or ELSE ..."
   (devtools-sql-er--select (devtools-sql-er--statement (car (devtools-sql-er--region)))))
 
 (defun devtools-sql-er-mark-block ()
-  "Select the text around the region between blank lines."
+  "Select the query around the region, as \\[devtools-sql-run] runs it."
   (interactive)
   (devtools-sql-er--select (devtools-sql-er--block (car (devtools-sql-er--region)))))
 

@@ -43,7 +43,7 @@
 (require 'subr-x)
 
 (declare-function devtools-sql--marked-query-at "devtools-sql" (pos))
-(declare-function devtools-sql--query-bounds-at "devtools-sql" (pos))
+(declare-function devtools-sql--block-bounds-at "devtools-sql" (pos))
 
 (defconst devtools-sql--setting-line-regexp
   (concat "[ \t]*\\(--@@\\|--@\\|@set[ \t]\\)[ \t]*"
@@ -71,7 +71,49 @@ Matched case-insensitively, at the start of a line.")
   "Return the (NAME . VALUE) of NAME in VALUES, ignoring case, or nil."
   (assoc-string name values t))
 
-(defun devtools-sql--scan (start end &optional values)
+(defun devtools-sql--skip-literal ()
+  "Move past the comment, string literal or quoted name at point, if any.
+That is a -- comment, to the end of the line; a /* */ comment, which
+nests; a dollar-quoted string, $$...$$ or $tag$...$tag$; a \\='...\\='
+string, E\\='...\\=' escaping with backslashes; or a \"...\" name.
+Return non-nil if there was one.  One left open runs to the end of the
+accessible text."
+  (cond
+   ((looking-at "--")
+    (end-of-line)
+    t)
+   ((looking-at "/\\*")
+    ;; Postgres' block comments nest.
+    (forward-char 2)
+    (let ((depth 1))
+      (while (and (> depth 0) (re-search-forward "/\\*\\|\\*/" nil 'move))
+        (setq depth (if (equal (match-string 0) "/*") (1+ depth) (1- depth)))))
+    t)
+   ((and (looking-at "\\$\\(?:[[:alpha:]_][[:alnum:]_]*\\)?\\$")
+         (not (devtools-sql--name-char-p (char-before))))
+    (let ((tag (match-string 0)))
+      (goto-char (match-end 0))
+      (unless (search-forward tag nil t)
+        (goto-char (point-max))))
+    t)
+   ((memq (char-after) '(?' ?\"))
+    (let* ((quote (char-after))
+           ;; E'...' strings escape with backslashes.
+           (escapes (and (eq quote ?')
+                         (memq (char-before) '(?e ?E))
+                         (not (devtools-sql--name-char-p (char-before (1- (point)))))))
+           done)
+      (forward-char 1)
+      (while (and (not done) (not (eobp)))
+        (cond ((and escapes (eq (char-after) ?\\))
+               (forward-char (min 2 (- (point-max) (point)))))
+              ((not (eq (char-after) quote)) (forward-char 1))
+              ;; A doubled quote is part of the literal or name.
+              ((eq (char-after (1+ (point))) quote) (forward-char 2))
+              (t (forward-char 1) (setq done t)))))
+    t)))
+
+(defun devtools-sql--scan(start end &optional values)
   "Read the query text between START and END, replacing references.
 VALUES is an alist of (NAME . VALUE), the first of a name winning.
 Return a plist:
@@ -125,39 +167,7 @@ count, see `devtools-sql-resolve-query'."
               (let ((from (point)))
                 (cond
                  ((eobp))
-                 ((looking-at "--")
-                  (end-of-line)
-                  (copy from (point)))
-                 ((looking-at "/\\*")
-                  ;; Postgres' block comments nest.
-                  (forward-char 2)
-                  (let ((depth 1))
-                    (while (and (> depth 0) (re-search-forward "/\\*\\|\\*/" nil 'move))
-                      (setq depth (if (equal (match-string 0) "/*") (1+ depth) (1- depth)))))
-                  (copy from (point)))
-                 ((and (looking-at "\\$\\(?:[[:alpha:]_][[:alnum:]_]*\\)?\\$")
-                       (not (devtools-sql--name-char-p (char-before))))
-                  (let ((tag (match-string 0)))
-                    (goto-char (match-end 0))
-                    (unless (search-forward tag nil t)
-                      (goto-char (point-max))))
-                  (copy from (point)))
-                 ((memq (char-after) '(?' ?\"))
-                  (let* ((quote (char-after))
-                         ;; E'...' strings escape with backslashes.
-                         (escapes (and (eq quote ?')
-                                       (memq (char-before) '(?e ?E))
-                                       (not (devtools-sql--name-char-p
-                                             (char-before (1- (point)))))))
-                         done)
-                    (forward-char 1)
-                    (while (and (not done) (not (eobp)))
-                      (cond ((and escapes (eq (char-after) ?\\))
-                             (forward-char (min 2 (- (point-max) (point)))))
-                            ((not (eq (char-after) quote)) (forward-char 1))
-                            ;; A doubled quote is part of the literal or name.
-                            ((eq (char-after (1+ (point))) quote) (forward-char 2))
-                            (t (forward-char 1) (setq done t)))))
+                 ((devtools-sql--skip-literal)
                   (copy from (point)))
                  ((looking-at "::")
                   (forward-char 2)
@@ -184,7 +194,7 @@ Those of --# ... --! blocks are left out: they belong to their block."
     (let (lines)
       (while (progn (skip-chars-forward " \t\n") (< (point) limit))
         (let* ((block (devtools-sql--marked-query-at (point)))
-               (bounds (or block (devtools-sql--query-bounds-at (point)))))
+               (bounds (or block (devtools-sql--block-bounds-at (point)))))
           (unless block
             (let ((from (car bounds))
                   (to (min (cadr bounds) limit)))

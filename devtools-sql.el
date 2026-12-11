@@ -1205,12 +1205,13 @@ POS is on those lines or between them."
                      (>= (line-end-position) pos))
             (list start (line-end-position))))))))
 
-(defun devtools-sql--query-bounds-at (pos)
-  "Return (START END) of the query at POS.
-Between a --# line and the next --! line, the query is those lines,
+(defun devtools-sql--block-bounds-at (pos)
+  "Return (START END) of the block of lines at POS, before splitting.
+Between a --# line and the next --! line, the block is those lines,
 blank lines and all.  Elsewhere it is the paragraph at POS, the text
 between blank lines, which starts at a --# line above POS or after a
---! line, and ends before a --# or --! line below it."
+--! line, and ends before a --# or --! line below it.  See
+`devtools-sql--query-bounds-at' for the query at POS in it."
   (or (devtools-sql--marked-query-at pos)
       (save-excursion
         (goto-char pos)
@@ -1232,11 +1233,80 @@ between blank lines, which starts at a --# line above POS or after a
             (setq end (line-beginning-position)))
           (list start (max start end))))))
 
+(defconst devtools-sql--parameter-command-regexp "[ \t]*@\\(?:un\\)?set\\_>"
+  "The start of an @set or @unset line, which is not SQL.")
+
+(defun devtools-sql--statement-ends (start end)
+  "Return the positions just after the ;s ending statements from START to END.
+A ; in a string literal, a quoted name, a comment or a dollar-quoted
+string does not count, nor one on an @set or @unset line."
+  (save-excursion
+    (save-restriction
+      (narrow-to-region start end)
+      (goto-char (point-min))
+      (let ((case-fold-search t)
+            ends)
+        (while (not (eobp))
+          (cond ((and (bolp) (looking-at devtools-sql--parameter-command-regexp))
+                 (forward-line 1))
+                ((devtools-sql--skip-literal))
+                ((eq (char-after) ?\;)
+                 (forward-char 1)
+                 (push (point) ends))
+                (t
+                 (forward-char 1)
+                 ;; A new line may start with @set.
+                 (unless (bolp)
+                   (skip-chars-forward "^-/$'\";\n")))))
+        (nreverse ends)))))
+
+(defun devtools-sql--statement-bounds (start end pos)
+  "Return (START END) of the statement at POS, of those from START to END.
+A statement ends with its ; and the next one starts after it: on the
+next line if only blanks or a -- comment follow the ; on its line, so
+that they belong to the statement that line ends, else at the first
+non-blank after it.  The comment lines right above a statement are
+part of it; what follows the last ; is a statement too, unless blank.
+With a single statement, return (START END)."
+  (save-excursion
+    (let ((from start)
+          statements)
+      (dolist (stop (devtools-sql--statement-ends start end))
+        (push (list from stop) statements)
+        (goto-char stop)
+        (skip-chars-forward " \t" end)
+        (when (looking-at "--\\|$")
+          (forward-line 1))
+        (setq from (min (point) end)))
+      (goto-char from)
+      (skip-chars-forward " \t\n" end)
+      (when (or (< (point) end) (not statements))
+        (push (list from end) statements))
+      (if (cdr statements)
+          (or (seq-find (lambda (statement) (<= (car statement) pos)) statements)
+              (car (last statements)))
+        (list start end)))))
+
+(defun devtools-sql--query-bounds-at (pos)
+  "Return (START END) of the query at POS.
+That is the statement at POS (see `devtools-sql--statement-bounds') in
+its block of lines, the paragraph or the lines from a --# line to a
+--! line (see `devtools-sql--block-bounds-at').  A block starting with
+a --# line is one query, never split."
+  (pcase-let ((`(,start ,end) (devtools-sql--block-bounds-at pos)))
+    (if (save-excursion
+          (goto-char start)
+          (skip-chars-forward " \t\n" end)
+          (forward-line 0)
+          (looking-at devtools-sql--query-marker-regexp))
+        (list start end)
+      (devtools-sql--statement-bounds start end pos))))
+
 (defun devtools-sql-run (start end &optional other timeout)
   "Run the query between START and END and show its rows.
 Interactively, the region if active, else the query at point: from a
---# line to a --! line, or the paragraph, see
-`devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
+--# line to a --! line, or the statement at point in the paragraph,
+see `devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
 on the pool with a prefix argument OTHER;
 `devtools-sql-query-files-use-session' swaps the two.  Parameters are
 replaced first, see `devtools-sql-resolve-query'; if one has no value,
@@ -1388,12 +1458,14 @@ being non-nil if a buffer visited the file already."
 
 (defun devtools-sql--insert-query (text &optional at-end)
   "Insert the query TEXT, with blank lines around it; return (START . END).
-It goes after the query at point, or at the end with AT-END."
+It goes after the paragraph or --# ... --! block at point (see
+`devtools-sql--block-bounds-at'), so never between statements, or at
+the end with AT-END."
   (goto-char (cond (at-end (point-max))
                    ;; Between queries: after the one above.
                    ((save-excursion (forward-line 0) (looking-at "[ \t]*$"))
                     (line-beginning-position))
-                   (t (cadr (devtools-sql--query-bounds-at (point))))))
+                   (t (cadr (devtools-sql--block-bounds-at (point))))))
   (skip-chars-backward " \t\n")
   (unless (bobp)
     (insert "\n\n"))
@@ -1412,11 +1484,11 @@ It goes after the query at point, or at the end with AT-END."
 Interactively, the region if active, else the query at point.  The text
 is copied as written: parameters are not replaced, and only the
 parameter lines between START and END go with it.  It goes
-to the query file shown in another window, after the query at point
+to the query file shown in another window, after the paragraph at point
 there; with several shown, you pick one.  With none, or with a prefix
 argument ASK, you pick an environment and it goes to the same query
-file there: after the query at point if the file was open, else at its
-end.  You are left on the copy, in its file."
+file there: after the paragraph at point if the file was open, else at
+its end.  You are left on the copy, in its file."
   (interactive (append (devtools-sql--query-bounds) (list current-prefix-arg)))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))

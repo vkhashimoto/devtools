@@ -8,9 +8,9 @@
 ;; production.
 ;;
 ;; In query files, it marks the query at point: the region if active,
-;; else the lines from a --# line to a --! line, or the text between
-;; blank lines.  Request files have the same bar, see
-;; devtools-http-block.el.  A mode registers itself in
+;; else the lines from a --# line to a --! line, or the statement at
+;; point in the text between blank lines.  Request files have the same
+;; bar, see devtools-http-block.el.  A mode registers itself in
 ;; `devtools-block--modes', and its buffers say what to mark with
 ;; `devtools-block--bounds-function' and in which environment's colour
 ;; with `devtools-block--profile-function'.  A block that is not valid,

@@ -2021,9 +2021,12 @@ text selected after, or nil if nothing was."
     (should (string-prefix-p "select o.id" statement))
     (should (string-suffix-p "group by o.id, c.name;" statement)))
   (should (equal (devtools-test--er "2;" #'devtools-sql-er-mark-statement) "select 2;"))
+  ;; The block is what C-c C-c runs: the statement, the comment above it
+  ;; included, apart from the one right below it.
   (let ((block (devtools-test--er "customer_id" #'devtools-sql-er-mark-block)))
     (should (string-prefix-p "-- orders" block))
-    (should (string-suffix-p "select 2;" block)))
+    (should (string-suffix-p "group by o.id, c.name;" block)))
+  (should (equal (devtools-test--er "2;" #'devtools-sql-er-mark-block) "select 2;"))
   (should (equal (devtools-test--er "3;" #'devtools-sql-er-mark-block) "select 3;")))
 
 (ert-deftest devtools-test-er-expand-region ()
@@ -2051,7 +2054,7 @@ text selected after, or nil if nothing was."
                        "left join customers c on c.id = o.customer_id")))
       (should (string-prefix-p "select o.id" (nth 5 steps)))
       (should (string-prefix-p "-- orders" (nth 6 steps)))
-      (should (string-suffix-p "select 2;" (nth 6 steps))))))
+      (should (string-suffix-p "group by o.id, c.name;" (nth 6 steps))))))
 
 ;;; The bar beside the query that would run
 

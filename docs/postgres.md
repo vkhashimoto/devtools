@@ -72,9 +72,10 @@ Orders stuck in pending       app/cleanup:4
 ## The query at point
 
 **The query at point** is what `C-c C-c` runs, `C-c C-e` exports and the bar
-below marks, unless a region is active: the text between blank lines.  A query
-with blank lines in it ends with a `--!` line; from its `--#` line to there, it
-is one query wherever point is in it:
+below marks, unless a region is active: the text between blank lines, or the
+statement at point in it (see below).  A query with blank lines in it ends with
+a `--!` line; from its `--#` line to there, it is one query wherever point is in
+it:
 
 ```sql
 --# Monthly revenue
@@ -89,6 +90,24 @@ select date_trunc('month', issued), sum(total) from paid group by 1;
 Without a `--!`, a `--#` query ends at the next blank line, as any other.  A
 `--#` line also starts a new query and a `--!` line ends one, so queries written
 right next to them don't run together.
+
+Statements written right next to each other are split at their `;`: the query
+at point is the statement around point, from the end of the one before to its
+own `;`, with the comment lines right above it.  Past the `;` that ends a line
+(blanks or a `--` comment) is still that statement:
+
+```sql
+select * from a;
+-- point anywhere on the next three lines runs only this one
+select * from b
+ where x = 1;
+select 1; select 2;   -- on one line, by column
+```
+
+A `;` in a string, a `"quoted"` name, a comment or a `$$`…`$$` body doesn't
+count, so a function stays whole.  A query starting with a `--#` line is never
+split, nor a region: to run several statements at once, mark them so.  `@set`
+and `@unset` lines don't count either, and `C-c C-c` on one still binds it.
 
 ## Parameters
 
@@ -204,7 +223,7 @@ In a query file (`devtools-sql-query-mode`):
 
 | Key         | Action                                                       |
 |-------------|--------------------------------------------------------------|
-| `C-c C-c`   | Run the query at point (blank lines or `--#`…`--!`, see above), or the region, on the file's session; on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
+| `C-c C-c`   | Run the query at point (the statement between blank lines, or `--#`…`--!`, see above), or the region, on the file's session; on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
@@ -222,11 +241,11 @@ In a query file (`devtools-sql-query-mode`):
 
 `C-c C-w` copies the query at point (or the region) to another query file, to
 run it in another environment, say.  With a query file shown in another window,
-it goes there, after the query at point in it; with several shown, you pick one.
-With none, or with `C-u`, you pick an environment and it goes to the same file
-there (`local/app/report.sql` → `prod/app/report.sql`, opened or created): after
-the query at point if the file was open, else at its end.  You are left on the
-copy, highlighted, ready for `C-c C-c`.
+it goes there, after the paragraph at point in it; with several shown, you pick
+one.  With none, or with `C-u`, you pick an environment and it goes to the same
+file there (`local/app/report.sql` → `prod/app/report.sql`, opened or created):
+after the paragraph at point if the file was open, else at its end.  You are
+left on the copy, highlighted, ready for `C-c C-c`.
 
 ## Sessions and the pool
 

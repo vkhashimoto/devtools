@@ -1633,7 +1633,7 @@ means no limit for this request."
   (regexp-opt '("GET" "HEAD" "POST" "PUT" "PATCH" "DELETE" "OPTIONS" "TRACE" "CONNECT") 'words)
   "The usual HTTP methods.")
 
-(defvar devtools-http-mode-font-lock-keywords
+(defconst devtools-http-mode-font-lock-keywords
   `((,devtools-http--block-start-regexp . 'font-lock-function-name-face)
     (,devtools-http--block-end-regexp . 'font-lock-keyword-face)
     (,(concat "^" devtools-http--variable-line-regexp)

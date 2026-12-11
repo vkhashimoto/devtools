@@ -38,7 +38,7 @@ changing this to apply it."
 (defvar devtools--installed-display-rules nil
   "Rules `devtools-mode' added to `display-buffer-alist'.")
 
-(defvar devtools--mode-line-entry
+(defconst devtools--mode-line-entry
   '(devtools-mode (:eval (when devtools-profiles
                            (concat " " (devtools-profile-label)))))
   "Mode line construct showing the current environment.")

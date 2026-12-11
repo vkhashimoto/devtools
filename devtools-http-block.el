@@ -33,10 +33,14 @@ file; nil outside blocks, or in a buffer linked to no API."
            (when-let* ((bounds (devtools-block--trim start end)))
              (cons (car bounds) (cons (cdr bounds) 'invalid)))))))))
 
+(defun devtools-http-block--profile ()
+  "Return the environment of this request file."
+  devtools-http-profile)
+
 (defun devtools-http-block--setup ()
   "Show the bar with `devtools-http-request-mode', or remove it."
   (setq-local devtools-block--bounds-function #'devtools-http-block--bounds
-              devtools-block--profile-function (lambda () devtools-http-profile))
+              devtools-block--profile-function #'devtools-http-block--profile)
   (devtools-block--setup))
 
 (add-to-list 'devtools-block--modes '(devtools-http-request-mode . devtools-http-block--setup) t)

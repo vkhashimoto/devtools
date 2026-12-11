@@ -44,6 +44,11 @@ Their server is gone, so its reply will never come."
       (with-demoted-errors "devtools: %S"
         (funcall callback '(:code -32603 :message "devtools-server stopped before the connection opened"))))))
 
+(defun devtools-server--on-shutdown (_connection)
+  "Forget the connections of the server that stopped; jsonrpc's :on-shutdown."
+  (clrhash devtools-server--opened)
+  (devtools-server--abandon-opening))
+
 (defun devtools-server--start ()
   "Start the server and return its connection."
   (let ((program (or (executable-find devtools-server-program)
@@ -65,9 +70,7 @@ Their server is gone, so its reply will never come."
                            :noquery t
                            ;; jsonrpc expects exactly this name.
                            :stderr (get-buffer-create "*devtools-server stderr*")))
-           :on-shutdown (lambda (_connection)
-                          (clrhash devtools-server--opened)
-                          (devtools-server--abandon-opening))))
+           :on-shutdown #'devtools-server--on-shutdown))
     (jsonrpc-request devtools-server--connection "initialize" nil)
     devtools-server--connection))
 

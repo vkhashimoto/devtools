@@ -58,17 +58,18 @@ margin.  nil: nowhere."
   (define-fringe-bitmap 'devtools-block-invalid
     [#b11100000 #b11100000 #b11100000 #b00000000 #b00000000] nil 8 '(top t)))
 
-(defvar devtools-block--modes '((devtools-sql-query-mode . devtools-block--setup))
+(defconst devtools-block--modes '((devtools-sql-query-mode . devtools-block--setup))
   "Minor modes whose buffers show the bar, each with its setup function.
 The function shows the bar, or removes it when the mode is off, see
-`devtools-block--setup'.")
+`devtools-block--setup'.  devtools-http-block.el adds request files
+when it loads.")
 
 (defvar-local devtools-block--bounds-function #'devtools-block--sql-bounds
   "Function returning what the bar marks in this buffer, or nil.
 That is (START . END), or (START END . invalid) for a block that is not
 valid, drawn dashed.")
 
-(defvar-local devtools-block--profile-function (lambda () devtools-sql-profile)
+(defvar-local devtools-block--profile-function #'devtools-block--sql-profile
   "Function returning the environment of this buffer, for the bar's colour.")
 
 (defvar-local devtools-block--overlays nil
@@ -100,6 +101,10 @@ Blank lines at either end are left out; nil in a buffer linked to no
 connection."
   (when devtools-sql-connection
     (apply #'devtools-block--trim (devtools-sql--query-bounds))))
+
+(defun devtools-block--sql-profile ()
+  "Return the environment of this query file."
+  devtools-sql-profile)
 
 (defun devtools-block--set-margin (style)
   "Give this buffer's windows a margin column if STYLE is `margin'."

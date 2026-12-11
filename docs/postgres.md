@@ -214,6 +214,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
+| `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |
 | `M-x devtools-sql-refresh-schema` | Reload the names offered for completion |
 

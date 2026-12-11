@@ -22,7 +22,9 @@
 ;; exports all of its rows to a file, see devtools-sql-export.el;
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
-;; describes the table at point, see devtools-sql-table.el.
+;; describes the table at point, see devtools-sql-table.el.  M-f, M-b,
+;; M-d and M-DEL take a run of * as a word, see
+;; `devtools-sql-forward-word'.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
 ;; query runs, see devtools-sql-parameters.el.
 ;;
@@ -1436,6 +1438,74 @@ end.  You are left on the copy, in its file."
         (pulse-momentary-highlight-region copy-start copy-end)
         (message "Copied the query to %s" (devtools-sql--buffer-label target))))))
 
+;;; Word motion: a run of * is a word
+
+(defun devtools-sql--star-p (pos)
+  "Return non-nil if the character at POS is a * of the SQL code.
+Not one in a string or comment, nor one of a /* or */ delimiter."
+  (and (eq (char-after pos) ?*)
+       (save-excursion
+         (not (or (nth 8 (syntax-ppss pos))
+                  ;; After the * of /*, a comment.
+                  (nth 8 (syntax-ppss (1+ pos))))))))
+
+(defun devtools-sql--word-1 (backward)
+  "Move over one word forward, or BACKWARD; a run of code * is a word.
+The word is the one `forward-word' moves over, unless a * comes first.
+Return nil if there was no word to move over."
+  (let* ((start (point))
+         (moved (forward-word (if backward -1 1)))
+         (word (point))
+         (star (save-excursion
+                 (goto-char start)
+                 (cl-loop while (if backward
+                                    (search-backward "*" word t)
+                                  (search-forward "*" word t))
+                          for pos = (if backward (point) (1- (point)))
+                          when (devtools-sql--star-p pos) return pos))))
+    (cond ((not star) moved)
+          (backward
+           (goto-char (1+ star))
+           (while (devtools-sql--star-p (1- (point)))
+             (backward-char))
+           t)
+          (t
+           (goto-char star)
+           (while (devtools-sql--star-p (point))
+             (forward-char))
+           t))))
+
+(defun devtools-sql-forward-word (&optional arg)
+  "Move point forward ARG words (backward if ARG is negative).
+Like `forward-word', which still moves over the other words, so
+`subword-mode' and `superword-mode' apply, but a run of * in the
+SQL is a word too: `select| * from' goes to `select *| from'.  That is
+any * of the code (`count(*)', `t.*', `a*b'), not one in a string or
+comment, nor one of a /* */ delimiter.  Return t if every word was
+moved over, else nil."
+  (interactive "^p")
+  (setq arg (or arg 1))
+  (cl-loop repeat (abs arg)
+           always (devtools-sql--word-1 (< arg 0))))
+
+(defun devtools-sql-backward-word (&optional arg)
+  "Move point backward ARG words (forward if ARG is negative).
+Words are those of `devtools-sql-forward-word'."
+  (interactive "^p")
+  (devtools-sql-forward-word (- (or arg 1))))
+
+(defun devtools-sql-kill-word (arg)
+  "Kill characters forward until the end of a word, ARG times.
+Words are those of `devtools-sql-forward-word'."
+  (interactive "p")
+  (kill-region (point) (progn (devtools-sql-forward-word arg) (point))))
+
+(defun devtools-sql-backward-kill-word (arg)
+  "Kill characters backward until the start of a word, ARG times.
+Words are those of `devtools-sql-forward-word'."
+  (interactive "p")
+  (devtools-sql-kill-word (- arg)))
+
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
 (autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
 
@@ -1447,7 +1517,11 @@ end.  You are left on the copy, in its file."
   "C-c C-u" #'devtools-sql-parameters-clear
   "C-c C-t" #'devtools-sql-run-with-timeout
   "C-c C-z" #'devtools-sql-repl-for-buffer
-  "C-c C-w" #'devtools-sql-copy-query)
+  "C-c C-w" #'devtools-sql-copy-query
+  "<remap> <forward-word>" #'devtools-sql-forward-word
+  "<remap> <backward-word>" #'devtools-sql-backward-word
+  "<remap> <kill-word>" #'devtools-sql-kill-word
+  "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word)
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.

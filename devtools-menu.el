@@ -9,7 +9,8 @@
 ;; C-c d p q opens a query file and C-c d h q a request file.  Both use
 ;; the same letters: q and n open files, f F s S find them, h is the
 ;; module's history.  H, in the top menu, lists both histories together
-;; (`devtools-history').
+;; (`devtools-history').  L reloads devtools, when it was loaded from its
+;; git checkout (`devtools-reload').
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -28,6 +29,7 @@
 (require 'devtools-http-find)
 (require 'devtools-http-history)
 (require 'devtools-history)
+(require 'devtools-reload)
 
 (defun devtools-menu--title ()
   "Menu heading with the current environment."
@@ -135,7 +137,9 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
     ("p" "Postgres" devtools-menu-postgres)
     ("h" "HTTP" devtools-menu-http)]
    ["History"
-    ("H" "Queries and requests" devtools-history)]])
+    ("H" "Queries and requests" devtools-history)]
+   ["Development"
+    ("L" "Reload devtools" devtools-reload :if devtools-reload-checkout)]])
 
 (provide 'devtools-menu)
 ;;; devtools-menu.el ends here

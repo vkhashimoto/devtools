@@ -55,6 +55,11 @@
 (defvar devtools-sql-history--file-count 0
   "Number of entries in the history file, as this Emacs wrote them.")
 
+(defconst devtools-sql-history--state-version 1
+  "Version of the shape of the entries of `devtools-sql-history--entries'.
+Increase it when they change shape: `devtools-reload' then says to
+restart Emacs rather than keep entries of the old shape.")
+
 ;;; The file
 
 (defun devtools-sql-history--read-file ()

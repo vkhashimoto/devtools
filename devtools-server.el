@@ -33,6 +33,9 @@
 (defvar devtools-server--generation 0
   "Number of servers started so far; sessions belong to one of them.")
 
+(defvar devtools-server--started nil
+  "The program the running server was started from, and when: (FILE . TIME).")
+
 (defun devtools-server--abandon-opening ()
   "Tell the callers waiting for a connection/open in flight that it failed.
 Their server is gone, so its reply will never come."
@@ -57,6 +60,7 @@ Their server is gone, so its reply will never come."
     (devtools-server--abandon-opening)
     (clrhash devtools-server--opened)
     (cl-incf devtools-server--generation)
+    (setq devtools-server--started (cons program (current-time)))
     (setq devtools-server--connection
           (make-instance
            'jsonrpc-process-connection
@@ -78,6 +82,17 @@ Their server is gone, so its reply will never come."
   "Return non-nil if the server is running."
   (and devtools-server--connection
        (jsonrpc-running-p devtools-server--connection)))
+
+(defun devtools-server-changed-p ()
+  "Return non-nil if the running server's program changed since it started.
+That is when the program found now is another file, or was modified
+after the server started."
+  (when-let* (((devtools-server-running-p))
+              (started devtools-server--started)
+              (program (executable-find devtools-server-program)))
+    (or (not (equal program (car started)))
+        (time-less-p (cdr started)
+                     (file-attribute-modification-time (file-attributes program))))))
 
 (defun devtools-server ()
   "Return the connection to the server, starting it if needed."

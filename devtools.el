@@ -23,6 +23,7 @@
 (require 'devtools-http-history)
 (require 'devtools-history)
 (require 'devtools-http-find)
+(require 'devtools-reload)
 (require 'devtools-menu)
 
 (defcustom devtools-display-rules

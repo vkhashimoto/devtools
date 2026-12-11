@@ -62,6 +62,11 @@
 (defvar devtools-http-history--file-count 0
   "Number of entries in the HTTP history file, as this Emacs wrote them.")
 
+(defconst devtools-http-history--state-version 1
+  "Version of the shape of the entries of `devtools-http-history--entries'.
+Increase it when they change shape: `devtools-reload' then says to
+restart Emacs rather than keep entries of the old shape.")
+
 ;;; The file
 
 (defun devtools-http-history--entry-p (entry)

@@ -228,16 +228,18 @@ type executeResult struct {
 // asks only for the next ones.  It runs on params.Session when given,
 // else on a connection from the pool.  query/cancel with params.RunID
 // cancels it.  With params.TimeoutMs, the statements are cancelled once
-// they have run that long.
+// they have run that long.  With params.Params, params.SQL is one
+// statement whose $1, $2... take those values (null: NULL).
 func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) {
 	var params struct {
-		Connection string `json:"connection"`
-		Session    string `json:"session"`
-		SQL        string `json:"sql"`
-		MaxRows    int    `json:"maxRows"`
-		SkipRows   int    `json:"skipRows"`
-		RunID      string `json:"runId"`
-		TimeoutMs  int64  `json:"timeoutMs"`
+		Connection string    `json:"connection"`
+		Session    string    `json:"session"`
+		SQL        string    `json:"sql"`
+		Params     []*string `json:"params"`
+		MaxRows    int       `json:"maxRows"`
+		SkipRows   int       `json:"skipRows"`
+		RunID      string    `json:"runId"`
+		TimeoutMs  int64     `json:"timeoutMs"`
 	}
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
@@ -259,7 +261,7 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 		ctx, cancel := withTimeout(ctx, params.TimeoutMs)
 		defer cancel()
 		var err error
-		result, err = runQuery(ctx, conn, params.SQL, params.MaxRows, params.SkipRows)
+		result, err = runQuery(ctx, conn, params.SQL, params.Params, params.MaxRows, params.SkipRows)
 		return timeoutError(ctx, err, params.TimeoutMs)
 	})
 	if err != nil {
@@ -315,47 +317,73 @@ func columns(types *pgtype.Map, fields []pgconn.FieldDescription) []column {
 	return cols
 }
 
-// runQuery runs sql on conn with the simple protocol, so it may hold
-// several statements, and collects every statement's result: up to
-// maxRows rows of each, after its first skip rows.
-func runQuery(ctx context.Context, conn *pgx.Conn, sql string, maxRows, skip int) (executeResult, error) {
+// runQuery runs sql on conn and collects every statement's result: up
+// to maxRows rows of each, after its first skip rows.  Without values,
+// it runs with the simple protocol, so sql may hold several statements;
+// with values, with the extended protocol, as one statement whose $1,
+// $2... take them, as text whose types Postgres infers (nil: NULL).
+func runQuery(ctx context.Context, conn *pgx.Conn, sql string, values []*string, maxRows, skip int) (executeResult, error) {
 	types := conn.TypeMap()
 	started := time.Now()
 	results := []resultSet{}
-	reader := conn.PgConn().Exec(ctx, sql)
-	for reader.NextResult() {
-		rows := reader.ResultReader()
-		set := resultSet{Columns: columns(types, rows.FieldDescriptions())}
-		for rows.NextRow() {
-			set.TotalRows++
-			if set.TotalRows <= skip || len(set.Rows) >= maxRows {
-				continue
+	if len(values) > 0 {
+		args := make([][]byte, len(values))
+		for i, value := range values {
+			if value != nil {
+				// Not nil, even when empty: nil is NULL.
+				args[i] = append([]byte{}, *value...)
 			}
-			values := rows.Values()
-			row := make([]*string, len(values))
-			for i, value := range values {
-				if value != nil {
-					text := string(value)
-					row[i] = &text
-				}
-			}
-			set.Rows = append(set.Rows, row)
 		}
-		tag, err := rows.Close()
+		set, err := collectRows(types, conn.PgConn().ExecParams(ctx, sql, args, nil, nil, nil), maxRows, skip)
 		if err != nil {
-			reader.Close()
 			return executeResult{}, err
 		}
-		set.Command = tag.String()
-		if set.Columns != nil && set.Rows == nil {
-			set.Rows = [][]*string{}
-		}
 		results = append(results, set)
-	}
-	if err := reader.Close(); err != nil {
-		return executeResult{}, err
+	} else {
+		reader := conn.PgConn().Exec(ctx, sql)
+		for reader.NextResult() {
+			set, err := collectRows(types, reader.ResultReader(), maxRows, skip)
+			if err != nil {
+				reader.Close()
+				return executeResult{}, err
+			}
+			results = append(results, set)
+		}
+		if err := reader.Close(); err != nil {
+			return executeResult{}, err
+		}
 	}
 	return executeResult{ElapsedMs: time.Since(started).Milliseconds(), Results: results}, nil
+}
+
+// collectRows reads one statement's result from rows: its columns, up
+// to maxRows rows after its first skip rows, and its command tag.
+func collectRows(types *pgtype.Map, rows *pgconn.ResultReader, maxRows, skip int) (resultSet, error) {
+	set := resultSet{Columns: columns(types, rows.FieldDescriptions())}
+	for rows.NextRow() {
+		set.TotalRows++
+		if set.TotalRows <= skip || len(set.Rows) >= maxRows {
+			continue
+		}
+		values := rows.Values()
+		row := make([]*string, len(values))
+		for i, value := range values {
+			if value != nil {
+				text := string(value)
+				row[i] = &text
+			}
+		}
+		set.Rows = append(set.Rows, row)
+	}
+	tag, err := rows.Close()
+	if err != nil {
+		return resultSet{}, err
+	}
+	set.Command = tag.String()
+	if set.Columns != nil && set.Rows == nil {
+		set.Rows = [][]*string{}
+	}
+	return set, nil
 }
 
 // databaseError turns a driver error into a reply carrying Postgres'

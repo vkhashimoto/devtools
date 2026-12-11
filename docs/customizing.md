@@ -57,7 +57,7 @@
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls, in request
   files and query parameters (`authinfo`, `sops`, `setting`, `value`,
   `response`, `response-header`, `response-status`, `result`, `response-number`,
-  `result-number`).
+  `result-number`, `sql`, `sql-json`).
 - `devtools-mappers`: names of mappers, the last argument of `{{(response …)}}`
   and `{{(result …)}}` calls (`json`, `json-string`, `sql`, `url`), looked up
   before Elisp functions, see [Saved responses](http.md#saved-responses).

@@ -115,6 +115,53 @@ func TestPostgresSkipRows(t *testing.T) {
 	}
 }
 
+func TestPostgresBindParameters(t *testing.T) {
+	c := startServer(t)
+	openDemo(t, c, nil)
+	execute := func(sql string, params []any) (executeResult, *rpcError) {
+		t.Helper()
+		r := c.call("query/execute", map[string]any{"connection": "local/app", "sql": sql, "params": params})
+		var result executeResult
+		if r.Error == nil {
+			if err := json.Unmarshal(r.Result, &result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result, r.Error
+	}
+	// Text whose type Postgres infers, NULL and the empty string apart.
+	result, err := execute("select customer, $2::text is null as nothing, $3::text as empty from orders where id = $1",
+		[]any{"2", nil, ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []resultSet{{
+		Columns:   []column{{"customer", "text"}, {"nothing", "bool"}, {"empty", "text"}},
+		Rows:      [][]*string{{text("globex"), text("t"), text("")}},
+		TotalRows: 1,
+		Command:   "SELECT 1",
+	}}
+	if !reflect.DeepEqual(result.Results, want) {
+		t.Fatalf("got %+v", result.Results)
+	}
+	// A value is never SQL.
+	result, err = execute("select count(*) from orders where customer = $1", []any{"x' or 'a' = 'a"})
+	if err != nil || *result.Results[0].Rows[0][0] != "0" {
+		t.Fatalf("got %+v, %+v", result.Results, err)
+	}
+	// One statement only, with as many values as it takes.
+	if _, err := execute("select $1; select 2", []any{"1"}); err == nil || err.Code != codeDatabaseError {
+		t.Errorf("several statements: %+v", err)
+	}
+	if _, err := execute("select 1", []any{"1"}); err == nil || err.Code != codeDatabaseError {
+		t.Errorf("a value too many: %+v", err)
+	}
+	// Without values, as before: several statements.
+	if result, err := execute("select 1; select 2", nil); err != nil || len(result.Results) != 2 {
+		t.Errorf("no values: %+v, %+v", result.Results, err)
+	}
+}
+
 func TestPostgresErrorDetails(t *testing.T) {
 	c := startServer(t)
 	openDemo(t, c, nil)

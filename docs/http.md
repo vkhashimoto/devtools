@@ -353,6 +353,32 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
     `{{(response-status …)}}`, `{{(result …)}}`, `{{(response-number …)}}`
     and `{{(result-number …)}}`: earlier responses and
     result sets, see [Saved responses](#saved-responses).
+  - `{{(sql "DATASOURCE" "SQL")}}`: the first column of the first row of a query
+    on a datasource of the environment (the request's, or the query file's),
+    as Postgres writes it (`42`, `t`, `2024-01-31`); no row, or NULL, is an
+    error.  In Elisp, `devtools-sql-fetch-value`.
+  - `{{(sql-json "DATASOURCE" "SQL")}}`: its rows as a JSON array of objects,
+    column → value: numbers, booleans and `json` as such, NULL as `null`, the
+    rest as strings; `[]` for no rows, an error for more than
+    `devtools-sql-result-max-rows`.  In Elisp, `devtools-sql-fetch-json`.
+
+  Values after the SQL are its `$1`, `$2`…, sent apart from it, so a parameter
+  never becomes SQL (a `{{name}}` inside the SQL's string is not replaced); the
+  SQL is then one statement.  The query runs on the pool, read-only connections
+  stay read-only, writes on writable production ones ask first, the
+  `:statement-timeout` applies, and it is not recorded in the history of
+  queries (see [Queries from Elisp](postgres.md#queries-from-elisp)):
+
+  ```
+  ## Create an order for the newest customer
+  #@ region = eu
+  POST /orders
+  Content-Type: application/json
+
+  {"customer": {{(sql "app" "select id from customers where region = $1 order by created_at desc limit 1" {{region}})}},
+   "items": {{(sql-json "app" "select sku, quantity from cart_items where region = $1" {{region}})}}}
+  #!
+  ```
 - A function sees the request: `(devtools-http-parameter "client")` (the block's
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
   the variable `devtools-http-context`, a plist with `:profile`, `:api`,
@@ -366,7 +392,10 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   URL-encoded) or `:json-body` (sent as JSON), `:timeout` (seconds or a duration,
   30s by default) and `:insecure`.  It returns `(:status :headers :body :json)`,
   `:json` being the body parsed (hash tables) when it is JSON.  Any status is
-  returned; a network error signals one.  `C-g` stops it.
+  returned; a network error signals one.  `C-g` stops it.  It is not recorded
+  in the history of requests.
+- `devtools-sql-fetch` runs a query and waits for its rows, in the request's
+  (or query file's) environment, see [Queries from Elisp](postgres.md#queries-from-elisp).
 
 **Where functions live.**  `functions.el` in `devtools-http-request-directory`,
 next to the environments' directories, is loaded when a call needs a function:

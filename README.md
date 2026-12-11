@@ -20,13 +20,13 @@ files.
   query at point on the file's own session (or the pool) and shows the rows in a
   result buffer to move around, mark, copy and export.  Parameters, timeouts,
   queries on another datasource of the environment, cancelling, completion of
-  tables and columns, describing a table, and finding files and queries by their
-  descriptions.  See [Postgres](docs/postgres.md).
+  tables and columns, describing a table, finding files and queries by their
+  descriptions, and queries from Elisp.  See [Postgres](docs/postgres.md).
 - **HTTP.**  Request files per environment and API: `C-c C-c` sends the request
   at point and shows the response.  Parameters, settings that override the
-  API's, bearer and basic auth, and Elisp functions for tokens and the like,
-  with caching and invalidation; earlier responses and query results, by
-  number, in later requests.  See [HTTP](docs/http.md).
+  API's, bearer and basic auth, and Elisp functions for tokens, values from the
+  database and the like, with caching and invalidation; earlier responses and
+  query results, by number, in later requests.  See [HTTP](docs/http.md).
 - **History.**  Every query, export and request is recorded, to find it again,
   run it again or copy it; both histories also show together.
   See [History](docs/history.md).
@@ -73,8 +73,8 @@ profiles need, psql, passwords, installing with Nix.
 |----------|----------------|
 | [Setup](docs/setup.md) | Loading devtools, the profiles file, the example profiles, devtools-server, psql, passwords, Nix, the demo database |
 | [Environments and the menu](docs/environments.md) | Profiles, colors, production, timeouts, the menu and its keys, going to open files |
-| [Postgres](docs/postgres.md) | Query files, running queries, parameters, timeouts, sessions, transactions, the result buffer, completion, describing tables, expand-region, exports, the history of queries |
-| [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions, saved responses, the history of requests |
+| [Postgres](docs/postgres.md) | Query files, running queries, parameters, timeouts, sessions, transactions, the result buffer, completion, describing tables, expand-region, exports, queries from Elisp, the history of queries |
+| [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions (queries among them), saved responses, the history of requests |
 | [History](docs/history.md) | The history of queries and requests together |
 | [Secrets in sops files](docs/sops.md) | Passwords and tokens from sops files, GPG or age |
 | [devtools-server](docs/server.md) | The server's JSON-RPC methods and commands |

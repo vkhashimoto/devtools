@@ -55,10 +55,11 @@
 ;; `devtools-http-parameter', `devtools-http-setting' and
 ;; `devtools-http-context', what differs per environment from the APIs'
 ;; :values with `devtools-http-value', send requests of their own with
-;; `devtools-http-fetch', and keep their values with
-;; `devtools-http-cached'; a request whose response matches its #@@
-;; invalidate-on drops the cached values it used, and with #@@ resend
-;; = true is sent once more.
+;; `devtools-http-fetch', run queries with `devtools-sql-fetch'
+;; ({{(sql ...)}} and {{(sql-json ...)}} in a request), and keep their
+;; values with `devtools-http-cached'; a request whose response matches
+;; its #@@ invalidate-on drops the cached values it used, and with #@@
+;; resend = true is sent once more.
 ;;
 ;; With `devtools-mode' on, each request sent is recorded in the HTTP
 ;; history, its template as it was, see devtools-http-history.el.

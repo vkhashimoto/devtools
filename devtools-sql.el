@@ -41,6 +41,12 @@
 ;; A --@@ datasource = NAME line (or --@@ ds = NAME) runs the queries
 ;; it applies to on another datasource of the environment, on its pool,
 ;; into the file's result buffer, see `devtools-sql-query-connection'.
+;;
+;; From Elisp, `devtools-sql-fetch' runs a query on the pool and waits
+;; for its rows; `devtools-sql-fetch-value' returns its first value and
+;; `devtools-sql-fetch-json' its rows as JSON.  Request files, and the
+;; values of parameters, call them as {{(sql ...)}} and
+;; {{(sql-json ...)}}, see `devtools-http-functions'.
 
 ;;; Code:
 
@@ -1685,6 +1691,173 @@ it.  On a read-only connection, the transaction is read-only too."
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection"))
   (pop-to-buffer (devtools-sql--start devtools-sql-connection devtools-sql-profile)))
+
+;;; Queries from Elisp
+
+(defun devtools-sql--fetch-profile ()
+  "Return the environment `devtools-sql-fetch' runs in by default.
+That is the one of the request or query file whose {{(...)}} calls are
+being made (see `devtools-http-context'), else
+`devtools-sql-command-profile'."
+  (or (plist-get devtools-http-context :profile)
+      (devtools-sql-command-profile)))
+
+(defun devtools-sql--datasource (name profile)
+  "Return the datasource NAME of PROFILE, as PROFILE defines it now.
+NAME is a string or a symbol.  Signal a `user-error' if there is none."
+  (let ((name (format "%s" name))
+        (conns (devtools-sql--connections profile)))
+    (or (seq-find (lambda (conn) (equal (plist-get conn :name) name)) conns)
+        (user-error "No datasource `%s' in %s; there are %s" name profile
+                    (mapconcat (lambda (conn) (plist-get conn :name)) conns ", ")))))
+
+(defun devtools-sql--fetch-result (response)
+  "Return the server's RESPONSE to query/execute as `devtools-sql-fetch' does."
+  (let* ((results (append (plist-get response :results) nil))
+         (set (or (seq-find (lambda (set) (plist-get set :columns)) (reverse results))
+                  (car (last results))))
+         (columns (append (plist-get set :columns) nil)))
+    (list :columns (mapcar (lambda (column) (plist-get column :name)) columns)
+          :types (mapcar (lambda (column) (plist-get column :type)) columns)
+          :rows (mapcar (lambda (row) (append row nil)) (plist-get set :rows))
+          :total-rows (or (plist-get set :totalRows) 0)
+          :command (plist-get set :command))))
+
+(cl-defun devtools-sql-fetch (datasource sql &key profile params (timeout nil timeout-p) max-rows)
+  "Run SQL on DATASOURCE through devtools-server, wait for it, return its result.
+For Elisp, such as functions called by {{(...)}} in a request.
+DATASOURCE is the name of a connection under PROFILE's :postgres.
+PROFILE defaults to the request's environment for a function called by
+a request (see `devtools-http-context'), else to
+`devtools-sql-command-profile'.  PARAMS is a list of values for $1,
+$2... in SQL, each a string, a number or nil for NULL, sent apart from
+it; SQL is then one statement.  TIMEOUT is in seconds, or a duration
+such as \"10s\" or \"none\"; it defaults to the connection's or
+environment's :statement-timeout.  At most MAX-ROWS rows are returned,
+by default `devtools-sql-result-max-rows'.
+
+It runs on the connection's pool, never on a query file's session.  A
+read-only connection stays read-only, and a write on a writable
+production connection is confirmed first, see
+`devtools-sql-confirm-write'.  It is not recorded in the history.
+
+Return the result of the last statement that returns rows, else of the
+last statement, as a plist:
+  :columns     the column names, a list of strings
+  :types       their types, as Postgres names them (\"int4\", \"text\")
+  :rows        the rows, lists of values: text as Postgres writes it
+               (\"42\", \"t\", \"2024-01-31\"), nil for NULL
+  :total-rows  how many rows there are, maybe more than :rows has
+  :command     the command tag, such as \"SELECT 3\".
+Emacs waits: \\[keyboard-quit] cancels the query.  Signal an error if
+it fails."
+  (let* ((profile (or profile (devtools-sql--fetch-profile)))
+         (conn (devtools-sql--datasource datasource profile))
+         (timeout (if timeout-p
+                      (devtools-sql-parse-timeout timeout "devtools-sql-fetch :timeout")
+                    (devtools-sql--default-timeout conn profile))))
+    (devtools-sql-confirm-write conn profile sql)
+    ;; Fail before making a run if the server cannot start.
+    (devtools-server)
+    (devtools-sql--refresh-connection conn profile)
+    (let ((run-id (devtools-sql-new-run-id))
+          reply)
+      (devtools-sql-server-run
+       conn profile "query/execute"
+       (append (list :sql sql :maxRows (or max-rows devtools-sql-result-max-rows) :runId run-id)
+               (and params (list :params (vconcat (mapcar (lambda (value)
+                                                            (and value (format "%s" value)))
+                                                          params))))
+               (and timeout (list :timeoutMs timeout)))
+       (lambda (result error) (setq reply (list result error))))
+      (condition-case nil
+          (while (not reply)
+            (accept-process-output nil 0.05))
+        (quit
+         (devtools-sql-cancel-run run-id)
+         (signal 'quit nil)))
+      (when-let* ((error (cadr reply)))
+        (error "%s: %s" (devtools-sql--server-id conn profile) (plist-get error :message)))
+      (devtools-sql--fetch-result (car reply)))))
+
+(defun devtools-sql-fetch-value (datasource sql &rest keys)
+  "Return the first column of the first row of SQL on DATASOURCE.
+That is text as Postgres writes it; nil if there is no row, or for
+NULL.  KEYS are those of `devtools-sql-fetch'."
+  (caar (plist-get (apply #'devtools-sql-fetch datasource sql (append keys '(:max-rows 1)))
+                   :rows)))
+
+(defconst devtools-sql--json-number-types
+  '("int2" "int4" "int8" "oid" "float4" "float8" "numeric")
+  "Types whose values `devtools-sql-fetch-json' writes as JSON numbers.")
+
+(defun devtools-sql--json-string (text)
+  "Return TEXT as a JSON string."
+  (let ((json (json-serialize text)))
+    (if (multibyte-string-p json) json (decode-coding-string json 'utf-8))))
+
+(defun devtools-sql--json-value (value type)
+  "Return VALUE, of the Postgres TYPE, as JSON text.
+Numbers stay numbers (but NaN and Infinity, strings), booleans
+booleans, json and jsonb as they are; NULL is null, anything else a
+string."
+  (cond ((null value) "null")
+        ((and (member type devtools-sql--json-number-types)
+              (string-match-p "\\`-?[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[eE][-+]?[0-9]+\\)?\\'" value))
+         value)
+        ((equal type "bool") (if (equal value "t") "true" "false"))
+        ((member type '("json" "jsonb")) value)
+        (t (devtools-sql--json-string value))))
+
+(defun devtools-sql-fetch-json (datasource sql &rest keys)
+  "Return the rows of SQL on DATASOURCE as JSON text, an array of objects.
+Each row is an object, column name to value: numbers, booleans, json
+and jsonb as such, NULL as null, other types as strings.  KEYS are
+those of `devtools-sql-fetch'.  Signal a `user-error' if no statement
+returns rows, or if there are more rows than it returns: `[]' is no
+rows."
+  (let* ((result (apply #'devtools-sql-fetch datasource sql keys))
+         (id (format "%s/%s" (or (plist-get keys :profile) (devtools-sql--fetch-profile)) datasource))
+         (columns (plist-get result :columns))
+         (rows (plist-get result :rows))
+         (names (mapcar #'devtools-sql--json-string columns)))
+    (unless columns
+      (user-error "No rows from %s, only %s: %s" id (plist-get result :command)
+                  (devtools-sql--query-summary sql)))
+    (when (> (plist-get result :total-rows) (length rows))
+      (user-error "%d rows from %s, more than the %d fetched: add a LIMIT to %s"
+                  (plist-get result :total-rows) id (length rows)
+                  (devtools-sql--query-summary sql)))
+    (concat "["
+            (mapconcat (lambda (row)
+                         (concat "{"
+                                 (string-join (cl-mapcar (lambda (name value type)
+                                                           (concat name ":" (devtools-sql--json-value value type)))
+                                                         names row (plist-get result :types))
+                                              ",")
+                                 "}"))
+                       rows ",")
+            "]")))
+
+(defun devtools-sql--sql-function (datasource sql &rest values)
+  "Return the first value SQL returns on DATASOURCE: {{(sql DATASOURCE SQL ...)}}.
+It runs in the environment of the request or query file, VALUES going
+to $1, $2..., see `devtools-sql-fetch'.  Signal a `user-error' if it
+returns no row, or NULL."
+  (let* ((result (devtools-sql-fetch datasource sql :params values :max-rows 1))
+         (row (car (plist-get result :rows)))
+         (id (format "%s/%s" (devtools-sql--fetch-profile) datasource)))
+    (cond ((null row)
+           (user-error "No row from %s: %s" id (devtools-sql--query-summary sql)))
+          ((null (car row))
+           (user-error "NULL from %s: %s" id (devtools-sql--query-summary sql)))
+          (t (car row)))))
+
+(defun devtools-sql--sql-json-function (datasource sql &rest values)
+  "Return the rows of SQL on DATASOURCE as JSON: {{(sql-json DATASOURCE SQL ...)}}.
+It runs in the environment of the request or query file, VALUES going
+to $1, $2..., see `devtools-sql-fetch-json'."
+  (devtools-sql-fetch-json datasource sql :params values))
 
 ;;; Copying a query to another query file
 

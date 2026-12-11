@@ -701,13 +701,50 @@ runs again through `query/export`, which writes that result's rows, on the same
 session or pool, and only if `g` could run it (`devtools-sql-result-allow-rerun`);
 `C-u e` writes the rows already fetched instead.
 
+## Queries from Elisp
+
+`devtools-sql-fetch` runs a query and waits for its rows, for Elisp of your own
+and the calls of request files and of parameters (`{{(sql …)}}` and
+`{{(sql-json …)}}` there, see [Functions](http.md#functions)):
+
+```elisp
+(devtools-sql-fetch "app" "select id, customer from orders where status = $1"
+                    :params '("open"))
+;; => (:columns ("id" "customer") :types ("int4" "text")
+;;     :rows (("1" "acme") ("3" "initech")) :total-rows 2 :command "SELECT 2")
+```
+
+- **The datasource** is one of the environment's: the request's or the query
+  file's, for a function their `{{(…)}}` calls call, else the command's
+  (chosen with `-e` in the menu, the buffer's, or the current one); `:profile`
+  names another.
+- **Values** are text as Postgres writes them (`"42"`, `"t"`, `"2024-01-31"`),
+  nil for NULL.  With several statements, the result is the last one returning
+  rows.  At most `devtools-sql-result-max-rows` rows come back (`:max-rows`
+  for another limit); `:total-rows` counts them all.
+- **`:params`** gives `$1`, `$2`… their values (strings, numbers, nil for
+  NULL), sent apart from the SQL, which is then one statement.
+- **On the pool**, never on a query file's session, so never inside a
+  transaction left open there.  Read-only connections stay read-only, and a
+  write on a writable production connection asks first (see
+  [Read-only connections and production](#read-only-connections-and-production)).
+  The connection's or environment's `:statement-timeout` applies; `:timeout`
+  gives another (`"10s"`, `30`, `"none"`).
+- `C-g` cancels the query.  A failing query signals an error with Postgres'
+  message.  It is not recorded in the history, as `devtools-http-fetch` is not
+  in the history of requests.
+- `devtools-sql-fetch-value` returns the first column of the first row (nil for
+  no row, or NULL), `devtools-sql-fetch-json` the rows as a JSON array of
+  objects, as `{{(sql-json …)}}` does.  Both take the same keywords.
+
 ## History of queries
 
 With `devtools-mode` on, every query run (`C-c C-c`, `g`,
-`devtools-sql-run-string`) and every export is recorded: when, where (environment,
-datasource, query file and line, session or pool), how long, its timeout, how
-many rows, the statements' command tags or the error, the query itself, its
-description (its `--#` line, if any) and, for exports, the format, file and table.
+`devtools-sql-run-string`; not `devtools-sql-fetch`) and every export is
+recorded: when, where (environment, datasource, query file and line, session or
+pool), how long, its timeout, how many rows, the statements' command tags or the
+error, the query itself, its description (its `--#` line, if any) and, for
+exports, the format, file and table.
 `C-c d p h` lists them, newest first, in `*SQL History*`, the description in a
 column of its own, before the query (which leaves its `--#` and `--!` lines out):
 

@@ -17,6 +17,9 @@ An environment lists its APIs under `:http`, next to `:postgres`:
   `https://api.staging.internal/v1/orders`).
 - `:headers` go with every request; a header of the same name in a request
   replaces one of these.
+- Requests send `User-Agent: devtools/VERSION` (devtools' version), or
+  `devtools-http-user-agent` (nil: none), unless a request or its API's
+  `:headers` has a `User-Agent`; an empty one (`User-Agent:`) sends none.
 - `:auth bearer` sends the auth-source secret of the host the request goes to as
   `Authorization: Bearer …`; `:auth basic` sends login and secret.  Nothing is
   sent without `:auth`, and a request with its own `Authorization` keeps it:
@@ -312,7 +315,8 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
 - `devtools-http-fetch` sends a request and waits for it, through devtools-server
   like any request (same TLS, timeouts, redirects): `:method` (POST with a body,
   else GET), `:url` (a relative one is joined to the request's base URL, after
-  overrides), `:headers` (an alist), `:body`, or `:form` (an alist, sent
+  overrides), `:headers` (an alist; `devtools-http-user-agent` unless it has a
+  `User-Agent`), `:body`, or `:form` (an alist, sent
   URL-encoded) or `:json-body` (sent as JSON), `:timeout` (seconds or a duration,
   30s by default) and `:insecure`.  It returns `(:status :headers :body :json)`,
   `:json` being the body parsed (hash tables) when it is JSON.  Any status is
@@ -450,8 +454,9 @@ description in a column of its own, before the request:
 
 **No secrets in the history.**  Nothing a function returned is kept: headers,
 URL parts, bodies and settings made by calls stay as written.  Only the
-request's own headers are kept, so not the API's `:headers`, nor the
-`Authorization` its `:auth` adds from auth-source.  The URL shown and kept is the
+request's own headers are kept, so not the API's `:headers`, the User-Agent of
+`devtools-http-user-agent`, nor the `Authorization` its `:auth` adds from
+auth-source.  The URL shown and kept is the
 template's, joined to the base URL as written (`#@@ base-url`, else `:base-url`),
 its calls unevaluated.  (A secret you write in a request file as is, outside a
 function, is kept like the rest of the file's text.)

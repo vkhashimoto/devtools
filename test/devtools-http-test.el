@@ -164,11 +164,13 @@ Content-Type: application/json
         ;; The block's own value wins over the bound one.
         (should (equal (plist-get request :url) "http://api.test/v1/orders?c=acme"))
         (should (equal (plist-get request :method) "POST"))
-        ;; The API's headers first, a request header replacing its namesake.
+        ;; The API's headers first, a request header replacing its namesake,
+        ;; then the User-Agent and the Authorization.
         (should (equal (plist-get request :headers)
-                       '(("Accept" . "application/json")
+                       `(("Accept" . "application/json")
                          ("X-Env" . "acme")
                          ("Content-Type" . "application/json")
+                         ("User-Agent" . ,devtools-http-user-agent)
                          ("Authorization" . "Bearer t0k"))))
         ;; {{$guid}} is not a parameter name: sent as written.
         (should (equal (plist-get request :body)
@@ -181,7 +183,7 @@ Content-Type: application/json
     ;; A request's own Authorization wins.
     (devtools-http-test--with-file "## A\nGET /x\nAuthorization: Bearer mine\n#!\n"
       (should (equal (plist-get (devtools-http-test--resolve) :headers)
-                     '(("Authorization" . "Bearer mine")))))
+                     `(("Authorization" . "Bearer mine") ("User-Agent" . ,devtools-http-user-agent)))))
     ;; Credentials go by the host the request goes to.
     (devtools-http-test--with-file "## A\n#@@ base-url = http://other.test\nGET /x\n#!\n"
       (should (string-match-p "No bearer credentials for other.test"
@@ -190,7 +192,8 @@ Content-Type: application/json
       '((:name "api" :base-url "http://api.test" :auth basic))
     (devtools-http-test--with-file "## A\nGET /x\n#!\n"
       (should (equal (plist-get (devtools-http-test--resolve) :headers)
-                     `(("Authorization" . ,(concat "Basic " (base64-encode-string "token:t0k" t)))))))))
+                     `(("User-Agent" . ,devtools-http-user-agent)
+                       ("Authorization" . ,(concat "Basic " (base64-encode-string "token:t0k" t)))))))))
 
 (ert-deftest devtools-http-test-settings ()
   (devtools-http-test--with-profiles '((:name "api" :base-url "http://api.test"))
@@ -421,7 +424,8 @@ GET {{base-url}}/b
       (setq devtools-http-parameters-bound '(("auth" . "none")))
       (let ((request (devtools-http-test--resolve)))
         (should (equal (plist-get request :url) "http://api.test/a"))
-        (should (equal (plist-get request :headers) '(("X-Base" . "http://param.test"))))
+        (should (equal (plist-get request :headers)
+                       `(("X-Base" . "http://param.test") ("User-Agent" . ,devtools-http-user-agent))))
         (should-not (plist-get request :timeout))
         (should-not (plist-get request :insecure)))
       (devtools-http-test--goto "GET {{base-url}}")
@@ -442,7 +446,8 @@ GET {{base-url}}/b
     (auth-source-forget-all-cached)
     (devtools-http-test--with-file "## A\nGET /x\n#!\n"
       (should (equal (plist-get (devtools-http-test--resolve) :headers)
-                     `(("Authorization" . ,(devtools-http-test--basic "token" "t0k")))))))
+                     `(("User-Agent" . ,devtools-http-user-agent)
+                       ("Authorization" . ,(devtools-http-test--basic "token" "t0k")))))))
   (devtools-http-test--with-profiles
       '((:name "api" :base-url "http://api.test" :auth basic :auth-login "user"))
     (with-temp-file authinfo (insert devtools-http-test--two-logins))
@@ -450,12 +455,13 @@ GET {{base-url}}/b
     ;; The API's :auth-login picks the second entry.
     (devtools-http-test--with-file "## A\nGET /x\n#!\n"
       (should (equal (plist-get (devtools-http-test--resolve) :headers)
-                     `(("Authorization" . ,(devtools-http-test--basic "user" "pass"))))))
+                     `(("User-Agent" . ,devtools-http-user-agent)
+                       ("Authorization" . ,(devtools-http-test--basic "user" "pass"))))))
     ;; A setting overrides it, with a parameter too.
     (devtools-http-test--with-file
         "## A\n#@ who = token\n#@@ auth = bearer\n#@@ auth-login = {{who}}\nGET /x\n#!\n"
       (should (equal (plist-get (devtools-http-test--resolve) :headers)
-                     '(("Authorization" . "Bearer t0k")))))
+                     `(("User-Agent" . ,devtools-http-user-agent) ("Authorization" . "Bearer t0k")))))
     ;; No entry with that login: the error names it.
     (devtools-http-test--with-file "## A\n#@@ auth-login = nobody\nGET /x\n#!\n"
       (should (string-match-p "No basic credentials for api.test with login nobody in auth-source; add: machine api.test login nobody password"

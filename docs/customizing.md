@@ -40,6 +40,8 @@
 
 - `devtools-http-request-directory`: where request files are saved.
 - `devtools-http-max-body-size`: how much of a response body is read (10 MB).
+- `devtools-http-user-agent`: the User-Agent of requests without one, nor in
+  their API's `:headers` (default `devtools/VERSION`; nil: none).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
 - `devtools-http-response-time-format`: when a request was sent, in the response

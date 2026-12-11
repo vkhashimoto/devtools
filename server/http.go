@@ -4,7 +4,8 @@ package main
 // the response.  Like query/execute, it takes a runId, which
 // query/cancel cancels, and a timeoutMs.  Redirects are followed; the
 // reply has the URL that answered.  A body that is not UTF-8 comes back
-// in base64, with binary set.
+// in base64, with binary set.  userAgent is the User-Agent sent when the
+// headers have none, "" for none; without it, Go's default is sent.
 
 import (
 	"bytes"
@@ -36,6 +37,7 @@ type sendParams struct {
 	TimeoutMs    int64       `json:"timeoutMs"`
 	Insecure     bool        `json:"insecure"`
 	MaxBodyBytes int64       `json:"maxBodyBytes"`
+	UserAgent    *string     `json:"userAgent"`
 }
 
 func newHTTPClient(insecure bool) *http.Client {
@@ -91,6 +93,10 @@ func (s *server) send(ctx context.Context, raw json.RawMessage) (any, error) {
 		} else {
 			req.Header.Add(header[0], header[1])
 		}
+	}
+	// net/http sends no User-Agent for an empty one, not even its own.
+	if _, ok := req.Header["User-Agent"]; !ok && params.UserAgent != nil {
+		req.Header.Set("User-Agent", *params.UserAgent)
 	}
 
 	client := httpClient

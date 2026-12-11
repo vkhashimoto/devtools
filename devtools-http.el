@@ -82,6 +82,15 @@
   :type 'natnum
   :group 'devtools)
 
+(defcustom devtools-http-user-agent (if devtools-version
+                                        (concat "devtools/" devtools-version)
+                                      "devtools")
+  "User-Agent of HTTP requests that have none, nor their API's :headers.
+Also of `devtools-http-fetch' requests whose headers have none.  nil
+sends no User-Agent at all."
+  :type '(choice (string :tag "User-Agent") (const :tag "None" nil))
+  :group 'devtools)
+
 (defvar-local devtools-http-api nil
   "API plist of the current request file.")
 (put 'devtools-http-api 'permanent-local t)
@@ -1092,6 +1101,13 @@ tables for objects) when it is JSON, else nil."
                          (json-parse-string body)
                        (json-error nil))))))
 
+(defun devtools-http--add-user-agent (headers)
+  "Return HEADERS, (NAME . VALUE) pairs, with a User-Agent if they have none.
+That is `devtools-http-user-agent', if not nil."
+  (if (and devtools-http-user-agent (not (assoc-string "User-Agent" headers t)))
+      (append headers `(("User-Agent" . ,devtools-http-user-agent)))
+    headers))
+
 (cl-defun devtools-http-fetch (&key method url headers body form json-body (timeout 30) insecure)
   "Send an HTTP request through devtools-server, wait for it, return its response.
 For functions called by {{(...)}}, to get a token for instance.
@@ -1101,9 +1117,10 @@ which counts as reading its base-url setting, see
 `devtools-http-setting'.  HEADERS is an alist (NAME . VALUE); BODY a
 string, or FORM an alist (NAME . VALUE) sent URL-encoded, or JSON-BODY
 an object sent as JSON (as `json-serialize' takes it), each with its
-Content-Type unless HEADERS has one.  TIMEOUT is in seconds, or a
-duration such as \"500ms\" or \"none\" (default 30s).  INSECURE skips
-TLS checks.
+Content-Type unless HEADERS has one; the User-Agent is
+`devtools-http-user-agent' unless HEADERS has one.  TIMEOUT is in
+seconds, or a duration such as \"500ms\" or \"none\" (default 30s).
+INSECURE skips TLS checks.
 
 Return a plist (:status :headers :body :json), see
 `devtools-http--response-plist'; any status is returned.  Emacs waits:
@@ -1124,9 +1141,10 @@ Return a plist (:status :headers :body :json), see
                      (json-body (let ((json (json-serialize json-body)))
                                   (if (multibyte-string-p json) json (decode-coding-string json 'utf-8))))
                      (t body)))
-         (headers (append headers
-                          (and type (not (assoc-string "Content-Type" headers t))
-                               `(("Content-Type" . ,type)))))
+         (headers (devtools-http--add-user-agent
+                   (append headers
+                           (and type (not (assoc-string "Content-Type" headers t))
+                                `(("Content-Type" . ,type))))))
          (method (or method (if body "POST" "GET")))
          (run-id (format "h%d" (cl-incf devtools-http--run-count)))
          reply)
@@ -1139,7 +1157,9 @@ Return a plist (:status :headers :body :json), see
            :body (or body "")
            :timeoutMs (or (devtools-sql-parse-timeout timeout "devtools-http-fetch :timeout") 0)
            :insecure (if insecure t :json-false)
-           :maxBodyBytes devtools-http-max-body-size)
+           :maxBodyBytes devtools-http-max-body-size
+           ;; The headers have the User-Agent to send, if any.
+           :userAgent "")
      (lambda (result error) (setq reply (list result error))))
     (condition-case nil
         (while (not reply)
@@ -1343,7 +1363,8 @@ relative URL is joined to the base URL.  A :typed-timeout in TEMPLATE, in
 milliseconds (0 for none), replaces the timeout.
 
 API's :headers come first, a header of the same name in the request
-replacing it, then the Authorization its :auth (or the auth setting)
+replacing it, then the User-Agent of `devtools-http-user-agent' unless
+there is one, then the Authorization its :auth (or the auth setting)
 asks for, with the secret of its :auth-secret if it has one, unless
 the request has one.  Signal a `user-error', so that
 nothing is sent, if a call fails or a setting is invalid."
@@ -1363,10 +1384,11 @@ nothing is sent, if a call fails or a setting is invalid."
             (headers (mapcar (pcase-lambda (`(,name . ,value))
                                (cons name (devtools-http--evaluate-text value (format "the header %s" name))))
                              (plist-get template :headers)))
-            (headers (append (seq-remove (pcase-lambda (`(,name . ,_))
-                                           (assoc-string name headers t))
-                                         (plist-get api :headers))
-                             headers))
+            (headers (devtools-http--add-user-agent
+                      (append (seq-remove (pcase-lambda (`(,name . ,_))
+                                            (assoc-string name headers t))
+                                          (plist-get api :headers))
+                              headers)))
             (authorization (and (not (assoc-string "Authorization" headers t))
                                 (devtools-http--authorization (plist-get settings :auth) url
                                                               (plist-get settings :auth-login)
@@ -1529,7 +1551,9 @@ is the status of the response it is sent again after, see
            :body (or (plist-get request :body) "")
            :timeoutMs (or (plist-get request :timeout) 0)
            :insecure (if (plist-get request :insecure) t :json-false)
-           :maxBodyBytes devtools-http-max-body-size)
+           :maxBodyBytes devtools-http-max-body-size
+           ;; The headers have the User-Agent to send, if any.
+           :userAgent "")
      (lambda (response error)
        (remhash run-id devtools-http--runs)
        (let ((dropped (and response (devtools-http--invalidate request response)))

@@ -13,6 +13,17 @@
   :group 'tools
   :prefix "devtools-")
 
+(defconst devtools-version
+  (eval-when-compile
+    (require 'lisp-mnt)
+    (when-let* ((directory (file-name-directory (or (macroexp-file-name) "")))
+                (file (expand-file-name "devtools.el" directory))
+                ((file-readable-p file)))
+      (lm-version file)))
+  "Version of devtools, from the Version header of devtools.el, or nil.
+Read from the devtools.el next to this file when it is compiled, or
+loaded uncompiled.")
+
 (defcustom devtools-profiles nil
   "Environment profiles.
 An alist of (NAME . PLIST) where NAME is a symbol.  Recognized keys:

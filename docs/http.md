@@ -235,7 +235,7 @@ In a response buffer (`devtools-http-response-mode`):
 | `g`   | Send the same request again, with the same parameter values, its function calls made again |
 | `k`   | Cancel it while it runs                                             |
 | `h`   | Show or hide the headers                                            |
-| `w`   | Copy the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
+| `w`   | Copy the JSON value at point (see below), else the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
 | `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
 | `q`   | Quit                                                                |
 
@@ -243,6 +243,29 @@ In a response buffer (`devtools-http-response-mode`):
 otherwise it goes to the line the block was on, or finds it by its text, saying
 so if it moved or changed since it was sent.  A binary body is never copied:
 `w` says so, and `W` copies the status line and headers only.
+
+**Copying a JSON value.**  With point in a JSON body (its `Content-Type` says
+JSON and it parses, or it was cut), `w` copies the value at point and says
+where it is, by its path, keys and indexes from 0:
+
+```
+Copied data.items.0.name (string, 12 chars)
+```
+
+- A string: its contents, unquoted, escapes undone (`"a\"b\n"` copies `a"b`
+  and a newline).  A number, `true`, `false`, `null`: as written.  An object or
+  array: as shown, less the indentation of its line.
+- On a key, its colon or the blank after it: the pair's value.  On an object's
+  braces or an array's brackets: that object or array.
+- On a comma or the blanks between members: the member on that line, the one
+  before point first, so `C-e w` copies the line's value, `C-a w` too; with
+  none, as on the line of an opening brace, the object or array around.
+- On the outermost braces or brackets, or outside them: the body, as before
+  (`Copied the body`).
+- A key holding a dot, or empty, which a dotted path can't say, shows every
+  segment quoted: `Copied "data" "a.b" 0 (number)`.
+- A cut body is read as far as it goes: a value running into the cut says
+  `(truncated body)`.
 
 ## Functions
 

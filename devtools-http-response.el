@@ -10,10 +10,11 @@
 ;; the seconds since, counting.  g sends the same request again, its
 ;; function calls made anew, k cancels it while it runs.
 ;;
-;; RET goes to the request's block in its file.  w copies the body (the
-;; region, if active), W the whole response: status line, headers, a
-;; blank line and the body.  A binary body is never copied.  ? shows
-;; these commands in a menu, those that would not work now faded.
+;; RET goes to the request's block in its file.  w copies the JSON
+;; value at point, in a JSON body, else the body (the region, if
+;; active), W the whole response: status line, headers, a blank line
+;; and the body.  A binary body is never copied.  ? shows these
+;; commands in a menu, those that would not work now faded.
 
 ;;; Code:
 
@@ -22,6 +23,7 @@
 (require 'pulse)
 (require 'transient)
 (require 'devtools-profiles)
+(require 'devtools-http-json)
 
 (declare-function js-json-mode "js")
 (declare-function devtools-sql-format-timeout "devtools-sql" (ms))
@@ -222,12 +224,15 @@ They survive in a buffer whose own font-lock knows nothing of TEXT."
           (setq pos next))))
     (buffer-string)))
 
+(defun devtools-http-response--json-type-p (content-type)
+  "Return non-nil if CONTENT-TYPE is JSON's: application/json, …+json."
+  (and content-type (string-match-p "[/+]json\\b" content-type)))
+
 (defun devtools-http-response--format-body (body content-type)
   "Return BODY as shown for CONTENT-TYPE: JSON indented and highlighted.
 Other bodies, and JSON over `devtools-http-response-format-max-size',
 show as they came."
-  (if (and content-type
-           (string-match-p "[/+]json\\b" content-type)
+  (if (and (devtools-http-response--json-type-p content-type)
            (<= (string-bytes body) devtools-http-response-format-max-size)
            (devtools-http-response--json-p body))
       (devtools-http-response--fontify (devtools-http-response--indent-json body) #'js-json-mode)
@@ -430,26 +435,187 @@ when sent.  If it changed since, or is elsewhere, say so."
       (`(,start ,end) (pulse-momentary-highlight-region start end))
       (_ (pulse-momentary-highlight-one-line (point))))))
 
+;;; The JSON value at point
+
+(defun devtools-http-response--json-body-p ()
+  "Return non-nil if the response's body is JSON, to copy values of.
+That is when its Content-Type says so and it parses, as to show it
+indented, whatever its size; or, its Content-Type saying so, when it
+was cut, so no longer parses."
+  (let* ((response (plist-get devtools-http-response--info :response))
+         (body (plist-get response :body)))
+    (and (eq (plist-get devtools-http-response--info :state) 'done)
+         (not (devtools-http-response--binary-p))
+         (stringp body)
+         (devtools-http-response--json-type-p
+          (devtools-http-response--header (plist-get response :headers) "Content-Type"))
+         (or (devtools-http-response--truncated-p)
+             (devtools-http-response--json-p body)))))
+
+(defun devtools-http-response--holds-p (node pos)
+  "Return non-nil if NODE holds the character at POS.
+NODE is as `devtools-http-json--parse' reads it."
+  (and (<= (nth 1 node) pos) (< pos (nth 2 node))))
+
+(defun devtools-http-response--member-on-line (members pos)
+  "Return the member of MEMBERS on the line of POS, which is between them.
+That is the last one ending before POS on its line, else the first one
+starting after it; nil if none."
+  (let ((bol (save-excursion (goto-char pos) (line-beginning-position)))
+        (eol (save-excursion (goto-char pos) (line-end-position))))
+    (or (car (last (seq-filter (lambda (member) (<= bol (nth 2 member) pos)) members)))
+        (seq-find (lambda (member) (< pos (nth 1 member) (1+ eol))) members))))
+
+(defun devtools-http-response--json-string (node)
+  "Return the contents of the string NODE, its escapes undone.
+One cut short is read as if closed; if it still doesn't read, its
+contents are returned as they are."
+  (pcase-let ((`(,_ ,start ,end (,from . ,to)) node))
+    (or (ignore-errors
+          (aref (json-parse-string
+                 (concat "[" (buffer-substring-no-properties start end) (if (< to end) "" "\"") "]"))
+                0))
+        (buffer-substring-no-properties from to))))
+
+(defun devtools-http-response--json-key (node)
+  "Return the key NODE of a pair: a string's contents, escapes undone."
+  (if (eq (car node) 'string)
+      (devtools-http-response--json-string node)
+    (buffer-substring-no-properties (nth 1 node) (nth 2 node))))
+
+(defun devtools-http-response--json-at (pos start end)
+  "Return the JSON value at POS that \\[devtools-http-response-copy] copies.
+The JSON is between START and END.  Return (NODE . PATH): NODE as
+`devtools-http-json--parse' reads it, PATH the keys and indexes from the
+outermost value down to it.  Return nil for the outermost value itself,
+or if POS is in none: the body is copied then.
+
+In a string, number or literal, that is it.  On a key, a colon or the
+blanks around it, the pair's value.  On the braces or brackets of an
+object or array, that object or array.  On a comma or blanks between
+members, the member on that line, the one before POS first, a pair's
+value for a pair; with none, the object or array around."
+  (let* ((nodes (devtools-http-json--parse start end))
+         (node (seq-find (lambda (node) (devtools-http-response--holds-p node pos)) nodes))
+         path)
+    (catch 'found
+      (while node
+        (pcase-let* ((`(,kind ,node-start ,node-end ,_ ,members) node)
+                     (on (and (memq kind '(object array))
+                              (seq-find (lambda (member) (devtools-http-response--holds-p member pos))
+                                        members)))
+                     (member (cond (on)
+                                   ((memq kind '(string atom)) nil)
+                                   ((memq pos (list node-start (1- node-end))) nil)
+                                   (t (devtools-http-response--member-on-line members pos))))
+                     ;; A key without its colon has no value: its object goes.
+                     (value (if (eq kind 'object)
+                                (and (eq (car-safe member) 'pair) (nth 1 (nth 4 member)))
+                              member)))
+          (unless value
+            (throw 'found (and path (cons node (reverse path)))))
+          (push (if (eq kind 'object)
+                    (devtools-http-response--json-key (car (nth 4 member)))
+                  (seq-position members member #'eq))
+                path)
+          (setq node value)
+          (unless (and on (devtools-http-response--holds-p value pos))
+            (throw 'found (cons node (reverse path)))))))))
+
+(defun devtools-http-response--json-text (node)
+  "Return the text of NODE as shown, as if its line started at the margin.
+Its lines after the first lose the indentation of the line it starts on."
+  (let ((indent (save-excursion (goto-char (nth 1 node)) (current-indentation)))
+        (text (buffer-substring-no-properties (nth 1 node) (nth 2 node))))
+    (if (zerop indent)
+        text
+      (replace-regexp-in-string (format "\n \\{0,%d\\}" indent) "\n" text t t))))
+
+(defun devtools-http-response--json-kind (node text)
+  "Return what NODE is, for messages: \"string, 12 chars\", \"number\"…
+TEXT is what is copied of it."
+  (cl-flet ((counted (n noun) (format "%d %s%s" n noun (if (= n 1) "" "s"))))
+    (pcase (car node)
+      ('string (concat "string, " (counted (length text) "char")))
+      ('object (concat "object, " (counted (length (nth 4 node)) "key")))
+      ('array (concat "array, " (counted (length (nth 4 node)) "item")))
+      (_ (pcase text
+           ((or "true" "false") "boolean")
+           ("null" "null")
+           (_ "number"))))))
+
+(defun devtools-http-response--json-path (path)
+  "Return PATH, keys and indexes, as text: data.items.0.id.
+With a key holding a dot, or empty, which a dotted path can't say,
+each one quoted, separated by spaces: \"data\" \"a.b\" 0."
+  (if (seq-some (lambda (segment)
+                  (and (stringp segment) (or (string-empty-p segment) (string-search "." segment))))
+                path)
+      (mapconcat (lambda (segment) (format "%S" segment)) path " ")
+    (mapconcat (lambda (segment) (format "%s" segment)) path ".")))
+
+(defun devtools-http-response--cut-p (node end)
+  "Return non-nil if the body was cut and NODE reaches its END, blanks aside."
+  (and (devtools-http-response--truncated-p)
+       (save-excursion
+         (goto-char end)
+         (skip-chars-backward " \t\n\r" (nth 2 node))
+         (<= (point) (nth 2 node)))))
+
+(defun devtools-http-response--copy-value ()
+  "Copy the JSON value at point, saying what it is and where.
+Return non-nil if done; nil, doing nothing, unless the body is JSON and
+point in it, or for the outermost value, which is the body.  See
+`devtools-http-response--json-at' for which value."
+  (when-let* ((bounds (devtools-http-response--body-bounds))
+              ((<= (car bounds) (point)))
+              ((< (point) (cdr bounds)))
+              ((devtools-http-response--json-body-p))
+              (found (devtools-http-response--json-at (point) (car bounds) (cdr bounds))))
+    (pcase-let* ((`(,node . ,path) found)
+                 (text (if (eq (car node) 'string)
+                           (devtools-http-response--json-string node)
+                         (devtools-http-response--json-text node))))
+      (kill-new text)
+      (message "Copied %s (%s)%s" (devtools-http-response--json-path path)
+               (devtools-http-response--json-kind node text)
+               (if (devtools-http-response--cut-p node (cdr bounds)) " (truncated body)" ""))
+      t)))
+
 ;;; Copying
 
 (defun devtools-http-response--binary-p ()
   "Return non-nil if the response's body is binary, so not shown."
   (eq (plist-get (plist-get devtools-http-response--info :response) :binary) t))
 
+(defun devtools-http-response--body-bounds ()
+  "Return (START . END) of the body as this buffer shows it, or nil."
+  (when-let* ((start (text-property-any (point-min) (point-max) 'devtools-http-response-body t)))
+    (cons start (next-single-property-change start 'devtools-http-response-body nil (point-max)))))
+
 (defun devtools-http-response--body-text ()
   "Return the body as this buffer shows it, without properties, or nil."
-  (when-let* ((start (text-property-any (point-min) (point-max) 'devtools-http-response-body t)))
-    (buffer-substring-no-properties
-     start (next-single-property-change start 'devtools-http-response-body nil (point-max)))))
+  (when-let* ((bounds (devtools-http-response--body-bounds)))
+    (buffer-substring-no-properties (car bounds) (cdr bounds))))
+
+(defun devtools-http-response--truncated-p ()
+  "Return non-nil if the response's body was cut."
+  (eq (plist-get (plist-get devtools-http-response--info :response) :truncated) t))
 
 (defun devtools-http-response--truncated-text ()
   "Return \" (truncated)\" if the response's body was cut, else \"\"."
-  (if (eq (plist-get (plist-get devtools-http-response--info :response) :truncated) t)
-      " (truncated)"
-    ""))
+  (if (devtools-http-response--truncated-p) " (truncated)" ""))
 
 (defun devtools-http-response-copy ()
-  "Copy the body of the response, as shown, or the region if active.
+  "Copy the JSON value at point, else the body, or the region if active.
+In a JSON body: a string's contents, its escapes undone; a number or
+literal as written; an object or array as shown, less the indentation
+of its line.  On a key, its value; on a comma or blanks between
+members, the member on that line, else the object or array around; see
+`devtools-http-response--json-at'.  The message says the value's path,
+data.items.0.id.  On the outermost braces, outside the body and in any
+other body, copy the body, as shown.
+
 After an error, copy the error message.  A binary body is not copied."
   (interactive)
   (let ((info devtools-http-response--info))
@@ -465,6 +631,7 @@ After an error, copy the error message.  A binary body is not copied."
      ((devtools-http-response--binary-p)
       (user-error "The body is binary (%s); nothing copied"
                   (devtools-http-response--size-text (plist-get (plist-get info :response) :size))))
+     ((devtools-http-response--copy-value))
      (t
       (kill-new (or (devtools-http-response--body-text)
                     (user-error "The response has no body")))
@@ -532,7 +699,7 @@ Those that would not work now are faded and do nothing."
    ["Response"
     ("h" "Show or hide the headers" devtools-http-response-toggle-headers
      :inapt-if devtools-http-response--no-response-p)
-    ("w" "Copy the body, the region or the error" devtools-http-response-copy
+    ("w" "Copy the value at point, the body, the region or the error" devtools-http-response-copy
      :inapt-if devtools-http-response--nothing-to-copy-p)
     ("W" "Copy the whole response" devtools-http-response-copy-all
      :inapt-if devtools-http-response--no-response-p)

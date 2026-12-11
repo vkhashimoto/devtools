@@ -30,6 +30,7 @@
 
 (require 'seq)
 (require 'devtools-http)
+(require 'devtools-http-json)
 (require 'devtools-sql-expand-region)
 
 (defvar er/try-expand-list)
@@ -100,150 +101,21 @@ request line or a header is skipped."
   "Return the text from (START . END), BOUNDS, without properties."
   (buffer-substring-no-properties (car bounds) (cdr bounds)))
 
-;;; Reading JSON
-
-;; A node is (KIND START END INSIDE CHILDREN): KIND `string', `atom'
-;; (a number, a literal or a template), `object', `array' or `pair';
-;; INSIDE the (START . END) of what is between a string's quotes or a
-;; container's braces or brackets, blanks left out, nil for the others;
-;; CHILDREN a container's members, a pair's key and value, a string's
-;; templates.
-
-(defun devtools-http-er--template-end (limit)
-  "Return the end of the {{name}} or {{(fn ...)}} at point, or nil.
-It is looked for up to LIMIT, on this line."
-  (when (looking-at "{{")
-    (save-excursion
-      (let ((bound (min limit (line-end-position))))
-        (if (looking-at "{{[ \t]*(")
-            (re-search-forward ")[ \t]*}}" bound t)
-          (search-forward "}}" bound t))))))
-
-(defun devtools-http-er--blanks (limit)
-  "Skip blanks forward, up to LIMIT."
-  (skip-chars-forward " \t\n\r" limit))
-
-(defun devtools-http-er--inside (open end)
-  "Return (START . END) of what is after OPEN up to END, blanks left out."
-  (save-excursion
-    (goto-char end)
-    (skip-chars-backward " \t\n\r" (1+ open))
-    (let ((end (point)))
-      (goto-char (1+ open))
-      (skip-chars-forward " \t\n\r" end)
-      (cons (point) end))))
-
-(defun devtools-http-er--string (limit)
-  "Read the string at point, up to LIMIT, and return its node.
-One not closed ends at its line's end."
-  (let ((start (point))
-        templates closed)
-    (forward-char 1)
-    (while (and (< (point) limit) (not closed) (not (eq (char-after) ?\n)))
-      (let ((template (devtools-http-er--template-end limit)))
-        (cond (template
-               (push (list 'atom (point) template nil nil) templates)
-               (goto-char template))
-              ((and (eq (char-after) ?\\) (< (1+ (point)) limit)
-                    (not (eq (char-after (1+ (point))) ?\n)))
-               (forward-char 2))
-              ((eq (char-after) ?\") (forward-char 1) (setq closed t))
-              (t (forward-char 1)))))
-    (list 'string start (point)
-          (cons (1+ start) (if closed (1- (point)) (point)))
-          (nreverse templates))))
-
-(defun devtools-http-er--atom (limit)
-  "Read the number, literal or template at point, up to LIMIT.
-Return its node, or nil if there is none at point."
-  (let ((start (point)))
-    (while (and (< (point) limit)
-                (let ((template (devtools-http-er--template-end limit)))
-                  (cond (template (goto-char template))
-                        ((memq (char-after) '(?\s ?\t ?\n ?\r ?, ?: ?\[ ?\] ?{ ?} ?\")) nil)
-                        (t (forward-char 1) t)))))
-    (and (> (point) start) (list 'atom start (point) nil nil))))
-
-(defun devtools-http-er--container (limit)
-  "Read the object or array at point, up to LIMIT, and return its node.
-One not closed ends before the closer of another kind, or at LIMIT,
-after its last member."
-  (let* ((start (point))
-         (object (eq (char-after) ?{))
-         (close (if object ?} ?\]))
-         (end nil)
-         (closed nil)
-         (last (1+ start))
-         members)
-    (forward-char 1)
-    (while (not end)
-      (devtools-http-er--blanks limit)
-      (cond
-       ((>= (point) limit) (setq end last))
-       ((eq (char-after) close) (forward-char 1) (setq end (point) closed t))
-       ((memq (char-after) '(?\] ?})) (setq end last))
-       ((eq (char-after) ?,) (forward-char 1))
-       (t
-        (let ((value (devtools-http-er--value limit)))
-          (if (not value)
-              (forward-char 1)            ; A stray :.
-            (when object
-              (let ((after (point)))
-                (devtools-http-er--blanks limit)
-                (if (not (eq (char-after) ?:))
-                    (goto-char after)
-                  (forward-char 1)
-                  (let ((colon-end (point))
-                        (pair-value (progn (devtools-http-er--blanks limit)
-                                           (devtools-http-er--value limit))))
-                    (setq value (list 'pair (nth 1 value)
-                                      (if pair-value (nth 2 pair-value) colon-end)
-                                      nil (delq nil (list value pair-value))))))))
-            (push value members)
-            (setq last (nth 2 value)))))))
-    (list (if object 'object 'array) start end
-          (devtools-http-er--inside start (if closed (1- end) end))
-          (nreverse members))))
-
-(defun devtools-http-er--value (limit)
-  "Read the JSON value at point, up to LIMIT, and return its node.
-Nil, point unmoved, if there is none at point: at a , : ] or }."
-  (cond ((>= (point) limit) nil)
-        ((devtools-http-er--template-end limit) (devtools-http-er--atom limit))
-        ((memq (char-after) '(?{ ?\[)) (devtools-http-er--container limit))
-        ((eq (char-after) ?\") (devtools-http-er--string limit))
-        (t (devtools-http-er--atom limit))))
-
-(defun devtools-http-er--parse (start end)
-  "Return the nodes of the JSON values between START and END."
-  (save-excursion
-    (goto-char start)
-    (let (nodes)
-      (while (progn (devtools-http-er--blanks end) (< (point) end))
-        (if-let* ((node (devtools-http-er--value end)))
-            (push node nodes)
-          (forward-char 1)))
-      (nreverse nodes))))
-
-(defun devtools-http-er--holding (nodes start end)
-  "Return the first of NODES holding START to END, their ends included."
-  (seq-find (pcase-lambda (`(,_ ,node-start ,node-end . ,_))
-              (and (<= node-start start) (<= end node-end)))
-            nodes))
+;;; JSON
 
 (defun devtools-http-er--json-steps (body start end)
   "Return the JSON steps around START to END in BODY, innermost first.
 BODY is the (START . END) of the body.  Each is (START . END)."
-  (let ((nodes (devtools-http-er--parse (car body) (cdr body)))
+  (let ((nodes (devtools-http-json--parse (car body) (cdr body) t))
         node steps)
-    (while (setq node (devtools-http-er--holding nodes start end))
+    (while (setq node (devtools-http-json--holding nodes start end))
       (pcase-let ((`(,kind ,node-start ,node-end ,inside ,children) node))
         (push (cons node-start node-end) steps)
         (when inside (push inside steps))
         ;; The word at point, in a string and not in its templates.
         (when (and (eq kind 'string)
                    (<= (car inside) start) (<= end (cdr inside))
-                   (not (devtools-http-er--holding children start end)))
+                   (not (devtools-http-json--holding children start end)))
           (save-excursion
             (goto-char start)
             (when (= (skip-syntax-forward "w" end) (- end start))

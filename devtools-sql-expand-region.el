@@ -12,9 +12,9 @@
 ;;   clause     from a clause keyword to the next one
 ;;                (where ..., left join customers c on ..., group by ...)
 ;;   statement  up to its ;, without the comments above it
-;;   block      what C-c C-c runs: from a --# line to a --! line, or
-;;              the statement with the comments above it, in the text
-;;              between blank lines
+;;   block      the text between blank lines, or from a --# line to a
+;;              --! line: what holds the statement C-c C-c runs (a
+;;              step only when it holds more than that)
 ;;
 ;; Each works inside parentheses too, so a subquery has its own items
 ;; and clauses.  A CASE ... END is a level of its own, like
@@ -102,11 +102,11 @@ closed is not one."
   (cons (+ (car case) (length "case")) (- (cdr case) (length "end"))))
 
 (defun devtools-sql-er--block (pos)
-  "Return (START . END) of the query around POS, as \\[devtools-sql-run] takes it.
-That is the lines from a --# line to a --! line, or the statement at
-POS, comments above it included, in the text between blank lines; see
-`devtools-sql--query-bounds-at'."
-  (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at pos)))
+  "Return (START . END) of the block of lines around POS.
+That is the lines from a --# line to a --! line, or the text between
+blank lines, unsplit: what holds the query \\[devtools-sql-run] runs; see
+`devtools-sql--block-bounds-at'."
+  (pcase-let ((`(,start ,end) (devtools-sql--block-bounds-at pos)))
     (save-excursion
       (goto-char end)
       (skip-chars-backward " \t\n" start)
@@ -337,7 +337,7 @@ region, then its branch: WHEN ... THEN ... or ELSE ..."
   (devtools-sql-er--select (devtools-sql-er--statement (car (devtools-sql-er--region)))))
 
 (defun devtools-sql-er-mark-block ()
-  "Select the query around the region, as \\[devtools-sql-run] runs it."
+  "Select the text around the region between blank lines, or its --# ... --! block."
   (interactive)
   (devtools-sql-er--select (devtools-sql-er--block (car (devtools-sql-er--region)))))
 

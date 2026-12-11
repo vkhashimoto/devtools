@@ -394,7 +394,8 @@ words, names, strings and parentheses it selects the **item** (a list element or
 condition, between commas, `AND`/`OR`, `ON`/`USING` and clause keywords), the
 **clause** (`where ...`, `left join ... on ...`, `group by ...`), the
 **statement** (up to its `;`, without the comments above it), then the **block**
-`C-c C-c` runs, then the buffer.  From `customer_id`:
+(the text between blank lines, or `--#`…`--!`, when it holds more than the
+statement), then the buffer.  From `customer_id`:
 
 ```
 customer_id → o.customer_id → c.id = o.customer_id

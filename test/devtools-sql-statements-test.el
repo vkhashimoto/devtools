@@ -163,8 +163,8 @@ The buffer is linked to local/app, without its file."
 
 ;;; What uses the query at point
 
-(ert-deftest devtools-sql-statements-test-bar-and-expand-region ()
-  ;; The bar, C-c C-c and expand-region's block step agree on the statement.
+(ert-deftest devtools-sql-statements-test-bar ()
+  ;; The bar marks what C-c C-c runs: the statement, comments above it included.
   (devtools-test--with-block-buffer 'local
     (erase-buffer)
     (insert "select 1;\n-- b\nselect *\nfrom b;\nselect 3; select 4;\n")
@@ -174,19 +174,60 @@ The buffer is linked to local/app, without its file."
     (should (equal (car (devtools-test--block-lines)) '(2 3 4)))
     (should (equal (apply #'buffer-substring-no-properties (devtools-sql--query-bounds))
                    "-- b\nselect *\nfrom b;"))
-    (devtools-sql-er-mark-block)
-    (should (equal (buffer-substring (region-beginning) (region-end)) "-- b\nselect *\nfrom b;"))
-    (deactivate-mark)
-    (goto-char (point-min))
-    (search-forward "from b")
-    (devtools-sql-er-mark-statement)
-    (should (equal (buffer-substring (region-beginning) (region-end)) "select *\nfrom b;"))
-    (deactivate-mark)
     (search-forward "select 4")
     (devtools-block-update)
-    (should (equal (car (devtools-test--block-lines)) '(5)))
-    (devtools-sql-er-mark-block)
-    (should (equal (buffer-substring (region-beginning) (region-end)) "select 4;"))))
+    (should (equal (car (devtools-test--block-lines)) '(5)))))
+
+(defconst devtools-sql-statements-test--er-sql
+  "select 1;\n-- b\nselect *\nfrom b;\nselect 3; select 4;\n\nselect 5;\n"
+  "Query file text for the expand-region tests.")
+
+(ert-deftest devtools-sql-statements-test-er-steps ()
+  ;; The statement, then the whole paragraph it is in, unsplit.
+  (with-temp-buffer
+    (insert devtools-sql-statements-test--er-sql)
+    (sql-mode)
+    (transient-mark-mode 1)
+    (dolist (case '(("from b" "select *\nfrom b;")
+                    ("select 4" "select 4;")))
+      (goto-char (point-min))
+      (search-forward (car case))
+      (deactivate-mark)
+      (devtools-sql-er-mark-statement)
+      (should (equal (buffer-substring (region-beginning) (region-end)) (cadr case)))
+      (devtools-sql-er-mark-block)
+      (should (equal (buffer-substring (region-beginning) (region-end))
+                     "select 1;\n-- b\nselect *\nfrom b;\nselect 3; select 4;")))))
+
+(defun devtools-sql-statements-test--er-steps (needle)
+  "Return the regions `er/expand-region' selects from NEEDLE, in order."
+  (with-temp-buffer
+    (insert devtools-sql-statements-test--er-sql)
+    (sql-mode)
+    (transient-mark-mode 1)
+    (goto-char (point-min))
+    (search-forward needle)
+    (goto-char (match-beginning 0))
+    (let ((last-command nil)
+          steps)
+      (dotimes (_ 10)
+        (setq this-command 'er/expand-region)
+        (let ((inhibit-message t)) (er/expand-region 1))
+        (setq last-command 'er/expand-region)
+        (let ((text (buffer-substring-no-properties (region-beginning) (region-end))))
+          (unless (equal text (car steps)) (push text steps))))
+      (nreverse steps))))
+
+(ert-deftest devtools-sql-statements-test-er-expand-region ()
+  (skip-unless (require 'expand-region nil t))
+  ;; The statement, the paragraph, the buffer.
+  (should (equal (last (devtools-sql-statements-test--er-steps "from b") 3)
+                 (list "select *\nfrom b;"
+                       "select 1;\n-- b\nselect *\nfrom b;\nselect 3; select 4;"
+                       devtools-sql-statements-test--er-sql)))
+  ;; A paragraph that is the statement is no step of its own.
+  (should (equal (last (devtools-sql-statements-test--er-steps "5;") 2)
+                 (list "select 5;" devtools-sql-statements-test--er-sql))))
 
 (ert-deftest devtools-sql-statements-test-location ()
   ;; The run's location is the statement's line, and RET finds it by its text.

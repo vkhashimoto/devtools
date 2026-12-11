@@ -274,7 +274,10 @@
            (with-current-buffer query-buf ,@body)
          (let ((result (get-buffer "*SQL Result: local/app*")))
            (when result (kill-buffer result)))
-         (with-current-buffer query-buf (set-buffer-modified-p nil))
+         (with-current-buffer query-buf
+           (set-buffer-modified-p nil)
+           ;; Left in a transaction, it would ask before being killed.
+           (remove-hook 'kill-buffer-query-functions #'devtools-sql--confirm-kill t))
          (kill-buffer query-buf)
          (delete-directory devtools-sql-query-directory t)))))
 
@@ -828,7 +831,10 @@
                               (get-buffer "*SQL Result: local/app*")
                               (get-buffer "*SQL Result: local/app/report*")))
           (when (buffer-live-p buffer)
-            (with-current-buffer buffer (set-buffer-modified-p nil))
+            (with-current-buffer buffer
+              (set-buffer-modified-p nil)
+              ;; The default file is left in a transaction: no question.
+              (remove-hook 'kill-buffer-query-functions #'devtools-sql--confirm-kill t))
             (kill-buffer buffer)))
         (delete-directory devtools-sql-query-directory t)))))
 

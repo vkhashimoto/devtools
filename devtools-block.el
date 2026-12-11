@@ -15,6 +15,10 @@
 ;; `devtools-block--bounds-function' and in which environment's colour
 ;; with `devtools-block--profile-function'.  A block that is not valid,
 ;; a ## line without its #!, gets a dashed bar, in `devtools-block-invalid'.
+;; While the session of a query file is in a transaction, its bar is
+;; thicker, in `devtools-block-transaction', or
+;; `devtools-block-transaction-failed' once the transaction failed;
+;; `devtools-block--transaction-function' says which.
 ;;
 ;; `devtools-block-indicator' says where it is drawn: in a margin
 ;; column of its own, or in the fringe beside the line numbers (which
@@ -51,9 +55,21 @@ margin.  nil: nowhere."
   "Face of the dashed bar beside a block that is not valid, a ## without #!."
   :group 'devtools)
 
+(defface devtools-block-transaction
+  '((t :inherit warning))
+  "Face of the bar while the session of the query file is in a transaction."
+  :group 'devtools)
+
+(defface devtools-block-transaction-failed
+  '((t :inherit error))
+  "Face of the bar while the session of the query file is in a failed transaction."
+  :group 'devtools)
+
 (when (fboundp 'define-fringe-bitmap)
   ;; Three pixels wide, repeated down the whole line.
   (define-fringe-bitmap 'devtools-block [#b11100000] nil 8 '(center t))
+  ;; Five, in a transaction.
+  (define-fringe-bitmap 'devtools-block-transaction [#b11111000] nil 8 '(center t))
   ;; The same, dashed.
   (define-fringe-bitmap 'devtools-block-invalid
     [#b11100000 #b11100000 #b11100000 #b00000000 #b00000000] nil 8 '(top t)))
@@ -72,11 +88,16 @@ valid, drawn dashed.")
 (defvar-local devtools-block--profile-function #'devtools-block--sql-profile
   "Function returning the environment of this buffer, for the bar's colour.")
 
+(defvar-local devtools-block--transaction-function #'devtools-block--sql-transaction
+  "Function returning the transaction state of this buffer, for the bar.
+That is `transaction', `failed', or nil when not in a transaction.")
+
 (defvar-local devtools-block--overlays nil
   "Overlays drawing the bar.")
 
 (defvar-local devtools-block--shown nil
-  "What the bar shows: (BOUNDS TICK STYLE PROFILE), to redraw on change.")
+  "What the bar shows: (BOUNDS TICK STYLE PROFILE TRANSACTION).
+To redraw it when that changes.")
 
 (defun devtools-block--style ()
   "Return where to draw the bar in this buffer: `margin', `fringe' or nil."
@@ -106,6 +127,13 @@ connection."
   "Return the environment of this query file."
   devtools-sql-profile)
 
+(defun devtools-block--sql-transaction ()
+  "Return the transaction state of this query file's session, for the bar.
+That is `transaction', `failed' or nil, see `devtools-sql--tx-status'."
+  (pcase devtools-sql--tx-status
+    ("transaction" 'transaction)
+    ("failed" 'failed)))
+
 (defun devtools-block--set-margin (style)
   "Give this buffer's windows a margin column if STYLE is `margin'."
   (if (eq style 'margin)
@@ -130,15 +158,24 @@ connection."
           ((plist-get plist :production) 'devtools-block-production)
           (t 'devtools-block))))
 
-(defun devtools-block--draw (start end style profile &optional invalid)
+(defun devtools-block--draw (start end style profile &optional invalid transaction)
   "Draw the bar in STYLE beside the lines from START to END, for PROFILE.
-INVALID draws it dashed, in `devtools-block-invalid'."
-  (let* ((face (if invalid 'devtools-block-invalid (devtools-block--face profile)))
+INVALID draws it dashed, in `devtools-block-invalid'.  TRANSACTION,
+`transaction' or `failed', draws it thicker, in
+`devtools-block-transaction' or `devtools-block-transaction-failed'."
+  (let* ((face (cond (invalid 'devtools-block-invalid)
+                     ((eq transaction 'transaction) 'devtools-block-transaction)
+                     ((eq transaction 'failed) 'devtools-block-transaction-failed)
+                     (t (devtools-block--face profile))))
          (mark (propertize " " 'display
                            (if (eq style 'fringe)
-                               `(left-fringe ,(if invalid 'devtools-block-invalid 'devtools-block)
+                               `(left-fringe ,(cond (invalid 'devtools-block-invalid)
+                                                    (transaction 'devtools-block-transaction)
+                                                    (t 'devtools-block))
                                              ,face)
-                             `((margin left-margin) ,(propertize (if invalid "┆" "▎") 'face face))))))
+                             `((margin left-margin)
+                               ,(propertize (cond (invalid "┆") (transaction "▌") (t "▎"))
+                                            'face face))))))
     (save-excursion
       (goto-char start)
       (forward-line 0)
@@ -155,14 +192,21 @@ INVALID draws it dashed, in `devtools-block-invalid'."
   (let* ((style (devtools-block--style))
          (bounds (and style (funcall devtools-block--bounds-function)))
          (profile (funcall devtools-block--profile-function))
-         (shown (and bounds (list bounds (buffer-chars-modified-tick) style profile))))
+         (transaction (funcall devtools-block--transaction-function))
+         (shown (and bounds (list bounds (buffer-chars-modified-tick) style profile transaction))))
     (unless (equal shown devtools-block--shown)
       (devtools-block--clear)
       (when shown
         (pcase bounds
           (`(,start ,end . invalid) (devtools-block--draw start end style profile t))
-          (`(,start . ,end) (devtools-block--draw start end style profile)))
+          (`(,start . ,end) (devtools-block--draw start end style profile nil transaction)))
         (setq devtools-block--shown shown)))))
+
+(defun devtools-block--refresh ()
+  "Redraw the bar of this buffer, if it has one, after a change outside commands.
+For `devtools-sql-transaction-changed-hook'."
+  (when (memq #'devtools-block-update post-command-hook)
+    (devtools-block-update)))
 
 (defun devtools-block--active-p ()
   "Return non-nil if a mode of `devtools-block--modes' is on here."
@@ -207,6 +251,7 @@ In every query file, and every request file."
              "")))
 
 (add-hook 'devtools-sql-query-mode-hook #'devtools-block--setup)
+(add-hook 'devtools-sql-transaction-changed-hook #'devtools-block--refresh)
 
 ;; Query files opened before this file was loaded.
 (devtools-block--setup-all)

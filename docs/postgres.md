@@ -228,7 +228,9 @@ under [Environments](environments.md)).  `devtools-block-indicator` says where:
 shared with diff-hl, flymake and the like; terminals, having none, get the
 margin) or nil.  `M-x devtools-block-cycle-indicator` switches every query
 file between them, and every request file: they have the same bar (see
-[HTTP](http.md)).
+[HTTP](http.md)).  While the file's session is in a transaction, the bar is
+thicker, orange, or red once the transaction failed (see
+[Transactions](#transactions)).
 
 ## Keys in a query file
 
@@ -241,6 +243,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
+| `C-c C-b`   | Begin a transaction on the file's session; `COMMIT` or `ROLLBACK` ends it (see [Transactions](#transactions)) |
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
@@ -270,9 +273,10 @@ statement's result is shown, in order (see the result buffer below).
 
 - **Session** (default): each query file has a connection of its own, opened on
   its first run and closed when the buffer is killed.  `SET`, temp tables and
-  transactions carry over between runs, like a psql session; the header lines
-  show "in transaction" or "transaction failed", so an open transaction on
-  prod is hard to miss.  A session runs one query at a time: while it is busy,
+  transactions carry over between runs, like a psql session; the header lines,
+  the mode line and the bar show an open or failed transaction, so one left
+  open on prod is hard to miss (see [Transactions](#transactions)).  A session
+  runs one query at a time: while it is busy,
   `C-c C-c` refuses and `C-u C-c C-c` runs on the pool instead, or `C-c C-k`
   cancels it.  If the server
   stops, the session and its state are gone; the next run says so and starts
@@ -289,6 +293,35 @@ which one ran the query.
 Postgres stops the statement, which fails with "canceling statement due to user
 request".  The connection stays, so a session keeps its temp tables and `SET`
 changes; a transaction it was in is left failed, for you to roll back.
+
+## Transactions
+
+`C-c C-b` begins a transaction on the file's session: it sends `BEGIN`, so the
+runs after it are in the transaction until you run `COMMIT` or `ROLLBACK`
+yourself.  It says `Transaction started on prod/app; COMMIT or ROLLBACK to end
+it`, goes to the history like other runs, and leaves the result buffer as it
+is.
+
+- Already in a transaction, it sends nothing; in a failed one, it says to run
+  `ROLLBACK`.
+- With `devtools-sql-query-files-use-session` nil it refuses: a run on the pool
+  ends its transaction.
+- On a read-only connection the transaction is read-only too (write with
+  `BEGIN READ WRITE`, see below).  On a writable production one, `BEGIN` does
+  not ask; the writes in the transaction do.
+
+While the session is in a transaction (begun with `C-c C-b` or a `BEGIN` you
+ran), besides "in transaction" in the header lines:
+
+- the lighter says `DevSQL[TX]`, in the `warning` face; `DevSQL[TX!]`, in
+  `error`, once the transaction failed;
+- the bar is thicker, in `devtools-block-transaction` (orange), or
+  `devtools-block-transaction-failed` (red), whatever the environment's color;
+- killing the buffer asks first, since closing its session rolls the
+  transaction back.
+
+They follow each run, and go when the session does: the connection reopened
+with new settings, or the server stopped, which rolls the transaction back.
 
 ## When the profile or password changes
 

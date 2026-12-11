@@ -27,7 +27,8 @@
 ;; file, by its --# description, see `devtools-imenu'.  M-f, M-b, M-d
 ;; and M-DEL take a run of * as a word, see `devtools-sql-forward-word'.
 ;; C-c C-o goes to another open file of the environment, see
-;; devtools-find-open.el.
+;; devtools-find-open.el.  C-c C-b begins a transaction on the file's
+;; session, see `devtools-sql-begin'.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
 ;; query runs, see devtools-sql-parameters.el.
 ;;
@@ -110,8 +111,13 @@ GENERATION is `devtools-server-generation' when it was opened.")
 
 (defvar-local devtools-sql--tx-status nil
   "Transaction state of this buffer's session: \"idle\", \"transaction\"
-or \"failed\", or nil before its first run.")
+or \"failed\", or nil before its first run and once it is gone.
+Set it with `devtools-sql--set-tx-status', which refreshes what shows it.")
 (put 'devtools-sql--tx-status 'permanent-local t)
+
+(defvar devtools-sql-transaction-changed-hook nil
+  "Hook run in a query buffer when the transaction state of its session changes.
+See `devtools-sql--tx-status'.  The bar of devtools-block.el uses it.")
 
 (defvar-local devtools-sql--session-busy nil
   "Non-nil while this buffer's session runs a query.")
@@ -208,6 +214,15 @@ FILE), else auth-source's for its host, port and user."
 (defun devtools-sql--buffer-name (conn profile)
   "Return the REPL buffer name for CONN in PROFILE."
   (format "*SQL: %s/%s*" profile (plist-get conn :name)))
+
+(defun devtools-sql--set-tx-status (status)
+  "Set the transaction state of this buffer's session to STATUS.
+See `devtools-sql--tx-status'.  When it changes, the mode line is
+redrawn and `devtools-sql-transaction-changed-hook' runs."
+  (unless (equal status devtools-sql--tx-status)
+    (setq devtools-sql--tx-status status)
+    (force-mode-line-update)
+    (run-hooks 'devtools-sql-transaction-changed-hook)))
 
 (defun devtools-sql--header-line ()
   "Header line showing which environment and database a buffer targets."
@@ -333,6 +348,7 @@ NAME is the query file's name, nil for the default file."
   (devtools-sql--mark-buffer conn profile)
   (setq devtools-sql-query-name name)
   (add-hook 'kill-buffer-hook #'devtools-sql--close-session nil t)
+  (add-hook 'kill-buffer-query-functions #'devtools-sql--confirm-kill nil t)
   (devtools-sql-query-mode 1))
 
 (defun devtools-sql-link-query-file ()
@@ -635,8 +651,8 @@ On failure, call it with nil and the error."
            (let ((id (plist-get result :session)))
              (if (buffer-live-p buffer)
                  (with-current-buffer buffer
-                   (setq devtools-sql--session (cons generation id)
-                         devtools-sql--tx-status "idle"))
+                   (setq devtools-sql--session (cons generation id))
+                   (devtools-sql--set-tx-status "idle"))
                ;; The buffer was killed meanwhile.
                (devtools-server-request "session/close" (list :session id) #'ignore))
              (funcall callback id nil))))))))
@@ -653,22 +669,49 @@ RESULT or ERROR is the server's reply."
       (setq devtools-sql--session-busy nil)
       (cond ((devtools-sql--session-gone-p error)
              (when (equal (cdr devtools-sql--session) id)
-               (setq devtools-sql--session nil
-                     devtools-sql--tx-status nil)))
-            (result (setq devtools-sql--tx-status (plist-get result :txStatus)))
+               (setq devtools-sql--session nil)
+               (devtools-sql--set-tx-status nil)))
+            (result (devtools-sql--set-tx-status (plist-get result :txStatus)))
             (error (when-let* ((status (plist-get (plist-get error :data) :txStatus)))
-                     (setq devtools-sql--tx-status status))))
+                     (devtools-sql--set-tx-status status))))
       (force-mode-line-update))))
+
+(defun devtools-sql--session-live-p ()
+  "Return non-nil if the current buffer has a session on the running server."
+  (and devtools-sql--session
+       (devtools-server-running-p)
+       (eql (car devtools-sql--session) (devtools-server-generation))))
 
 (defun devtools-sql--close-session ()
   "Close the session of the current buffer, if its server still runs."
-  (when-let* ((session devtools-sql--session)
-              ((devtools-server-running-p))
-              ((eql (car session) (devtools-server-generation))))
-    (devtools-server-request "session/close" (list :session (cdr session)) #'ignore))
-  (setq devtools-sql--session nil
-        devtools-sql--tx-status nil))
+  (when (devtools-sql--session-live-p)
+    (devtools-server-request "session/close" (list :session (cdr devtools-sql--session))
+                             #'ignore))
+  (setq devtools-sql--session nil)
+  (devtools-sql--set-tx-status nil))
 (put 'devtools-sql--close-session 'permanent-local-hook t)
+
+(defun devtools-sql--confirm-kill ()
+  "Ask before killing a query buffer whose session is in a transaction.
+Killing it closes the session, which rolls the transaction back.  For
+`kill-buffer-query-functions'."
+  (or (not (equal devtools-sql--tx-status "transaction"))
+      (not (devtools-sql--session-live-p))
+      (y-or-n-p (format "Kill %s and roll back its open transaction on %s? "
+                        (buffer-name)
+                        (devtools-sql--server-id devtools-sql-connection devtools-sql-profile)))))
+(put 'devtools-sql--confirm-kill 'permanent-local-hook t)
+
+(defun devtools-sql--server-stopped ()
+  "Forget the transaction state of the sessions of a server that stopped.
+Their connections closed with it, which rolled their transactions back.
+For `devtools-server-stopped-hook'."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and devtools-sql--tx-status (not (devtools-sql--session-live-p)))
+        (devtools-sql--set-tx-status nil)))))
+
+(add-hook 'devtools-server-stopped-hook #'devtools-sql--server-stopped)
 
 ;;; Keeping connections up to date with the profiles
 
@@ -780,9 +823,8 @@ only if the user agrees; otherwise the current connection stays."
               ;; The server closed their sessions; the next runs open new ones.
               (dolist (buffer buffers)
                 (with-current-buffer buffer
-                  (setq devtools-sql--session nil
-                        devtools-sql--tx-status nil)
-                  (force-mode-line-update)))
+                  (setq devtools-sql--session nil)
+                  (devtools-sql--set-tx-status nil)))
               (message "devtools: reopened %s (%s)" id changes))))))))
 
 (defun devtools-sql--profile-changes ()
@@ -1102,11 +1144,8 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                      (when-let* ((buffer (get-buffer (devtools-sql-result-buffer-name conn profile name))))
                        (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :results))))
          (skip-rows (and shown skip-rows)))
-    (when (and session-buffer
-               (buffer-local-value 'devtools-sql--session-busy session-buffer))
-      (user-error "The session is still running a query; %s cancels it, %s runs on the pool instead"
-                  (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")
-                  (substitute-command-keys "\\[universal-argument] \\[devtools-sql-run]")))
+    (when session-buffer
+      (devtools-sql--check-session-free session-buffer))
     (setq conn (devtools-sql--current-connection conn profile))
     (devtools-sql-confirm-write conn profile query)
     ;; Fail before touching the result buffer if the server cannot start.
@@ -1188,6 +1227,13 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
        session-buffer run-id
        (if skip-rows (- (or max-rows devtools-sql-result-max-rows) skip-rows) max-rows)
        skip-rows timeout))))
+
+(defun devtools-sql--check-session-free (buffer)
+  "Signal a `user-error' if the session of the query BUFFER runs a query."
+  (when (buffer-local-value 'devtools-sql--session-busy buffer)
+    (user-error "The session is still running a query; %s cancels it, %s runs on the pool instead"
+                (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-cancel]")
+                (substitute-command-keys "\\[universal-argument] \\[devtools-sql-run]"))))
 
 (defun devtools-sql--result-run (conn profile &optional name)
   "Return the token of the latest run in a result buffer of CONN in PROFILE.
@@ -1492,6 +1538,52 @@ of `devtools-sql-command-profile'.  The connection's or environment's
       (devtools-sql-execute conn profile query nil nil nil nil nil
                             (devtools-sql--default-timeout conn profile)))))
 
+(defun devtools-sql-begin ()
+  "Begin a transaction on the session of this query file.
+It sends BEGIN, so what runs on the session next is in the transaction,
+until you run COMMIT or ROLLBACK; the header line, the mode line and
+the bar show it meanwhile.  It goes to the history like other runs, but
+leaves the result buffer as it is.  Nothing is sent if the session is
+in a transaction already, or with `devtools-sql-query-files-use-session'
+off: a run on the pool starts clean, so a transaction would end with
+it.  On a read-only connection, the transaction is read-only too."
+  (interactive)
+  (unless devtools-sql-connection
+    (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (let* ((profile devtools-sql-profile)
+         (conn (devtools-sql--current-connection devtools-sql-connection profile))
+         (id (devtools-sql--server-id conn profile))
+         (name devtools-sql-query-name)
+         (buffer (current-buffer)))
+    (unless devtools-sql-query-files-use-session
+      (user-error "Query files run on the pool (`devtools-sql-query-files-use-session' is nil), where a transaction ends with its run: put BEGIN; ...; COMMIT; in one run"))
+    (pcase devtools-sql--tx-status
+      ("transaction" (user-error "Already in a transaction on %s; COMMIT or ROLLBACK to end it" id))
+      ("failed" (user-error "The transaction on %s failed; ROLLBACK to end it" id)))
+    (devtools-sql--check-session-free buffer)
+    (devtools-server)
+    (setq devtools-sql-connection conn)
+    (devtools-sql--refresh-connection conn profile)
+    (setq devtools-sql--session-busy t)
+    (let ((started (float-time)))
+      (devtools-sql-server-execute
+       conn profile "BEGIN"
+       (lambda (response error)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (setq devtools-sql--session-busy nil)))
+         (run-hook-with-args 'devtools-sql-run-functions
+                             (devtools-sql-run-entry
+                              conn profile name nil "BEGIN" 'session started
+                              :rows nil
+                              :commands (mapcar (lambda (set) (plist-get set :command))
+                                                (plist-get response :results))
+                              :error (plist-get error :message)))
+         (if error
+             (message "Could not begin a transaction on %s: %s" id (plist-get error :message))
+           (message "Transaction started on %s; COMMIT or ROLLBACK to end it" id)))
+       buffer (devtools-sql-new-run-id buffer)))))
+
 (defun devtools-sql-repl-for-buffer ()
   "Open the psql REPL for the connection of the current buffer."
   (interactive)
@@ -1753,12 +1845,24 @@ one are not listed."
   "M-n" #'devtools-sql-next-query
   "M-p" #'devtools-sql-previous-query
   "C-S-o" #'devtools-imenu
-  "C-c C-o" #'devtools-find-open-environment)
+  "C-c C-o" #'devtools-find-open-environment
+  "C-c C-b" #'devtools-sql-begin)
+
+(defun devtools-sql--lighter ()
+  "Return the mode-line lighter of `devtools-sql-query-mode'.
+It says when the file's session is in a transaction, or a failed one."
+  (pcase devtools-sql--tx-status
+    ("transaction" (propertize " DevSQL[TX]" 'face 'warning
+                               'help-echo "In a transaction: COMMIT or ROLLBACK to end it"))
+    ("failed" (propertize " DevSQL[TX!]" 'face 'error
+                          'help-echo "Transaction failed: ROLLBACK to end it"))
+    (_ " DevSQL")))
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.
+The lighter says when the file's session is in a transaction.
 \\{devtools-sql-query-mode-map}"
-  :lighter " DevSQL"
+  :lighter (:eval (devtools-sql--lighter))
   :keymap devtools-sql-query-mode-map
   (devtools-imenu--setup #'devtools-sql-imenu-create-index devtools-sql-query-mode))
 

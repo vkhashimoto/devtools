@@ -40,7 +40,8 @@ file; nil outside blocks, or in a buffer linked to no API."
 (defun devtools-http-block--setup ()
   "Show the bar with `devtools-http-request-mode', or remove it."
   (setq-local devtools-block--bounds-function #'devtools-http-block--bounds
-              devtools-block--profile-function #'devtools-http-block--profile)
+              devtools-block--profile-function #'devtools-http-block--profile
+              devtools-block--transaction-function #'ignore)
   (devtools-block--setup))
 
 (add-to-list 'devtools-block--modes '(devtools-http-request-mode . devtools-http-block--setup) t)

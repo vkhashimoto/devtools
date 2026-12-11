@@ -36,6 +36,24 @@
 (defvar devtools-server--started nil
   "The program the running server was started from, and when: (FILE . TIME).")
 
+(defvar devtools-server-stopped-hook nil
+  "Hook run once the server has stopped, or died.
+Its connections and sessions are gone, their transactions rolled back.")
+
+(defvar devtools-server--stopped-generation 0
+  "Number of the last server `devtools-server-stopped-hook' ran for.")
+
+(defun devtools-server--note-stopped (generation)
+  "Run `devtools-server-stopped-hook' for the server GENERATION, once.
+`devtools-server-stop' and the process sentinel both call it, in
+either order."
+  (when (> generation devtools-server--stopped-generation)
+    (setq devtools-server--stopped-generation generation)
+    (run-hooks 'devtools-server-stopped-hook)))
+
+(defvar devtools-server--generations (make-hash-table :test #'eq :weakness 'key)
+  "The number of each server connection, for its :on-shutdown.")
+
 (defun devtools-server--abandon-opening ()
   "Tell the callers waiting for a connection/open in flight that it failed.
 Their server is gone, so its reply will never come."
@@ -47,10 +65,14 @@ Their server is gone, so its reply will never come."
       (with-demoted-errors "devtools: %S"
         (funcall callback '(:code -32603 :message "devtools-server stopped before the connection opened"))))))
 
-(defun devtools-server--on-shutdown (_connection)
-  "Forget the connections of the server that stopped; jsonrpc's :on-shutdown."
+(defun devtools-server--on-shutdown (connection)
+  "Forget the connections of the server of CONNECTION, which stopped.
+That is jsonrpc's :on-shutdown; it runs `devtools-server-stopped-hook'
+for that server."
   (clrhash devtools-server--opened)
-  (devtools-server--abandon-opening))
+  (devtools-server--abandon-opening)
+  (when-let* ((generation (gethash connection devtools-server--generations)))
+    (devtools-server--note-stopped generation)))
 
 (defun devtools-server--start ()
   "Start the server and return its connection."
@@ -75,6 +97,7 @@ Their server is gone, so its reply will never come."
                            ;; jsonrpc expects exactly this name.
                            :stderr (get-buffer-create "*devtools-server stderr*")))
            :on-shutdown #'devtools-server--on-shutdown))
+    (puthash devtools-server--connection devtools-server--generation devtools-server--generations)
     (jsonrpc-request devtools-server--connection "initialize" nil)
     devtools-server--connection))
 
@@ -199,7 +222,9 @@ Signal a `user-error' if it fails."
       (jsonrpc-shutdown devtools-server--connection)))
   (setq devtools-server--connection nil)
   (clrhash devtools-server--opened)
-  (devtools-server--abandon-opening))
+  (devtools-server--abandon-opening)
+  ;; Its sentinel may not have run yet.
+  (devtools-server--note-stopped devtools-server--generation))
 
 (provide 'devtools-server)
 ;;; devtools-server.el ends here

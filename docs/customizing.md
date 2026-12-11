@@ -15,6 +15,8 @@
   at point is drawn (`margin`, `fringe` or nil).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /
+  `devtools-block-transaction` / `devtools-block-transaction-failed` (the bar
+  while a query file's session is in a transaction, or a failed one) /
   `devtools-http-status-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 

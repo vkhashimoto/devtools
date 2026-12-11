@@ -201,5 +201,27 @@ With no NEEDLE, where point is.  Return (COPIED MESSAGE)."
       (should (equal (devtools-http-copy-value-test--copy "z}}")
                      '("z}} w" "Copied u (string, 5 chars)"))))))
 
+(ert-deftest devtools-http-copy-value-test-read-once ()
+  ;; The body is read on the first w, again only once re-rendered.
+  (let* ((reads 0)
+         (parse (symbol-function 'devtools-http-json--parse)))
+    (cl-letf (((symbol-function 'devtools-http-json--parse)
+               (lambda (&rest args) (cl-incf reads) (apply parse args))))
+      (devtools-http-copy-value-test--in-body
+        (should (equal (car (devtools-http-copy-value-test--copy "Gadget")) "Gadget"))
+        (should (equal (car (devtools-http-copy-value-test--copy "1.10")) "1.10"))
+        (should (= reads 1))
+        ;; h shows the headers, so the body moves.
+        (devtools-http-response-toggle-headers)
+        (should (equal (car (devtools-http-copy-value-test--copy "Gadget")) "Gadget"))
+        (should (= reads 2))
+        ;; Another response, as after g.
+        (devtools-http-response-show
+         (current-buffer) (devtools-http-copy-value-test--response "{\"a\":[\"Gadget 2\"]}") 0.1)
+        (should (equal (devtools-http-copy-value-test--copy "Gadget")
+                       '("Gadget 2" "Copied a.0 (string, 8 chars)")))
+        (devtools-http-copy-value-test--copy "Gadget")
+        (should (= reads 3))))))
+
 (provide 'devtools-http-copy-value-test)
 ;;; devtools-http-copy-value-test.el ends here

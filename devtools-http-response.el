@@ -86,6 +86,12 @@ date comes first, as \"%F \"."
 (defvar-local devtools-http-response--timer nil
   "Timer refreshing the header line each second while the request runs, or nil.")
 
+(defvar-local devtools-http-response--json-cache nil
+  "The JSON body as read last, so a w after another reads it no more.
+\(KEY . NODES): KEY the buffer's `buffer-chars-modified-tick' and the
+body's START and END then, a list; NODES as `devtools-http-json--parse'
+read them.  Each render changes the tick, dropping them.")
+
 (defun devtools-http-response-buffer-name (api profile &optional name)
   "Return the name of the response buffer of API in PROFILE.
 NAME is the request file's name, nil for the API's default file."
@@ -483,6 +489,16 @@ contents are returned as they are."
       (devtools-http-response--json-string node)
     (buffer-substring-no-properties (nth 1 node) (nth 2 node))))
 
+(defun devtools-http-response--json-nodes (start end)
+  "Return the nodes of the JSON between START and END, read once.
+They are read again only once the buffer changed, so shows something
+else, see `devtools-http-response--json-cache'."
+  (let ((key (list (buffer-chars-modified-tick) start end)))
+    (if (equal (car devtools-http-response--json-cache) key)
+        (cdr devtools-http-response--json-cache)
+      (cdr (setq devtools-http-response--json-cache
+                 (cons key (devtools-http-json--parse start end)))))))
+
 (defun devtools-http-response--json-at (pos start end)
   "Return the JSON value at POS that \\[devtools-http-response-copy] copies.
 The JSON is between START and END.  Return (NODE . PATH): NODE as
@@ -495,7 +511,7 @@ blanks around it, the pair's value.  On the braces or brackets of an
 object or array, that object or array.  On a comma or blanks between
 members, the member on that line, the one before POS first, a pair's
 value for a pair; with none, the object or array around."
-  (let* ((nodes (devtools-http-json--parse start end))
+  (let* ((nodes (devtools-http-response--json-nodes start end))
          (node (seq-find (lambda (node) (devtools-http-response--holds-p node pos)) nodes))
          path)
     (catch 'found

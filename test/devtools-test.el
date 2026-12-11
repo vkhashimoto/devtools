@@ -14,6 +14,9 @@
 (add-hook 'kill-emacs-hook (lambda () (delete-file devtools-sql-history-file)))
 (setq devtools-http-history-file (make-temp-file "devtools-http-history" nil ".eld"))
 (add-hook 'kill-emacs-hook (lambda () (delete-file devtools-http-history-file)))
+;; Nor keep responses and result sets in the real directory.
+(setq devtools-saved-directory (make-temp-file "devtools-saved" t))
+(add-hook 'kill-emacs-hook (lambda () (delete-directory devtools-saved-directory t)))
 
 (defmacro devtools-test--with-profiles (&rest body)
   "Run BODY with sample profiles and a temporary authinfo file."

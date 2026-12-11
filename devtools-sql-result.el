@@ -21,6 +21,7 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
+;;   P    pin the result, kept until deleted (devtools-saved.el)
 ;;   M    fetch more rows: run the query again with a larger row limit
 ;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result at point (on the query, the last one with
@@ -42,6 +43,7 @@
 (require 'text-property-search)
 (require 'transient)
 (require 'devtools-profiles)
+(require 'devtools-saved)
 
 (defcustom devtools-sql-result-max-rows 1000
   "Maximum number of rows shown for each result in a result buffer.
@@ -422,7 +424,7 @@ ELAPSED is in seconds."
                                      (and current (<= 1 current statements)
                                           (nth (1- current) (plist-get info :results)))))
                               (number (plist-get set :saved)))
-                    (format "  #%d" number))
+                    (concat "  " (devtools-saved-number-text 'result (plist-get info :profile) number)))
                   (format "  %.2fs" (or (plist-get info :elapsed) 0)))))))
          (target
           (pcase (plist-get info :target)
@@ -1049,6 +1051,21 @@ non-nil means it would run to fetch more rows, which the messages say."
         (user-error "Not fetching more rows: that runs the query again, and it may change data; run it from its file with a larger `devtools-sql-result-max-rows' instead")
       (user-error "Not running again: the query may change data; run it from its file instead")))))
 
+(defun devtools-sql-result--saved-at-point ()
+  "Return the number the result at point is kept as, or nil.
+With several, the result the header line is about."
+  (let* ((results (plist-get devtools-sql-result--info :results))
+         (index (if (length< results 2) 1 devtools-sql-result--current)))
+    (and index (plist-get (nth (1- index) results) :saved))))
+
+(defun devtools-sql-result-toggle-pin ()
+  "Pin the result at point, kept until deleted, or unpin it.
+See `devtools-saved-toggle-pin'."
+  (interactive)
+  (devtools-saved-toggle-pin 'result (plist-get devtools-sql-result--info :profile)
+                             (or (devtools-sql-result--saved-at-point)
+                                 (user-error "This result is not kept"))))
+
 ;;; Fetching more rows
 
 (defun devtools-sql-result--all-rows-p ()
@@ -1267,6 +1284,8 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-sql-result--all-rows-shown-p)
     ("k" "Cancel the running query" devtools-sql-result-cancel
      :inapt-if devtools-sql-result--not-running-p)
+    ("P" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
+     :if devtools-sql-result--saved-at-point)
     ("q" "Close window" quit-window)]])
 
 ;;; Mode
@@ -1296,6 +1315,7 @@ Those that would not work now are faded and do nothing."
   "g" #'devtools-sql-result-rerun
   "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
+  "P" #'devtools-sql-result-toggle-pin
   "q" #'quit-window)
 
 (define-minor-mode devtools-sql-result-mode

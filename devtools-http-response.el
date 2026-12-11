@@ -13,8 +13,9 @@
 ;; RET goes to the request's block in its file.  w copies the JSON
 ;; value at point, in a JSON body, else the body (the region, if
 ;; active), W the whole response: status line, headers, a blank line
-;; and the body.  A binary body is never copied.  ? shows these
-;; commands in a menu, those that would not work now faded.
+;; and the body.  A binary body is never copied.  P pins the response,
+;; see devtools-saved.el.  ? shows these commands in a menu, those that
+;; would not work now faded.
 
 ;;; Code:
 
@@ -24,6 +25,7 @@
 (require 'transient)
 (require 'devtools-profiles)
 (require 'devtools-http-json)
+(require 'devtools-saved)
 
 (declare-function js-json-mode "js")
 (declare-function devtools-sql-format-timeout "devtools-sql" (ms))
@@ -155,7 +157,7 @@ See `devtools-http-response-time-format'."
                                              (if (eq (plist-get response :truncated) t) " (truncated)" ""))
                                      'face 'shadow)))))
             (when-let* ((number (plist-get info :saved)))
-              (format "  #%d" number))
+              (concat "  " (devtools-saved-number-text 'response (plist-get info :profile) number)))
             (propertize (concat "  sent " (devtools-http-response--sent-text started now)) 'face 'shadow)
             (when-let* ((status (plist-get info :resent)))
               (propertize (format "  resent after %d" status) 'face 'warning))
@@ -392,6 +394,14 @@ ELAPSED is how many seconds passed before it failed."
   (interactive)
   (setq devtools-http-response--show-headers (not devtools-http-response--show-headers))
   (devtools-http-response--render))
+
+(defun devtools-http-response-toggle-pin ()
+  "Pin this response, kept until deleted, or unpin it.
+See `devtools-saved-toggle-pin'."
+  (interactive)
+  (devtools-saved-toggle-pin 'response (plist-get devtools-http-response--info :profile)
+                             (or (plist-get devtools-http-response--info :saved)
+                                 (user-error "This response is not kept"))))
 
 ;;; The request
 
@@ -689,6 +699,10 @@ out."
   "Return non-nil if this response's request is not running, so nothing to cancel."
   (not (eq (plist-get devtools-http-response--info :state) 'running)))
 
+(defun devtools-http-response--saved-p ()
+  "Return non-nil if this response is kept, so it can be pinned."
+  (plist-get devtools-http-response--info :saved))
+
 (defun devtools-http-response--no-response-p ()
   "Return non-nil if there is no response to show headers of or copy.
 That is while the request runs, or after an error."
@@ -722,6 +736,8 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-http-response--nothing-to-copy-p)
     ("W" "Copy the whole response" devtools-http-response-copy-all
      :inapt-if devtools-http-response--no-response-p)
+    ("P" "Pin or unpin it, kept until deleted" devtools-http-response-toggle-pin
+     :if devtools-http-response--saved-p)
     ("q" "Close window" quit-window)]])
 
 ;;; Mode
@@ -733,7 +749,8 @@ Those that would not work now are faded and do nothing."
   "h" #'devtools-http-response-toggle-headers
   "k" #'devtools-http-response-cancel
   "w" #'devtools-http-response-copy
-  "W" #'devtools-http-response-copy-all)
+  "W" #'devtools-http-response-copy-all
+  "P" #'devtools-http-response-toggle-pin)
 
 (define-derived-mode devtools-http-response-mode special-mode "HTTP-Response"
   "The response to an HTTP request of a devtools request file.

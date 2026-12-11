@@ -11,14 +11,36 @@
 (require 'devtools-http-test
          (expand-file-name "devtools-http-test" (file-name-directory (or load-file-name buffer-file-name))))
 
-(defmacro devtools-saved-test--fresh (&rest body)
-  "Run BODY with nothing kept yet, and the default limits."
+(defvar devtools-saved-test--warnings nil
+  "Warnings given, newest first, by `devtools-saved-test--fresh'.")
+
+(defmacro devtools-saved-test--restart (&rest body)
+  "Run BODY as in a new Emacs session: nothing read from disk yet."
   (declare (indent 0))
-  `(let ((devtools-saved--responses (make-hash-table :test #'eq))
-         (devtools-saved--results (make-hash-table :test #'eq))
-         (devtools-saved-responses-max 100)
-         (devtools-saved-results-max 100))
+  `(let ((devtools-saved--stores (make-hash-table :test #'equal))
+         (devtools-saved--cache nil)
+         (devtools-saved--warned nil))
      ,@body))
+
+(defmacro devtools-saved-test--fresh (&rest body)
+  "Run BODY with nothing kept yet in a directory of its own, default limits.
+Warnings go to `devtools-saved-test--warnings'."
+  (declare (indent 0))
+  `(let ((devtools-saved-directory (make-temp-file "devtools-saved" t))
+         (devtools-saved-responses-max 10000)
+         (devtools-saved-results-max 10000)
+         (devtools-saved-test--warnings nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'display-warning)
+                    (lambda (type message &rest _)
+                      (push (cons type message) devtools-saved-test--warnings))))
+           (devtools-saved-test--restart ,@body))
+       (delete-directory devtools-saved-directory t))))
+
+(defun devtools-saved-test--kept (kind profile)
+  "Return the numbers of KIND kept for PROFILE, newest first."
+  (mapcar (lambda (entry) (plist-get entry :number))
+          (devtools-saved--store-entries (devtools-saved--store kind profile))))
 
 (defun devtools-saved-test--reply (status body &rest headers)
   "A reply to http/send with STATUS, BODY and HEADERS, (NAME . VALUE)."
@@ -170,7 +192,7 @@
                             (devtools-saved-test--error (lambda () (devtools-saved-response 'last "a" 'local)))))
     (devtools-saved-add-response 'local (plist-put (devtools-saved-test--reply 200 "AAEC") :binary t))
     (should (equal (devtools-saved-test--error (lambda () (devtools-saved-response 'last nil 'local)))
-                   "Response #4 in local has a binary body"))))
+                   "Response #4 in local has a binary body, not kept"))))
 
 (ert-deftest devtools-saved-test-response-header-and-status ()
   (devtools-saved-test--fresh
@@ -219,12 +241,185 @@
     (with-current-buffer "*Saved: local*"
       (unwind-protect
           (let ((text (buffer-string)))
-            (should (string-match-p "^  #0    [0-9:]+  201  POST local/api http://api.test/orders  Create an order$" text))
-            (should (string-match-p "^  #0    [0-9:]+  local/app  2 rows  select id from orders$" text))
+            (should (string-match-p "^  #0 +[0-9-]+ [0-9:]+  201  POST local/api http://api.test/orders  Create an order$" text))
+            (should (string-match-p "^  #0 +[0-9-]+ [0-9:]+  local/app  2 rows  select id from orders$" text))
             ;; g shows what is kept now.
             (devtools-saved-clear t)
             (revert-buffer)
             (should (equal (buffer-string) "Responses\n  none\n\nResult sets\n  none\n")))
+        (kill-buffer)))))
+
+;;; On disk
+
+(ert-deftest devtools-saved-test-persist ()
+  (devtools-saved-test--fresh
+    (devtools-saved-test--add 'local 201 "{\"id\": 7}" '("Location" . "/o/7"))
+    (devtools-saved-test--add 'local 200 "é\n\"x\"")
+    (devtools-saved-add-results 'local "app" "select 1, null"
+                                (devtools-test--response (devtools-test--table '("n" "m") '(("1" nil)))))
+    (devtools-saved-toggle-pin 'response 'local 0)
+    ;; Readable by you only, written whole.
+    (let ((directory (devtools-saved--directory 'response 'local)))
+      (should (= (file-modes directory) #o700))
+      (should (= (file-modes (file-name-directory (directory-file-name directory))) #o700))
+      (dolist (file '("index.eld" "0.eld" "1.eld"))
+        (should (= (file-modes (expand-file-name file directory)) #o600)))
+      (should-not (directory-files directory nil "\\`\\.tmp-")))
+    (should (file-exists-p (expand-file-name "local/results/0.eld" devtools-saved-directory)))
+    ;; Another session reads them back, bodies when needed.
+    (devtools-saved-test--restart
+      (should (equal (devtools-saved-test--kept 'response 'local) '(1 0)))
+      (should (devtools-saved-pinned-p 'response 'local 0))
+      (should-not (devtools-saved-pinned-p 'response 'local 1))
+      (should (equal (devtools-saved-number-text 'response 'local 0) "#0 pinned"))
+      (should (equal (devtools-saved-response 0 "id" 'local) "7"))
+      (should (equal (devtools-saved-response-header 0 "location" 'local) "/o/7"))
+      (should (equal (devtools-saved-response 'last nil 'local) "é\n\"x\""))
+      (should (equal (devtools-saved-result 0 0 "n" 'local) "1"))
+      (should-error (devtools-saved-result 0 0 "m" 'local) :type 'user-error)
+      ;; The status is in the index; the body in its file.
+      (delete-file (devtools-saved--data-file 'response 'local 1))
+      (setq devtools-saved--cache nil)
+      (should (= (devtools-saved-response-status 1 'local) 200))
+      (should (string-match-p "Response #1 in local: its file .* is missing or damaged"
+                              (devtools-saved-test--error (lambda () (devtools-saved-response 1 nil 'local)))))
+      ;; Numbers go on; clearing keeps the pinned ones.
+      (should (= (devtools-saved-test--add 'local 200) 2))
+      (should (equal (devtools-http-test--response-messages (devtools-saved-clear t))
+                     '("Dropped 2 responses and 1 result set; 1 pinned kept")))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(0)))
+      (should-not (file-exists-p (devtools-saved--data-file 'response 'local 2))))
+    (devtools-saved-test--restart
+      (should (equal (devtools-saved-test--kept 'response 'local) '(0)))
+      (should (= (devtools-saved-test--add 'local 200) 3))
+      (should (= (plist-get (aref (plist-get (devtools-saved-add-results
+                                              'local "app" "select 2"
+                                              (devtools-test--response (devtools-test--table '("n") '(("2")))))
+                                             :results)
+                                  0)
+                            :saved)
+                 1)))))
+
+(ert-deftest devtools-saved-test-two-sessions ()
+  (devtools-saved-test--fresh
+    (should (= (devtools-saved-test--add 'local 200) 0))
+    ;; Another Emacs adds one: this one reads the index again first.
+    (devtools-saved-test--restart
+      (should (= (devtools-saved-test--add 'local 201) 1)))
+    (should (= (devtools-saved-response-status 'last 'local) 201))
+    (should (= (devtools-saved-test--add 'local 202) 2))
+    (devtools-saved-test--restart
+      (should (equal (devtools-saved-test--kept 'response 'local) '(2 1 0))))))
+
+(ert-deftest devtools-saved-test-damaged-index ()
+  (devtools-saved-test--fresh
+    (dotimes (_ 3) (devtools-saved-test--add 'local 200))
+    (devtools-saved-delete 'response 'local 1)
+    (devtools-saved-delete 'response 'local 2)
+    (with-temp-file (expand-file-name "local/responses/index.eld" devtools-saved-directory)
+      (insert "(:next 3 :entries ((:number"))
+    (devtools-saved-test--restart
+      ;; Found again from the files; the numbers after the highest left.
+      (should (equal (devtools-saved-test--kept 'response 'local) '(0)))
+      (should (string-match-p "index of the responses kept for local .* was damaged"
+                              (cdar devtools-saved-test--warnings)))
+      (should (= (devtools-saved-test--add 'local 200) 1)))))
+
+;;; Pins and the limit
+
+(ert-deftest devtools-saved-test-pins-and-limit ()
+  (devtools-saved-test--fresh
+    (let ((devtools-saved-responses-max 3))
+      (dotimes (_ 3) (devtools-saved-test--add 'local 200))
+      ;; At 95% of the limit, a warning, once.
+      (should (equal (mapcar #'car devtools-saved-test--warnings) '((devtools saved))))
+      (should (string-match-p "local keeps 3 responses of at most 3 .*devtools-saved-clear.*pinned ones are kept"
+                              (cdar devtools-saved-test--warnings)))
+      (devtools-saved-toggle-pin 'response 'local 0)
+      ;; At the limit, the oldest one not pinned goes, with its file.
+      (should (= (devtools-saved-test--add 'local 200) 3))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(3 2 0)))
+      (should-not (file-exists-p (devtools-saved--data-file 'response 'local 1)))
+      (should (string-match-p "oldest one not pinned is dropped for each new one, #1 first"
+                              (cdar devtools-saved-test--warnings)))
+      (should (= (devtools-saved-test--add 'local 200) 4))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(4 3 0)))
+      (should (length= devtools-saved-test--warnings 2))
+      ;; All pinned: the new one is not kept.
+      (devtools-saved-toggle-pin 'response 'local 3)
+      (devtools-saved-toggle-pin 'response 'local 4)
+      (should-not (devtools-saved-test--add 'local 200))
+      (should (string-match-p "all pinned.*new ones are not kept" (cdar devtools-saved-test--warnings)))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(4 3 0)))
+      ;; Unpinned, one goes again; numbers were not used meanwhile.
+      (devtools-saved-toggle-pin 'response 'local 3)
+      (should (= (devtools-saved-test--add 'local 200) 5))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(5 4 0))))
+    ;; Result sets have their own limit and warnings.
+    (let ((devtools-saved-results-max 20))
+      (dotimes (_ 18)
+        (devtools-saved-add-results 'local "app" "select 1"
+                                    (devtools-test--response (devtools-test--table '("n") '(("1"))))))
+      (should-not (seq-some (lambda (warning) (string-match-p "result sets" (cdr warning)))
+                            devtools-saved-test--warnings))
+      (devtools-saved-add-results 'local "app" "select 1"
+                                  (devtools-test--response (devtools-test--table '("n") '(("1")))))
+      (should (string-match-p "local keeps 19 result sets of at most 20 (.devtools-saved-results-max.)"
+                              (cdar devtools-saved-test--warnings))))))
+
+(ert-deftest devtools-saved-test-pin-in-buffers ()
+  (devtools-saved-test--fresh
+    (let ((number (devtools-saved-test--add 'local 200 "{}")))
+      (devtools-http-test--response-with-buffer nil
+        (setq devtools-http-response--info (plist-put devtools-http-response--info :saved number))
+        (devtools-http-test--response-show devtools-http-test--response-json)
+        (should (eq (key-binding "P") #'devtools-http-response-toggle-pin))
+        (devtools-http-response-toggle-pin)
+        (should (string-match-p "  #0 pinned" (devtools-http-response--header-line)))
+        (devtools-http-response-toggle-pin)
+        (should (string-suffix-p "  #0" (devtools-http-response--header-line)))))
+    (devtools-test--with-result
+        (devtools-saved-add-results 'local "app" "select 1; select 2"
+                                    (devtools-test--response (devtools-test--table '("a") '(("1")))
+                                                             (devtools-test--table '("b") '(("2")))))
+      ;; The result at point.
+      (should (eq (key-binding "P") #'devtools-sql-result-toggle-pin))
+      (devtools-sql-result-next-result)
+      (devtools-sql-result--track-point)
+      (devtools-sql-result-toggle-pin)
+      (should (devtools-saved-pinned-p 'result 'local 1))
+      (should-not (devtools-saved-pinned-p 'result 'local 0))
+      (should (string-match-p "result 2/2: 1 row  #1 pinned  " (devtools-sql-result--header-line))))
+    (devtools-test--with-result (devtools-test--response (devtools-test--table '("a") '(("1"))))
+      (should (equal (devtools-saved-test--error #'devtools-sql-result-toggle-pin) "This result is not kept")))))
+
+(ert-deftest devtools-saved-test-list-pin-and-delete ()
+  (devtools-saved-test--fresh
+    (dotimes (_ 2) (devtools-saved-test--add 'local 200))
+    (save-window-excursion (devtools-saved-list 'local))
+    (with-current-buffer "*Saved: local*"
+      (unwind-protect
+          (progn
+            (goto-char (point-min))
+            (search-forward "#0 ")
+            (devtools-saved-list-toggle-pin)
+            (should (string-match-p "^  #0 +pinned  " (buffer-string)))
+            (should (devtools-saved-pinned-p 'response 'local 0))
+            ;; A pinned one is deleted only once confirmed.
+            (cl-letf (((symbol-function 'y-or-n-p) #'ignore))
+              (devtools-saved-list-delete))
+            (should (equal (devtools-saved-test--kept 'response 'local) '(1 0)))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+              (devtools-saved-list-delete))
+            (should (equal (devtools-saved-test--kept 'response 'local) '(1)))
+            (should-not (file-exists-p (devtools-saved--data-file 'response 'local 0)))
+            ;; Others without asking.
+            (goto-char (point-min))
+            (search-forward "#1 ")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Asked"))))
+              (devtools-saved-list-delete))
+            (should (equal (buffer-string) "Responses\n  none\n\nResult sets\n  none\n"))
+            (should (= (devtools-saved-test--add 'local 200) 2)))
         (kill-buffer)))))
 
 ;;; In requests
@@ -305,11 +500,6 @@ GET /orders/{{(response 9 \"data.id\")}}
   (save-window-excursion (devtools-http-send))
   (devtools-http-test--wait (get-buffer "*HTTP Response: local/api*")))
 
-(defun devtools-saved-test--kept (profile)
-  "Return the numbers of the responses kept for PROFILE, newest first."
-  (mapcar #'devtools-saved--entry-number
-          (devtools-saved--store-entries (gethash profile devtools-saved--responses))))
-
 (ert-deftest devtools-saved-test-http-send ()
   (skip-unless (executable-find devtools-server-program))
   (setq devtools-saved-test--count 0)
@@ -325,10 +515,10 @@ GET /orders/{{(response 9 \"data.id\")}}
         (should (string-match-p "GET http://127.0.0.1:[0-9]+/orders/1  200 OK .*  #1"
                                 (devtools-http-response--header-line))))
       (should (equal (devtools-saved-response 'last "path" 'local) "/orders/1"))
-      (let ((entry (car (devtools-saved--store-entries (gethash 'local devtools-saved--responses)))))
-        (should (equal (devtools-saved--response-description entry) "Second"))
+      (let ((entry (car (devtools-saved--store-entries (devtools-saved--store 'response 'local)))))
+        (should (equal (plist-get entry :description) "Second"))
         ;; The URL as written, its calls not made.
-        (should (string-suffix-p "/orders/{{(response last \"id\")}}" (devtools-saved--response-url entry))))
+        (should (string-suffix-p "/orders/{{(response last \"id\")}}" (plist-get entry :url))))
       ;; g: a response of its own.
       (with-current-buffer response
         (save-window-excursion (devtools-http-response-rerun))
@@ -339,7 +529,7 @@ GET /orders/{{(response 9 \"data.id\")}}
       (should (eq (devtools-saved-test--send "## Slow") 'error))
       (should-not (string-match-p "#[0-9]" (with-current-buffer response (devtools-http-response--header-line))))
       (devtools-http-fetch :url (concat base "/fetched"))
-      (should (equal (devtools-saved-test--kept 'local) '(2 1 0))))))
+      (should (equal (devtools-saved-test--kept 'response 'local) '(2 1 0))))))
 
 (defun devtools-saved-test--token ()
   "A cached token, for invalidate-on to drop."
@@ -361,7 +551,7 @@ GET /orders/{{(response 9 \"data.id\")}}
         ;; Only the response shown is kept.
         (should (string-match-p "200 OK .*  #0  resent after 401"
                                 (with-current-buffer response (devtools-http-response--header-line))))
-        (should (equal (devtools-saved-test--kept 'local) '(0)))
+        (should (equal (devtools-saved-test--kept 'response 'local) '(0)))
         (should (equal (devtools-saved-response 'last "ok" 'local) "true"))))))
 
 ;;; Against Postgres (DEVTOOLS_PG_PORT)
@@ -385,9 +575,7 @@ GET /orders/{{(response 9 \"data.id\")}}
                        "Result set #1 in local is NULL at row 0, column e"))
         ;; A failing run keeps nothing.
         (devtools-test--run "select nope from orders")
-        (should (= (devtools-saved--entry-number
-                    (car (devtools-saved--store-entries (gethash 'local devtools-saved--results))))
-                   1)))
+        (should (equal (devtools-saved-test--kept 'result 'local) '(1 0))))
       ;; g runs it again: new numbers.
       (let ((result (devtools-test--run "select id from orders order by id")))
         (with-current-buffer result

@@ -4,12 +4,24 @@
 
 ;; Every response a response buffer shows, and every result set (a
 ;; statement's rows, with its columns) a result buffer shows, is kept
-;; in memory for the Emacs session, numbered per environment from 0:
-;; responses #0, #1... and result sets #0, #1..., each their own count.
-;; Numbers are never reused; the header lines show them.  Each
-;; environment keeps the newest `devtools-saved-responses-max' responses
-;; and `devtools-saved-results-max' result sets; a number dropped, or
-;; cleared with M-x devtools-saved-clear, is no longer found.
+;; on disk, numbered per environment from 0: responses #0, #1... and
+;; result sets #0, #1..., each their own count.  Numbers are never
+;; reused, across sessions too; the header lines show them.
+;;
+;; They live under `devtools-saved-directory', ENV/responses/ and
+;; ENV/results/: an index.eld per directory, with the number, time,
+;; request or query, status or row count and pin of each, and N.eld
+;; with the headers and body, or the columns and rows, read when a call
+;; needs them (the last ones read stay in memory).  Files are written
+;; to a temporary file then renamed, readable by you only.  An index
+;; changed on disk, by another Emacs, is read again before it is used.
+;;
+;; Each environment keeps the newest `devtools-saved-responses-max'
+;; responses and `devtools-saved-results-max' result sets, warning at
+;; 95%; at the limit the oldest one not pinned is dropped.  P in a
+;; response or result buffer, or in M-x devtools-saved-list, pins one:
+;; never dropped, nor cleared by M-x devtools-saved-clear; d in the list
+;; deletes one.
 ;;
 ;; Request templates read them by number, or first, last, previous and
 ;; last-N, in their environment (see `devtools-http-functions'):
@@ -21,8 +33,7 @@
 ;;                                           a name or an index from 0
 ;;
 ;; In Elisp: `devtools-saved-response', `devtools-saved-response-header',
-;; `devtools-saved-response-status' and `devtools-saved-result'.  M-x
-;; devtools-saved-list shows what an environment keeps.
+;; `devtools-saved-response-status' and `devtools-saved-result'.
 
 ;;; Code:
 
@@ -35,125 +46,354 @@
 (declare-function devtools-http-command-profile "devtools-http" ())
 (declare-function devtools-sql-command-profile "devtools-sql" ())
 
-(defcustom devtools-saved-responses-max 100
+(defcustom devtools-saved-directory (locate-user-emacs-file "devtools/saved/")
+  "Directory of the responses and result sets kept, one per environment.
+They may hold tokens and production rows: it is created readable by you
+only.  Deleting it by hand drops them all, and numbers start again."
+  :type 'directory
+  :group 'devtools)
+
+(defcustom devtools-saved-responses-max 10000
   "Responses kept per environment for {{(response ...)}}; nil for no limit.
-The oldest go first; 0 keeps none."
+At the limit, the oldest one not pinned goes; 0 keeps none."
   :type '(choice (const :tag "No limit" nil) natnum)
   :group 'devtools)
 
-(defcustom devtools-saved-results-max 100
+(defcustom devtools-saved-results-max 10000
   "Result sets kept per environment for {{(result ...)}}; nil for no limit.
-The oldest go first; 0 keeps none."
+At the limit, the oldest one not pinned goes; 0 keeps none."
   :type '(choice (const :tag "No limit" nil) natnum)
   :group 'devtools)
 
 (cl-defstruct (devtools-saved--store (:constructor devtools-saved--make-store)
                                      (:copier nil))
-  "What an environment keeps of one kind."
+  "The index of what an environment keeps of one kind, as read."
+  file
+  (stamp nil :documentation "FILE's modification time and size when read or written.")
   (next 0 :documentation "The number the next entry gets.")
-  (entries nil :documentation "Entries kept, newest first."))
+  (entries nil :documentation "Entries, newest first: plists, see `devtools-saved--add'.")
+  (table nil :documentation "ENTRIES by number."))
 
-(cl-defstruct (devtools-saved--entry (:constructor nil) (:copier nil))
-  "A response or result set kept."
-  number time)
+(defvar devtools-saved--stores (make-hash-table :test #'equal)
+  "Indexes read, a `devtools-saved--store' by index file.")
 
-(cl-defstruct (devtools-saved--response (:include devtools-saved--entry)
-                                        (:constructor devtools-saved--make-response)
-                                        (:copier nil))
-  "A response kept: as its response buffer shows it, its body maybe cut."
-  api method url description status headers body binary truncated
-  (json 'unparsed :documentation "The body parsed, `invalid', or `unparsed' yet."))
+(defvar devtools-saved--cache nil
+  "Data files read last, ((FILE . DATA) ...), newest first.")
 
-(cl-defstruct (devtools-saved--result (:include devtools-saved--entry)
-                                      (:constructor devtools-saved--make-result)
-                                      (:copier nil))
-  "A result set kept: the rows fetched, out of TOTAL."
-  connection sql columns rows total)
+(defconst devtools-saved--cache-size 20
+  "How many data files `devtools-saved--cache' keeps.")
 
-(defvar devtools-saved--responses (make-hash-table :test #'eq)
-  "Responses kept, a `devtools-saved--store' per environment.")
+(defvar devtools-saved--warned nil
+  "Warnings given this session, (KIND PROFILE WHAT).")
 
-(defvar devtools-saved--results (make-hash-table :test #'eq)
-  "Result sets kept, a `devtools-saved--store' per environment.")
+;;; Kinds
+
+(defun devtools-saved--kind-name (kind)
+  "Return the name of KIND, `response' or `result', in messages."
+  (if (eq kind 'response) "response" "result set"))
+
+(defun devtools-saved--kind-names (kind count)
+  "Return COUNT entries of KIND as text: 1 response, 2 result sets."
+  (format "%d %s%s" count (devtools-saved--kind-name kind) (if (= count 1) "" "s")))
+
+(defun devtools-saved--max-variable (kind)
+  "Return the option limiting how many entries of KIND are kept."
+  (if (eq kind 'response) 'devtools-saved-responses-max 'devtools-saved-results-max))
+
+(defun devtools-saved--label (kind profile number)
+  "Return \"Response #NUMBER in PROFILE\", or \"Result set ...\" for KIND."
+  (let ((name (devtools-saved--kind-name kind)))
+    (format "%s%s #%d in %s" (upcase (substring name 0 1)) (substring name 1) number profile)))
+
+;;; Files
+
+(defun devtools-saved--directory (kind profile)
+  "Return the directory of the entries of KIND for PROFILE."
+  (file-name-as-directory
+   (expand-file-name (concat (symbol-name profile) (if (eq kind 'response) "/responses" "/results"))
+                     devtools-saved-directory)))
+
+(defun devtools-saved--data-file (kind profile number)
+  "Return the file holding the data of the entry NUMBER of KIND for PROFILE."
+  (expand-file-name (format "%d.eld" number) (devtools-saved--directory kind profile)))
+
+(defun devtools-saved--read-file (file)
+  "Return the form FILE holds, nil if there is no FILE."
+  (when (file-exists-p file)
+    (with-temp-buffer
+      (let ((coding-system-for-read 'utf-8-emacs-unix))
+        (insert-file-contents file))
+      (read (current-buffer)))))
+
+(defun devtools-saved--write-file (file form)
+  "Write FORM to FILE, readable by you only, in its directory made so.
+It goes to a temporary file first, renamed FILE once written."
+  (let ((directory (file-name-directory file)))
+    (with-file-modes #o700
+      (make-directory directory t))
+    (with-file-modes #o600
+      (let ((temp (make-temp-file (expand-file-name ".tmp-" directory))))
+        (unwind-protect
+            (let ((coding-system-for-write 'utf-8-emacs-unix)
+                  (print-length nil)
+                  (print-level nil))
+              (with-temp-buffer
+                (prin1 form (current-buffer))
+                (insert "\n")
+                (write-region nil nil temp nil 'silent))
+              (rename-file temp file t))
+          (when (file-exists-p temp)
+            (delete-file temp)))))))
+
+(defun devtools-saved--stamp (file)
+  "Return the modification time and size of FILE, nil if there is none.
+Its size too, as two writes may share a modification time."
+  (when-let* ((attributes (file-attributes file)))
+    (cons (file-attribute-modification-time attributes) (file-attribute-size attributes))))
+
+(defun devtools-saved--warn (kind profile what text)
+  "Warn with TEXT, once a session for KIND, PROFILE and WHAT."
+  (let ((key (list kind profile what)))
+    (unless (member key devtools-saved--warned)
+      (push key devtools-saved--warned)
+      (display-warning '(devtools saved) text :warning))))
+
+(defun devtools-saved--rebuild (kind profile)
+  "Return the index of KIND for PROFILE made again from its data files.
+For an index damaged: the entries come from their files, unpinned, and
+the next number after the highest there."
+  (let* ((directory (devtools-saved--directory kind profile))
+         (entries (delq nil (mapcar (lambda (file)
+                                      (plist-get (ignore-errors (devtools-saved--read-file file)) :entry))
+                                    (directory-files directory t "\\`[0-9]+\\.eld\\'"))))
+         (entries (sort entries (lambda (a b) (> (plist-get a :number) (plist-get b :number))))))
+    (devtools-saved--warn kind profile 'damaged
+                          (format-message "The index of the %ss kept for %s in %s was damaged; %s found again from their files, unpinned"
+                                          (devtools-saved--kind-name kind) profile
+                                          (abbreviate-file-name directory)
+                                          (devtools-saved--kind-names kind (length entries))))
+    (list :next (if entries (1+ (plist-get (car entries) :number)) 0)
+          :entries (mapcar (lambda (entry) (plist-put entry :pinned nil)) entries))))
+
+(defun devtools-saved--store (kind profile)
+  "Return the index of KIND for PROFILE, read again if its file changed."
+  (let* ((file (expand-file-name "index.eld" (devtools-saved--directory kind profile)))
+         (store (gethash file devtools-saved--stores))
+         (stamp (devtools-saved--stamp file)))
+    (unless (and store (equal (devtools-saved--store-stamp store) stamp))
+      (let ((index (condition-case nil
+                       (devtools-saved--read-file file)
+                     (error (devtools-saved--rebuild kind profile))))
+            (table (make-hash-table)))
+        (dolist (entry (plist-get index :entries))
+          (puthash (plist-get entry :number) entry table))
+        (setq store (devtools-saved--make-store :file file :stamp stamp
+                                                :next (or (plist-get index :next) 0)
+                                                :entries (plist-get index :entries)
+                                                :table table))
+        (puthash file store devtools-saved--stores)))
+    store))
+
+(defun devtools-saved--save (store)
+  "Write the index STORE to its file."
+  (let ((file (devtools-saved--store-file store)))
+    (devtools-saved--write-file file (list :next (devtools-saved--store-next store)
+                                           :entries (devtools-saved--store-entries store)))
+    (setf (devtools-saved--store-stamp store) (devtools-saved--stamp file))))
+
+(defun devtools-saved--remove (store kind profile entry)
+  "Remove ENTRY of KIND for PROFILE from STORE, and delete its data file.
+STORE is not written."
+  (let ((number (plist-get entry :number)))
+    (setf (devtools-saved--store-entries store) (delq entry (devtools-saved--store-entries store)))
+    (remhash number (devtools-saved--store-table store))
+    (let ((file (devtools-saved--data-file kind profile number)))
+      (setq devtools-saved--cache (assoc-delete-all file devtools-saved--cache))
+      (when (file-exists-p file)
+        (delete-file file)))))
+
+(defun devtools-saved--data (kind profile entry)
+  "Return the data of ENTRY of KIND for PROFILE, read from its file.
+That is a plist (:entry :headers :body) for a response, (:entry
+:columns :rows) for a result set; the last ones read are kept in
+memory.  Signal a `user-error' if its file is missing or damaged."
+  (let* ((file (devtools-saved--data-file kind profile (plist-get entry :number)))
+         (cell (assoc file devtools-saved--cache)))
+    (if cell
+        (setq devtools-saved--cache (cons cell (delq cell devtools-saved--cache)))
+      (setq cell (cons file (or (ignore-errors (devtools-saved--read-file file))
+                                (user-error "%s: its file %s is missing or damaged"
+                                            (devtools-saved--label kind profile (plist-get entry :number))
+                                            (abbreviate-file-name file))))
+            devtools-saved--cache (take devtools-saved--cache-size (cons cell devtools-saved--cache))))
+    (cdr cell)))
 
 ;;; Keeping
 
-(defun devtools-saved--add (table profile max make)
-  "Keep a new entry of PROFILE in TABLE, MAX at most; return its number.
-MAKE is called with the number and returns the entry.  Return nil,
-keeping nothing, if MAX is 0."
-  (unless (eql max 0)
-    (let* ((store (or (gethash profile table)
-                      (puthash profile (devtools-saved--make-store) table)))
-           (number (devtools-saved--store-next store)))
-      (cl-incf (devtools-saved--store-next store))
-      (push (funcall make number) (devtools-saved--store-entries store))
-      (when (and max (length> (devtools-saved--store-entries store) max))
-        (setf (devtools-saved--store-entries store) (take max (devtools-saved--store-entries store))))
-      number)))
+(defun devtools-saved--make-room (store kind profile max)
+  "Drop the oldest entries not pinned of STORE until one more fits under MAX.
+Return nil, warning, if the entries left are all pinned."
+  (let ((entries (devtools-saved--store-entries store))
+        (name (devtools-saved--kind-name kind))
+        (variable (devtools-saved--max-variable kind)))
+    (while (and entries (>= (length entries) max)
+                (when-let* ((oldest (seq-find (lambda (entry) (not (plist-get entry :pinned)))
+                                              (reverse entries))))
+                  (devtools-saved--warn
+                   kind profile 'dropped
+                   (format-message "%s keeps %d %ss, the most `%s' allows: the oldest one not pinned is dropped for each new one, #%d first.  Pin those to keep with P in their buffer or in M-x devtools-saved-list"
+                                   profile max name variable (plist-get oldest :number)))
+                  (devtools-saved--remove store kind profile oldest)
+                  (setq entries (devtools-saved--store-entries store)))))
+    (if (< (length entries) max)
+        t
+      (devtools-saved--warn
+       kind profile 'full
+       (format-message "%s keeps %d %ss, all pinned, the most `%s' allows: new ones are not kept.  Unpin or delete some with M-x devtools-saved-list, or raise the limit"
+                       profile max name variable))
+      nil)))
+
+(defun devtools-saved--add (kind profile entry data)
+  "Keep a new entry of KIND for PROFILE; return its number, nil if not kept.
+ENTRY is its index plist, without :number, :time and :pinned; DATA the
+rest of its data file's plist.  Nothing is kept if the limit is 0, or
+every entry kept is pinned."
+  (let ((max (symbol-value (devtools-saved--max-variable kind))))
+    (unless (eql max 0)
+      (let ((store (devtools-saved--store kind profile)))
+        (when (or (null max) (devtools-saved--make-room store kind profile max))
+          (let* ((number (devtools-saved--store-next store))
+                 (entry (append (list :number number :time (float-time)) entry (list :pinned nil))))
+            (devtools-saved--write-file (devtools-saved--data-file kind profile number)
+                                        (append (list :entry entry) data))
+            (setf (devtools-saved--store-next store) (1+ number))
+            (push entry (devtools-saved--store-entries store))
+            (puthash number entry (devtools-saved--store-table store))
+            (devtools-saved--save store)
+            (let ((count (length (devtools-saved--store-entries store))))
+              (when (and max (>= (* 100 count) (* 95 max)))
+                (devtools-saved--warn
+                 kind profile 'near
+                 (format-message "%s keeps %s of at most %d (`%s'); at the limit the oldest one not pinned is dropped for each new one.  M-x devtools-saved-clear drops those not pinned, d in M-x devtools-saved-list one; pinned ones are kept"
+                                 profile (devtools-saved--kind-names kind count) max
+                                 (devtools-saved--max-variable kind)))))
+            number))))))
 
 (defun devtools-saved-add-response (profile reply &rest props)
   "Keep REPLY, the server's reply to http/send, as a response of PROFILE.
 PROPS describe its request: :api (its name) :method :url and
-:description.  Return its number, nil if none is kept."
-  (devtools-saved--add
-   devtools-saved--responses profile devtools-saved-responses-max
-   (lambda (number)
-     (let ((binary (eq (plist-get reply :binary) t)))
-       (devtools-saved--make-response
-        :number number :time (float-time)
-        :api (plist-get props :api) :method (plist-get props :method)
-        :url (plist-get props :url) :description (plist-get props :description)
-        :status (plist-get reply :status)
-        :headers (mapcar (lambda (header) (cons (aref header 0) (aref header 1)))
-                         (plist-get reply :headers))
-        :body (and (not binary) (plist-get reply :body))
-        :binary binary
-        :truncated (eq (plist-get reply :truncated) t))))))
+:description.  A binary body is not kept, its status and headers are.
+Return its number, nil if it is not kept."
+  (let ((binary (eq (plist-get reply :binary) t)))
+    (devtools-saved--add
+     'response profile
+     (list :api (plist-get props :api) :method (plist-get props :method)
+           :url (plist-get props :url) :description (plist-get props :description)
+           :status (plist-get reply :status) :size (plist-get reply :size)
+           :binary binary :truncated (eq (plist-get reply :truncated) t))
+     (list :headers (mapcar (lambda (header) (cons (aref header 0) (aref header 1)))
+                            (plist-get reply :headers))
+           :body (and (not binary) (plist-get reply :body))))))
 
 (defun devtools-saved-add-results (profile connection sql response)
   "Keep the result sets of RESPONSE, a reply to query/execute, for PROFILE.
 CONNECTION is the connection's name, SQL the query that ran.  Only sets
-with columns are kept, a SELECT's, not an UPDATE's.  Return RESPONSE
-with the number of each set kept as its :saved, in a copy."
-  (let ((sets (mapcar (lambda (set)
-                        (if-let* (((plist-get set :columns))
-                                  (number (devtools-saved--add
-                                           devtools-saved--results profile devtools-saved-results-max
-                                           (lambda (number)
-                                             (devtools-saved--make-result
-                                              :number number :time (float-time)
-                                              :connection connection :sql sql
-                                              :columns (mapcar (lambda (column) (plist-get column :name))
-                                                               (plist-get set :columns))
-                                              :rows (plist-get set :rows)
-                                              :total (plist-get set :totalRows))))))
-                            (plist-put (copy-sequence set) :saved number)
-                          set))
-                      (plist-get response :results))))
+with columns are kept, a SELECT's, not an UPDATE's, with the rows
+fetched.  Return RESPONSE with the number of each set kept as its
+:saved, in a copy."
+  (let* ((summary (truncate-string-to-width
+                   (replace-regexp-in-string "[ \t\n]+" " " (string-trim sql)) 200 nil nil "…"))
+         (sets (mapcar (lambda (set)
+                         (if-let* (((plist-get set :columns))
+                                   (number (devtools-saved--add
+                                            'result profile
+                                            (list :connection connection :sql summary
+                                                  :rows (length (plist-get set :rows))
+                                                  :total (plist-get set :totalRows))
+                                            (list :columns (mapcar (lambda (column) (plist-get column :name))
+                                                                   (plist-get set :columns))
+                                                  :rows (plist-get set :rows)))))
+                             (plist-put (copy-sequence set) :saved number)
+                           set))
+                       (plist-get response :results))))
     (plist-put (copy-sequence response) :results (vconcat sets))))
 
+;;; Pinning and deleting
+
+(defun devtools-saved--entry (kind profile number)
+  "Return the index of KIND for PROFILE and its entry NUMBER, as (STORE . ENTRY).
+Signal a `user-error' if it is no longer kept."
+  (let ((store (devtools-saved--store kind profile)))
+    (cons store (or (gethash number (devtools-saved--store-table store))
+                    (user-error "%s is no longer kept" (devtools-saved--label kind profile number))))))
+
+(defun devtools-saved-pinned-p (kind profile number)
+  "Return non-nil if the entry NUMBER of KIND for PROFILE is pinned.
+KIND is `response' or `result'.  For header lines: the index as last
+read, not the file."
+  (when-let* ((store (gethash (expand-file-name "index.eld" (devtools-saved--directory kind profile))
+                              devtools-saved--stores))
+              (entry (gethash number (devtools-saved--store-table store))))
+    (plist-get entry :pinned)))
+
+(defun devtools-saved-number-text (kind profile number)
+  "Return the entry NUMBER of KIND for PROFILE as header lines show it.
+That is #NUMBER, and pinned if it is."
+  (concat (format "#%d" number)
+          (and (devtools-saved-pinned-p kind profile number)
+               (propertize " pinned" 'face 'bold))))
+
+(defun devtools-saved-toggle-pin (kind profile number)
+  "Pin the entry NUMBER of KIND for PROFILE, or unpin it; return non-nil if pinned.
+KIND is `response' or `result'.  A pinned entry is kept until deleted:
+the limit never drops it, nor does `devtools-saved-clear'."
+  (pcase-let* ((`(,store . ,entry) (devtools-saved--entry kind profile number))
+               (pinned (not (plist-get entry :pinned))))
+    (setf (plist-get entry :pinned) pinned)
+    (devtools-saved--save store)
+    (force-mode-line-update t)
+    (message "%s %s" (devtools-saved--label kind profile number)
+             (if pinned "pinned: kept until deleted" "unpinned"))
+    pinned))
+
+(defun devtools-saved-delete (kind profile number)
+  "Delete the entry NUMBER of KIND for PROFILE, pinned or not, and its file."
+  (pcase-let ((`(,store . ,entry) (devtools-saved--entry kind profile number)))
+    (devtools-saved--remove store kind profile entry)
+    (devtools-saved--save store)
+    (force-mode-line-update t)))
+
+(defun devtools-saved--profiles ()
+  "Return the environments with a directory in `devtools-saved-directory'."
+  (when (file-directory-p devtools-saved-directory)
+    (mapcar #'intern
+            (seq-filter (lambda (name) (file-directory-p (expand-file-name name devtools-saved-directory)))
+                        (directory-files devtools-saved-directory nil "\\`[^.]")))))
+
 (defun devtools-saved-clear (&optional all)
-  "Drop the responses and result sets kept for the environment.
+  "Drop the responses and result sets kept for the environment, but pinned ones.
 With ALL (interactively, a prefix argument), those of every
 environment.  Numbers go on from where they were."
   (interactive "P")
-  (let ((profiles (if all
-                      (seq-uniq (append (hash-table-keys devtools-saved--responses)
-                                        (hash-table-keys devtools-saved--results)))
-                    (list (devtools-saved--profile nil))))
-        (responses 0)
-        (results 0))
+  (let ((profiles (if all (devtools-saved--profiles) (list (devtools-saved--profile nil))))
+        (dropped (list (cons 'response 0) (cons 'result 0)))
+        (pinned 0))
     (dolist (profile profiles)
-      (when-let* ((store (gethash profile devtools-saved--responses)))
-        (cl-incf responses (length (devtools-saved--store-entries store)))
-        (setf (devtools-saved--store-entries store) nil))
-      (when-let* ((store (gethash profile devtools-saved--results)))
-        (cl-incf results (length (devtools-saved--store-entries store)))
-        (setf (devtools-saved--store-entries store) nil)))
-    (message "Dropped %d response%s and %d result set%s%s"
-             responses (if (= responses 1) "" "s") results (if (= results 1) "" "s")
-             (if all "" (format " of %s" (car profiles))))))
+      (dolist (kind '(response result))
+        (let ((store (devtools-saved--store kind profile)))
+          (dolist (entry (devtools-saved--store-entries store))
+            (if (plist-get entry :pinned)
+                (cl-incf pinned)
+              (devtools-saved--remove store kind profile entry)
+              (cl-incf (alist-get kind dropped))))
+          (when (file-exists-p (devtools-saved--store-file store))
+            (devtools-saved--save store)))))
+    (force-mode-line-update t)
+    (message "Dropped %s and %s%s%s"
+             (devtools-saved--kind-names 'response (alist-get 'response dropped))
+             (devtools-saved--kind-names 'result (alist-get 'result dropped))
+             (if all "" (format " of %s" (car profiles)))
+             (if (> pinned 0) (format "; %d pinned kept" pinned) ""))))
 
 ;;; Finding
 
@@ -170,8 +410,8 @@ Without PROFILE, that of the request whose calls are being made (see
 (defun devtools-saved--which (which kind)
   "Return WHICH as (number N), (back K), K entries before the last, or first.
 WHICH is a number from 0, or a string of one (\"3\" or \"#3\"), or
-first, last, previous or last-N, symbols or strings.  KIND names what is
-looked for, for errors."
+first, last, previous or last-N, symbols or strings.  KIND is
+`response' or `result', for errors."
   (let ((text (downcase (string-trim (format "%s" which)))))
     (or (cond ((natnump which) (list 'number which))
               ((not (or (stringp which) (and which (symbolp which)))) nil)
@@ -183,41 +423,36 @@ looked for, for errors."
               ((string-match "\\`last-\\([0-9]+\\)\\'" text)
                (list 'back (string-to-number (match-string 1 text)))))
         (user-error "Which %s: %S is not a number from 0, nor first, last, previous or last-N"
-                    kind which))))
+                    (devtools-saved--kind-name kind) which))))
 
 (defun devtools-saved--range (entries)
   "Return the numbers of ENTRIES, newest first, as text: (#0–#5)."
-  (let ((newest (devtools-saved--entry-number (car entries)))
-        (oldest (devtools-saved--entry-number (car (last entries)))))
+  (let ((newest (plist-get (car entries) :number))
+        (oldest (plist-get (car (last entries)) :number)))
     (if (= newest oldest) (format "(#%d)" newest) (format "(#%d–#%d)" oldest newest))))
 
-(defun devtools-saved--find (table kind which profile)
-  "Return the entry WHICH of PROFILE in TABLE, see `devtools-saved--which'.
-KIND names what is looked for, for errors: signal a `user-error' naming
-what is kept if there is no such entry."
-  (let* ((store (gethash profile table))
-         (entries (and store (devtools-saved--store-entries store)))
+(defun devtools-saved--find (kind which profile)
+  "Return the entry WHICH of KIND for PROFILE, see `devtools-saved--which'.
+Signal a `user-error' naming what is kept if there is no such entry."
+  (let* ((store (devtools-saved--store kind profile))
+         (entries (devtools-saved--store-entries store))
          (place (devtools-saved--which which kind)))
     (or (pcase place
           ('first (car (last entries)))
           (`(back ,count) (nth count entries))
-          (`(number ,number) (seq-find (lambda (entry) (= (devtools-saved--entry-number entry) number))
-                                       entries)))
-        (let ((label (if (eq (car-safe place) 'number) (format "#%d" (cadr place)) (format "%s" which))))
-          (cond (entries (user-error "No %s %s in %s %s" kind label profile (devtools-saved--range entries)))
-                ((and store (> (devtools-saved--store-next store) 0))
-                 (user-error "No %s %s in %s: none is kept now" kind label profile))
-                (t (user-error "No %s %s in %s: none yet" kind label profile)))))))
+          (`(number ,number) (gethash number (devtools-saved--store-table store))))
+        (let ((name (devtools-saved--kind-name kind))
+              (label (if (eq (car-safe place) 'number) (format "#%d" (cadr place)) (format "%s" which))))
+          (cond (entries (user-error "No %s %s in %s %s" name label profile (devtools-saved--range entries)))
+                ((> (devtools-saved--store-next store) 0)
+                 (user-error "No %s %s in %s: none is kept now" name label profile))
+                (t (user-error "No %s %s in %s: none yet" name label profile)))))))
 
 (defun devtools-saved--names (names)
   "Return NAMES joined by commas, the first 10 only."
   (concat (string-join (take 10 names) ", ") (if (length> names 10) "…" "")))
 
 ;;; Responses
-
-(defun devtools-saved--label (entry kind profile)
-  "Return \"KIND #N in PROFILE\", N being ENTRY's number."
-  (format "%s #%d in %s" kind (devtools-saved--entry-number entry) profile))
 
 (defun devtools-saved--path (path)
   "Return PATH as a list of segments, strings or numbers.
@@ -229,18 +464,19 @@ segments, taken as they are (for a key holding a dot)."
         ((proper-list-p path) path)
         (t (user-error "A path is a dotted string or a list, not %S" path))))
 
-(defun devtools-saved--json (entry label)
-  "Return ENTRY's body parsed as JSON, parsing it the first time.
+(defun devtools-saved--json (entry data label)
+  "Return the body in DATA, of ENTRY, parsed as JSON, parsing it once.
 LABEL names ENTRY, for errors: signal a `user-error' if it is not JSON."
-  (let ((json (devtools-saved--response-json entry)))
-    (when (eq json 'unparsed)
+  (let ((json (plist-get data :json)))
+    (unless json
       (setq json (condition-case nil
-                     (json-parse-string (devtools-saved--response-body entry)
+                     (json-parse-string (plist-get data :body)
                                         :null-object :null :false-object :false)
                    (json-error 'invalid)))
-      (setf (devtools-saved--response-json entry) json))
+      ;; DATA stays in `devtools-saved--cache': parsed once.
+      (plist-put data :json json))
     (if (eq json 'invalid)
-        (if (devtools-saved--response-truncated entry)
+        (if (plist-get entry :truncated)
             (user-error "%s is not JSON (its body was cut, see `devtools-http-max-body-size'), so it has no fields"
                         label)
           (user-error "%s is not JSON, so it has no fields" label))
@@ -296,10 +532,10 @@ there is where a segment is not found."
         (push (format "%s" segment) done)))))
 
 (defun devtools-saved--response (which profile)
-  "Return the response WHICH of PROFILE and its label, as (ENTRY . LABEL)."
+  "Return the response WHICH of PROFILE, as (ENTRY LABEL PROFILE)."
   (let* ((profile (devtools-saved--profile profile))
-         (entry (devtools-saved--find devtools-saved--responses "response" which profile)))
-    (cons entry (devtools-saved--label entry "Response" profile))))
+         (entry (devtools-saved--find 'response which profile)))
+    (list entry (devtools-saved--label 'response profile (plist-get entry :number)) profile)))
 
 (defun devtools-saved-response (which &optional path profile)
   "Return the body of the response WHICH kept for PROFILE, or a field of it.
@@ -315,13 +551,15 @@ string is returned as it is, anything else as JSON: a number, true,
 false, null, an object or an array, compact.  Signal a `user-error'
 saying what is kept, or what there is, if WHICH, a segment of PATH or
 a JSON body is missing, or the body is binary."
-  (pcase-let* ((`(,entry . ,label) (devtools-saved--response which profile))
+  (pcase-let* ((`(,entry ,label ,profile) (devtools-saved--response which profile))
                (segments (devtools-saved--path path)))
-    (when (devtools-saved--response-binary entry)
-      (user-error "%s has a binary body" label))
-    (if segments
-        (devtools-saved--json-text (devtools-saved--walk (devtools-saved--json entry label) segments label))
-      (devtools-saved--response-body entry))))
+    (when (plist-get entry :binary)
+      (user-error "%s has a binary body, not kept" label))
+    (let ((data (devtools-saved--data 'response profile entry)))
+      (if segments
+          (devtools-saved--json-text
+           (devtools-saved--walk (devtools-saved--json entry data label) segments label))
+        (plist-get data :body)))))
 
 (defun devtools-saved--response-function (which &rest path)
   "Return the body of the response WHICH, or the value at PATH in it.
@@ -336,16 +574,17 @@ are the segments as they are; see `devtools-saved-response'."
 NAME ignores case; the first of several is returned.  See
 `devtools-saved-response' for WHICH and PROFILE; signal a `user-error'
 naming the headers it has if it has no NAME."
-  (pcase-let ((`(,entry . ,label) (devtools-saved--response which profile))
-              (name (format "%s" name)))
-    (or (cdr (assoc-string name (devtools-saved--response-headers entry) t))
+  (pcase-let* ((`(,entry ,label ,profile) (devtools-saved--response which profile))
+               (headers (plist-get (devtools-saved--data 'response profile entry) :headers))
+               (name (format "%s" name)))
+    (or (cdr (assoc-string name headers t))
         (user-error "%s has no header %s; it has %s" label name
-                    (devtools-saved--names (mapcar #'car (devtools-saved--response-headers entry)))))))
+                    (devtools-saved--names (mapcar #'car headers))))))
 
 (defun devtools-saved-response-status (which &optional profile)
   "Return the status of the response WHICH kept for PROFILE, a number.
 See `devtools-saved-response' for WHICH and PROFILE."
-  (devtools-saved--response-status (car (devtools-saved--response which profile))))
+  (plist-get (car (devtools-saved--response which profile)) :status))
 
 ;;; Result sets
 
@@ -357,12 +596,11 @@ WHAT and LABEL name it, for errors."
          (string-to-number value))
         (t (user-error "%s: the %s is a number from 0, not %S" label what value))))
 
-(defun devtools-saved--column (entry column label)
-  "Return the index of COLUMN in the result set ENTRY.
+(defun devtools-saved--column (columns column label)
+  "Return the index of COLUMN among COLUMNS, the names of a result set.
 COLUMN is a name, compared exactly then ignoring case, or an index from
-0, a number or a string of digits.  LABEL names ENTRY, for errors."
-  (let* ((columns (devtools-saved--result-columns entry))
-         (name (and (or (stringp column) (and column (symbolp column))) (format "%s" column)))
+0, a number or a string of digits.  LABEL names the set, for errors."
+  (let* ((name (and (or (stringp column) (and column (symbolp column))) (format "%s" column)))
          (index (cond (name (or (seq-position columns name)
                                 (seq-position columns name #'string-equal-ignore-case)
                                 (and (string-match-p "\\`[0-9]+\\'" name) (string-to-number name))))
@@ -384,74 +622,113 @@ value is text, as Postgres sends it.  Signal a `user-error' saying what
 is kept, or what there is, if WHICH, ROW or COLUMN is missing, or the
 value is NULL."
   (let* ((profile (devtools-saved--profile profile))
-         (entry (devtools-saved--find devtools-saved--results "result set" which profile))
-         (label (devtools-saved--label entry "Result set" profile))
-         (rows (devtools-saved--result-rows entry))
-         (count (length rows))
+         (entry (devtools-saved--find 'result which profile))
+         (label (devtools-saved--label 'result profile (plist-get entry :number)))
          (row (devtools-saved--index (or row 0) "row" label))
-         (index (devtools-saved--column entry (or column 0) label)))
+         (count (plist-get entry :rows)))
     (when (>= row count)
       (user-error "%s has no row %d: %s%s" label row
                   (pcase count
                     (0 "it has no rows")
                     (1 "it has 1 row, row 0")
                     (_ (format "it has %d rows, 0 to %d" count (1- count))))
-                  (let ((total (devtools-saved--result-total entry)))
+                  (let ((total (plist-get entry :total)))
                     (if (and total (> total count)) (format " fetched, of %d" total) ""))))
-    (or (elt (elt rows row) index)
-        (user-error "%s is NULL at row %d, column %s" label row
-                    (nth index (devtools-saved--result-columns entry))))))
+    (let* ((data (devtools-saved--data 'result profile entry))
+           (columns (plist-get data :columns))
+           (index (devtools-saved--column columns (or column 0) label)))
+      (or (elt (elt (plist-get data :rows) row) index)
+          (user-error "%s is NULL at row %d, column %s" label row (nth index columns))))))
 
 ;;; Listing
 
+(defvar-local devtools-saved-list--profile nil
+  "The environment whose responses and result sets this list shows.")
+
 (defun devtools-saved--list-insert (profile)
-  "Insert what PROFILE keeps, newest first."
-  (let ((responses (when-let* ((store (gethash profile devtools-saved--responses)))
-                     (devtools-saved--store-entries store)))
-        (results (when-let* ((store (gethash profile devtools-saved--results)))
-                   (devtools-saved--store-entries store)))
-        (time (lambda (entry) (format-time-string "%T" (devtools-saved--entry-time entry)))))
-    (insert (propertize "Responses" 'font-lock-face 'bold) "\n")
-    (unless responses (insert (propertize "  none\n" 'font-lock-face 'shadow)))
-    (dolist (entry responses)
-      (insert (format "  #%-4d %s  %d  %s %s/%s %s%s\n"
-                      (devtools-saved--entry-number entry) (funcall time entry)
-                      (devtools-saved--response-status entry)
-                      (devtools-saved--response-method entry)
-                      profile (devtools-saved--response-api entry)
-                      (devtools-saved--response-url entry)
-                      (if-let* ((description (devtools-saved--response-description entry)))
-                          (propertize (concat "  " description) 'font-lock-face 'shadow)
-                        ""))))
-    (insert "\n" (propertize "Result sets" 'font-lock-face 'bold) "\n")
-    (unless results (insert (propertize "  none\n" 'font-lock-face 'shadow)))
-    (dolist (entry results)
-      (let ((count (length (devtools-saved--result-rows entry))))
-        (insert (format "  #%-4d %s  %s/%s  %d row%s  %s\n"
-                        (devtools-saved--entry-number entry) (funcall time entry)
-                        profile (devtools-saved--result-connection entry)
-                        count (if (= count 1) "" "s")
-                        (propertize (truncate-string-to-width
-                                     (replace-regexp-in-string
-                                      "[ \t\n]+" " " (string-trim (or (devtools-saved--result-sql entry) "")))
-                                     60 nil nil "…")
-                                    'font-lock-face 'shadow)))))))
+  "Insert what PROFILE keeps, newest first, each line knowing its entry."
+  (dolist (kind '(response result))
+    (let ((entries (devtools-saved--store-entries (devtools-saved--store kind profile))))
+      (unless (eq kind 'response) (insert "\n"))
+      (insert (propertize (if (eq kind 'response) "Responses" "Result sets") 'font-lock-face 'bold) "\n")
+      (unless entries (insert (propertize "  none\n" 'font-lock-face 'shadow)))
+      (dolist (entry entries)
+        (insert
+         (propertize
+          (concat
+           (format "  #%-5d %-6s  %s  " (plist-get entry :number)
+                   (if (plist-get entry :pinned) "pinned" "")
+                   (format-time-string "%F %T" (plist-get entry :time)))
+           (if (eq kind 'response)
+               (concat (format "%d  %s %s/%s %s" (plist-get entry :status) (plist-get entry :method)
+                               profile (plist-get entry :api) (plist-get entry :url))
+                       (if-let* ((description (plist-get entry :description)))
+                           (propertize (concat "  " description) 'font-lock-face 'shadow)
+                         ""))
+             (concat (format "%s/%s  %d row%s  " profile (plist-get entry :connection)
+                             (plist-get entry :rows) (if (= (plist-get entry :rows) 1) "" "s"))
+                     (propertize (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…")
+                                 'font-lock-face 'shadow)))
+           "\n")
+          'devtools-saved-entry (cons kind (plist-get entry :number))))))))
+
+(defun devtools-saved-list--refresh (&rest _)
+  "Show again what the environment keeps, staying on the same line."
+  (let ((inhibit-read-only t)
+        (line (line-number-at-pos)))
+    (erase-buffer)
+    (devtools-saved--list-insert devtools-saved-list--profile)
+    (goto-char (point-min))
+    (forward-line (1- line))))
+
+(defun devtools-saved-list--entry ()
+  "Return the entry of the line at point, (KIND . NUMBER)."
+  (or (get-text-property (line-beginning-position) 'devtools-saved-entry)
+      (user-error "No response or result set on this line")))
+
+(defun devtools-saved-list-toggle-pin ()
+  "Pin the response or result set at point, or unpin it."
+  (interactive)
+  (pcase-let ((`(,kind . ,number) (devtools-saved-list--entry)))
+    (devtools-saved-toggle-pin kind devtools-saved-list--profile number)
+    (devtools-saved-list--refresh)))
+
+(defun devtools-saved-list-delete ()
+  "Delete the response or result set at point, asking first if it is pinned."
+  (interactive)
+  (pcase-let* ((`(,kind . ,number) (devtools-saved-list--entry))
+               (profile devtools-saved-list--profile)
+               (label (devtools-saved--label kind profile number)))
+    (when (or (not (devtools-saved-pinned-p kind profile number))
+              (y-or-n-p (format "%s is pinned; delete it? " label)))
+      (devtools-saved-delete kind profile number)
+      (devtools-saved-list--refresh)
+      (message "Deleted %s" label))))
+
+(defvar-keymap devtools-saved-list-mode-map
+  :parent special-mode-map
+  "n" #'next-line
+  "p" #'previous-line
+  "P" #'devtools-saved-list-toggle-pin
+  "d" #'devtools-saved-list-delete)
+
+(define-derived-mode devtools-saved-list-mode special-mode "Devtools Saved"
+  "The responses and result sets an environment keeps, newest first.
+\\{devtools-saved-list-mode-map}"
+  (setq-local revert-buffer-function #'devtools-saved-list--refresh))
 
 (defun devtools-saved-list (&optional profile)
   "Show the responses and result sets kept for PROFILE, newest first.
 Interactively, the command's environment (see
-`devtools-http-command-profile'); g there refreshes."
+`devtools-http-command-profile').  There, P pins or unpins the one at
+point, d deletes it and g refreshes."
   (interactive)
   (let ((profile (devtools-saved--profile profile)))
     (with-current-buffer (get-buffer-create (format "*Saved: %s*" profile))
-      (special-mode)
-      (setq-local revert-buffer-function
-                  (lambda (&rest _)
-                    (let ((inhibit-read-only t))
-                      (erase-buffer)
-                      (devtools-saved--list-insert profile)
-                      (goto-char (point-min)))))
-      (revert-buffer)
+      (devtools-saved-list-mode)
+      (setq devtools-saved-list--profile profile)
+      (devtools-saved-list--refresh)
+      (goto-char (point-min))
       (pop-to-buffer (current-buffer)))))
 
 (provide 'devtools-saved)

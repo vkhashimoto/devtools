@@ -255,6 +255,7 @@ In a response buffer (`devtools-http-response-mode`):
 | `h`   | Show or hide the headers                                            |
 | `w`   | Copy the JSON value at point (see below), else the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
 | `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
+| `P`   | Pin or unpin the response, kept until deleted (see [Saved responses](#saved-responses)) |
 | `q`   | Quit                                                                |
 
 `RET` follows the block through the edits made since while its file stays open;
@@ -447,13 +448,15 @@ functions file you trust.
 ## Saved responses
 
 Every response a response buffer shows (`C-c C-c`, `C-c C-t`, `g`, the
-history's `r`, the last one of a `#@@ resend`) is kept for the Emacs session,
-**numbered per environment from 0**: `#0` is the first response in staging,
-`#1` the next, and the header line shows it (`200 OK  12 ms  1.2 kB  #3`).
-So is every result set a result buffer shows, numbered apart, from `#0` too
-(see [Postgres](postgres.md#the-result-buffer)).  Numbers are never reused.
-Any status is kept; a request ending without a response (network error,
-timeout, cancelled) keeps nothing, nor do `devtools-http-fetch` calls.
+history's `r`, the last one of a `#@@ resend`) is kept on disk, from one Emacs
+session to the next, **numbered per environment from 0**: `#0` is the first
+response in staging, `#1` the next, and the header line shows it
+(`200 OK  12 ms  1.2 kB  #3`).  So is every result set a result buffer shows,
+numbered apart, from `#0` too (see [Postgres](postgres.md#the-result-buffer)).
+Numbers are never reused, even after clearing or deleting.  Any status is
+kept; a request ending without a response (network error, timeout,
+cancelled) keeps nothing, nor do `devtools-http-fetch` calls.  A binary body
+is not kept, its status and headers are.
 
 Requests read them, in their own environment:
 
@@ -484,15 +487,43 @@ Content-Type: application/json
   or column out of range, a NULL: nothing is sent, and the minibuffer says what
   there is: `No response #7 in staging (#0–#5)`, `Response #5 in staging has no
   data.id: data has the keys items, total`.
-- Each environment keeps its newest `devtools-saved-responses-max` responses
-  and `devtools-saved-results-max` result sets (100 each, in memory; nil for no
-  limit, 0 for none); a number dropped is no longer found.  `M-x
-  devtools-saved-list` shows what the environment keeps, `M-x
-  devtools-saved-clear` drops it (`C-u`: every environment's); numbers go on.
 - In Elisp, anywhere: `(devtools-saved-response N PATH PROFILE)`, PATH dotted
   or a list of segments, `devtools-saved-response-header`,
   `devtools-saved-response-status` and `(devtools-saved-result N ROW COLUMN
   PROFILE)`; without PROFILE, the request's environment, else the command's.
+
+**Pinning.**  `P` in a response buffer, or in a result buffer on the result at
+point, pins it: the header line says `#3 pinned`, and it is kept until you
+delete it.  `P` again unpins it.
+
+**How many.**  Each environment keeps its newest `devtools-saved-responses-max`
+responses and `devtools-saved-results-max` result sets (10,000 each; nil for
+no limit, 0 for none), pinned ones included.  At 95% a warning says so, once
+a session; at the limit the oldest one not pinned is dropped for each new
+one, with a warning the first time; if all are pinned, new ones are not kept,
+and a warning says that too.  A number dropped is no longer found.
+
+`M-x devtools-saved-clear` drops what the environment keeps but the pinned
+ones (`C-u`: every environment's).  `M-x devtools-saved-list` lists them,
+newest first, pinned ones marked:
+
+| Key   | Action                                                    |
+|-------|-----------------------------------------------------------|
+| `n` / `p` | Next / previous line                                  |
+| `P`   | Pin or unpin the one at point                             |
+| `d`   | Delete it, asking first if it is pinned                   |
+| `g`   | Refresh                                                   |
+
+**On disk.**  `devtools-saved-directory` (`devtools/saved/` in your Emacs
+directory) has a directory per environment, `responses/` and `results/` in
+it: an `index.eld` (number, time, request or query, status or row count, pin)
+read when needed, and one file per response (headers and body) or result set
+(columns and rows fetched), read when a call needs it.  They may hold tokens
+and production rows, so the directories are created readable by you only, as
+are the files.  Files are written whole (a temporary file renamed); an index
+another Emacs changed is read again before it is used or written, but two
+Emacs adding at the same instant may still lose one entry.  To drop
+everything by hand, delete the directory (numbers then start again from 0).
 
 ## History of requests
 

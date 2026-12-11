@@ -58,7 +58,9 @@
   `response`, `response-header`, `response-status`, `result`).
 - `devtools-saved-responses-max`, `devtools-saved-results-max`: responses and
   result sets kept per environment for `{{(response …)}}` and `{{(result …)}}`
-  (100 each; nil: no limit).
+  (10,000 each, pinned ones included; nil: no limit).
+- `devtools-saved-directory`: where they are kept (`devtools/saved/` in your
+  Emacs directory), readable by you only.
 - `devtools-http-history-file`, `devtools-http-history-size`: where the history
   of requests is saved (`devtools/http-history.eld`, next to the history of
   queries) and how many entries it keeps.

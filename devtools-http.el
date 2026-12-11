@@ -27,7 +27,8 @@
 ;;
 ;; C-c C-c sends the request of the block at point through devtools-server
 ;; and shows the response in a response buffer, see
-;; `devtools-http-response-mode'; C-c C-k cancels it.
+;; `devtools-http-response-mode'; C-c C-k cancels it.  M-n and M-p move
+;; to the next and previous request.
 ;;
 ;; Parameters, {{name}}, work as in query files (see
 ;; devtools-sql-parameters.el): #@ name = value or @name = value lines
@@ -315,6 +316,38 @@ Signal a `user-error' if point is in no block, or in one without #!."
     (`(,start ,end) (list start end))
     (`(,_) (user-error "This ## block has no #! line ending it"))
     (_ (user-error "Not in a request block: a request goes between a ## line and a #! line"))))
+
+(defun devtools-http--request-section (pos)
+  "Return the block at POS as a section, see `devtools-sql--section-start'.
+Moving stops at its ## line, even without its #! line; outside blocks,
+the line at POS is a section it does not stop at."
+  (save-excursion
+    (goto-char pos)
+    (let ((line-end (line-end-position)))
+      (pcase (devtools-http--block-at pos)
+        (`(,start . ,rest)
+         (goto-char start)
+         (skip-chars-forward " \t")
+         (cons (point) (cons (or (car rest) line-end) t)))
+        (_ (forward-line 0)
+           (skip-chars-forward " \t")
+           (cons (point) (cons line-end nil)))))))
+
+(defun devtools-http-next-request (&optional count)
+  "Move to the ## line of the next request, or COUNT requests on.
+A request is a ## ... #! block, see `devtools-http--block-at'; one
+whose #! is missing counts too.  The lines outside blocks are skipped.
+With a negative COUNT, move back.  With fewer requests that way, point
+stays."
+  (interactive "^p")
+  (devtools-sql--move-by-sections #'devtools-http--request-section (or count 1) "request"))
+
+(defun devtools-http-previous-request (&optional count)
+  "Move to the ## line of the request at point, or COUNT requests back.
+With point at the start of that ## or before it, of the request above.
+See `devtools-http-next-request'."
+  (interactive "^p")
+  (devtools-http-next-request (- (or count 1))))
 
 ;;; Parameters and settings
 
@@ -1693,7 +1726,9 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-c" #'devtools-http-send
   "C-c C-k" #'devtools-http-cancel
   "C-c C-t" #'devtools-http-send-with-timeout
-  "C-c C-u" #'devtools-http-parameters-clear)
+  "C-c C-u" #'devtools-http-parameters-clear
+  "M-n" #'devtools-http-next-request
+  "M-p" #'devtools-http-previous-request)
 
 (define-minor-mode devtools-http-request-mode
   "Send the requests of a devtools request file into a response buffer.

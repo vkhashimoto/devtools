@@ -22,9 +22,9 @@
 ;; exports all of its rows to a file, see devtools-sql-export.el;
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
-;; describes the table at point, see devtools-sql-table.el.  M-f, M-b,
-;; M-d and M-DEL take a run of * as a word, see
-;; `devtools-sql-forward-word'.
+;; describes the table at point, see devtools-sql-table.el; M-n and M-p
+;; move to the next and previous query.  M-f, M-b, M-d and M-DEL take a
+;; run of * as a word, see `devtools-sql-forward-word'.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
 ;; query runs, see devtools-sql-parameters.el.
 ;;
@@ -1302,6 +1302,79 @@ a --# line is one query, never split."
         (list start end)
       (devtools-sql--statement-bounds start end pos))))
 
+;;; Moving between queries
+
+(defun devtools-sql--section-start (section-function pos forward)
+  "Return the start of the first section after POS, or before it unless FORWARD.
+SECTION-FUNCTION returns the section at a position: (START END . STOP),
+START being its first non-blank character, END its end, and STOP
+non-nil if moving stops there; or nil, on blank lines.  Nil if there is
+no section that way.  Backward, the section at POS is the one before it
+when it starts before POS."
+  (save-excursion
+    (goto-char pos)
+    (let (found done)
+      (while (not (or found done))
+        (pcase-let ((`(,start ,end . ,stop) (funcall section-function (point))))
+          (cond ((and stop (if forward (> start pos) (< start pos)))
+                 (setq found start))
+                (forward
+                 (goto-char (max (1+ (point)) (or end 0)))
+                 (skip-chars-forward " \t\n")
+                 (setq done (eobp)))
+                ((bobp) (setq done t))
+                (t
+                 (goto-char (1- (min (point) (or start (point)))))
+                 (skip-chars-backward " \t\n")))))
+      found)))
+
+(defun devtools-sql--move-by-sections (section-function count thing)
+  "Move to the start of the COUNTth section after point, before it if negative.
+SECTION-FUNCTION says what a section is, see
+`devtools-sql--section-start'.  With fewer than COUNT sections that
+way, stay and say there is no next or previous THING."
+  (let ((pos (point)))
+    (dotimes (_ (abs count))
+      (setq pos (or (devtools-sql--section-start section-function pos (> count 0))
+                    (user-error "No %s %s" (if (> count 0) "next" "previous") thing))))
+    (goto-char pos)))
+
+(defun devtools-sql--query-section (pos)
+  "Return the query at POS as a section, see `devtools-sql--section-start'.
+That is what `devtools-sql--query-bounds-at' returns.  Moving stops at
+the queries that do something when run: those holding SQL, or a
+parameter line to bind.  Those of comments or --@@ lines only are
+skipped."
+  (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at pos)))
+    (save-excursion
+      (goto-char start)
+      (skip-chars-forward " \t\n" end)
+      (when (< (point) end)
+        (let ((start (point))
+              (stop (progn (forward-comment (buffer-size)) (< (point) end))))
+          (goto-char start)
+          (while (and (not stop) (< (point) end))
+            (setq stop (and (devtools-sql--set-lines (point) (line-end-position)) t))
+            (forward-line 1))
+          (cons start (cons end stop)))))))
+
+(defun devtools-sql-next-query (&optional count)
+  "Move to the start of the next query, or COUNT queries on.
+A query is what \\<devtools-sql-query-mode-map>\\[devtools-sql-run] runs there, see
+`devtools-sql--query-bounds-at'.  Point goes to its first line, its
+--# line if it has one, at its first non-blank character.  Queries of
+comments only are skipped, not those of parameter lines.  With a
+negative COUNT, move back.  With fewer queries that way, point stays."
+  (interactive "^p")
+  (devtools-sql--move-by-sections #'devtools-sql--query-section (or count 1) "query"))
+
+(defun devtools-sql-previous-query (&optional count)
+  "Move to the start of the query at point, or COUNT queries back.
+With point at its start or before it, to the start of the query above.
+See `devtools-sql-next-query'."
+  (interactive "^p")
+  (devtools-sql-next-query (- (or count 1))))
+
 (defun devtools-sql-run (start end &optional other timeout)
   "Run the query between START and END and show its rows.
 Interactively, the region if active, else the query at point: from a
@@ -1593,7 +1666,9 @@ Words are those of `devtools-sql-forward-word'."
   "<remap> <forward-word>" #'devtools-sql-forward-word
   "<remap> <backward-word>" #'devtools-sql-backward-word
   "<remap> <kill-word>" #'devtools-sql-kill-word
-  "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word)
+  "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word
+  "M-n" #'devtools-sql-next-query
+  "M-p" #'devtools-sql-previous-query)
 
 (define-minor-mode devtools-sql-query-mode
   "Run the queries of a devtools query file into a result buffer.

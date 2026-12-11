@@ -186,6 +186,7 @@ GET /health
 | `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
+| `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
 
 ## expand-region
 

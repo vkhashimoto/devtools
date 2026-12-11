@@ -232,6 +232,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
+| `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
 | `C-M-i`     | Complete table and column names (corfu, company, etc.)       |

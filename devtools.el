@@ -20,6 +20,7 @@
 (require 'devtools-block)
 (require 'devtools-http)
 (require 'devtools-http-block)
+(require 'devtools-http-expand-region)
 (require 'devtools-http-history)
 (require 'devtools-history)
 (require 'devtools-http-find)

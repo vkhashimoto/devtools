@@ -184,6 +184,32 @@ GET /health
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
 
+## expand-region
+
+With [expand-region](https://github.com/magnars/expand-region.el) installed,
+`er/expand-region` knows JSON in the body of a request: after the word at point
+in a string and the string's contents, it selects the **value** (string, number,
+literal, object or array), the **pair** (`"key": value`, without its comma, from
+the key too), the inside of the **object or array** around it, then the object
+or array itself, and on outwards, then the **body** and the **block** `C-c C-c`
+sends, `##` to `#!`.  From `acme` in
+`{"customer": {"name": "acme corp", "tags": ["a"]}}`:
+
+```
+acme → acme corp → "acme corp" → "name": "acme corp"
+→ "name": "acme corp", "tags": ["a"] → {"name": …} → "customer": {…}
+→ the body → the block
+```
+
+`{{name}}` and `{{(fn …)}}` are one value, unquoted (`"id": {{id}}`) or in a
+string, quotes in their calls included; braces, commas and colons in strings
+don't count.  Malformed JSON is read as far as it goes: an object or array not
+closed ends after its last member, a string at its line's end.  A body is JSON
+when the block's `Content-Type` says so (`application/json`, `…+json`) or, with
+none, when it starts with `{` or `[`.  Outside JSON bodies, expand-region's own
+steps apply, with the header value, the header, the body and the block added.
+devtools doesn't load expand-region: the steps are added once it is loaded.
+
 ## The response buffer
 
 The response buffer shows the status line, the number of headers (`h` shows

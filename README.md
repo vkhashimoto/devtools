@@ -25,7 +25,8 @@ files.
 - **HTTP.**  Request files per environment and API: `C-c C-c` sends the request
   at point and shows the response.  Parameters, settings that override the
   API's, bearer and basic auth, and Elisp functions for tokens and the like,
-  with caching and invalidation.  See [HTTP](docs/http.md).
+  with caching and invalidation; earlier responses and query results, by
+  number, in later requests.  See [HTTP](docs/http.md).
 - **History.**  Every query, export and request is recorded, to find it again,
   run it again or copy it; both histories also show together.
   See [History](docs/history.md).
@@ -73,7 +74,7 @@ profiles need, psql, passwords, installing with Nix.
 | [Setup](docs/setup.md) | Loading devtools, the profiles file, the example profiles, devtools-server, psql, passwords, Nix, the demo database |
 | [Environments and the menu](docs/environments.md) | Profiles, colors, production, timeouts, the menu and its keys, going to open files |
 | [Postgres](docs/postgres.md) | Query files, running queries, parameters, timeouts, sessions, transactions, the result buffer, completion, describing tables, expand-region, exports, the history of queries |
-| [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions, the history of requests |
+| [HTTP](docs/http.md) | APIs, request files, parameters, settings, expand-region, the response buffer, functions, saved responses, the history of requests |
 | [History](docs/history.md) | The history of queries and requests together |
 | [Secrets in sops files](docs/sops.md) | Passwords and tokens from sops files, GPG or age |
 | [devtools-server](docs/server.md) | The server's JSON-RPC methods and commands |

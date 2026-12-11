@@ -74,6 +74,7 @@
 (require 'devtools-sops)
 (require 'devtools-sql)
 (require 'devtools-http-response)
+(require 'devtools-saved)
 
 (defcustom devtools-http-request-directory (locate-user-emacs-file "devtools/http/")
   "Directory for request files, one per environment and API."
@@ -838,7 +839,11 @@ setting is unknown or a call is not one."
   '((authinfo . devtools-http-authinfo)
     (sops . devtools-sops-secret)
     (setting . devtools-http--setting-function)
-    (value . devtools-http--value-function))
+    (value . devtools-http--value-function)
+    (response . devtools-saved--response-function)
+    (response-header . devtools-saved-response-header)
+    (response-status . devtools-saved-response-status)
+    (result . devtools-saved-result))
   "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
 A call looks NAME up here first, then calls the Elisp function NAME."
   :type '(alist :key-type symbol :value-type function)
@@ -1553,6 +1558,19 @@ be sent, ELAPSED seconds after the first send."
         buffer (list :message (format "could not send again after %d: %s" status (error-message-string err)))
         elapsed)))))
 
+(defun devtools-http--save-response (api profile request buffer reply)
+  "Keep REPLY to REQUEST, to API in PROFILE, for {{(response ...)}}.
+Its number goes in the response BUFFER's header line; see
+`devtools-saved-add-response'."
+  (let ((template (plist-get request :template)))
+    (with-current-buffer buffer
+      (setq devtools-http-response--info
+            (plist-put devtools-http-response--info :saved
+                       (devtools-saved-add-response
+                        profile reply :api (plist-get api :name) :method (plist-get template :method)
+                        :url (devtools-http--template-url template api)
+                        :description (plist-get template :description)))))))
+
 (defun devtools-http--send (api profile request source location &optional resent)
   "Send REQUEST to API in PROFILE and show the response; return its buffer.
 REQUEST is made by `devtools-http-evaluate-request'.  SOURCE is the
@@ -1605,6 +1623,7 @@ is the status of the response it is sent again after, see
                (with-current-buffer buffer
                  (setq devtools-http-response--info
                        (plist-put devtools-http-response--info :dropped dropped))))
+             (devtools-http--save-response api profile request buffer response)
              (devtools-http-response-show buffer response elapsed))))
          (run-hook-with-args 'devtools-http-send-functions
                              (devtools-http-send-entry

@@ -70,6 +70,7 @@ date comes first, as \"%F \"."
   :rerun     function sending it again, its function calls made anew
   :resent    the status it was sent again after, its cached values dropped
   :dropped   how many cached values the response dropped, if any
+  :saved     its number among the responses kept, see devtools-saved.el
   :run       token of the latest send; a reply for another one is stale
   :started   when it was sent, a float time, after its function calls
   :state     `running', `done' or `error'
@@ -153,6 +154,8 @@ See `devtools-http-response-time-format'."
                                              (devtools-http-response--size-text (plist-get response :size))
                                              (if (eq (plist-get response :truncated) t) " (truncated)" ""))
                                      'face 'shadow)))))
+            (when-let* ((number (plist-get info :saved)))
+              (format "  #%d" number))
             (propertize (concat "  sent " (devtools-http-response--sent-text started now)) 'face 'shadow)
             (when-let* ((status (plist-get info :resent)))
               (propertize (format "  resent after %d" status) 'face 'warning))

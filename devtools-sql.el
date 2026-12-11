@@ -53,6 +53,7 @@
 (require 'devtools-sql-result)
 (require 'devtools-server)
 (require 'devtools-sql-parameters)
+(require 'devtools-saved)
 
 (defcustom devtools-sql-psql-program "psql"
   "Name or path of the psql executable.
@@ -1291,9 +1292,12 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                (devtools-sql-execute conn profile query source use-session location
                                      max-rows nil timeout))
               (t
+               ;; Each result set shown is kept, numbered, see devtools-saved.el.
                (devtools-sql-result-show
                 result
-                (if joined (plist-put (copy-sequence response) :results (vconcat joined)) response)
+                (devtools-saved-add-results
+                 profile (plist-get conn :name) query
+                 (if joined (plist-put (copy-sequence response) :results (vconcat joined)) response))
                 (- (float-time) started))))))
          (let* ((results (append (plist-get response :results) nil))
                 (commands (mapcar (lambda (set) (plist-get set :command)) results))

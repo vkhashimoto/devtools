@@ -294,21 +294,23 @@
 (ert-deftest devtools-all-results-test-postgres ()
   (skip-unless (devtools-test--server-p))
   (devtools-test--with-query-file
-    (let ((result (devtools-test--run
-                   "select count(*) from orders; select 'x' as a where false; select 3 as n;")))
+    ;; Result sets kept from #0 (see devtools-saved.el).
+    (let* ((devtools-saved--results (make-hash-table :test #'eq))
+           (result (devtools-test--run
+                    "select count(*) from orders; select 'x' as a where false; select 3 as n;")))
       (with-current-buffer result
         (should (eq (plist-get devtools-sql-result--info :state) 'done))
         (should (equal (devtools-test--body)
-                       (concat "1/3  1 row\n"
+                       (concat "1/3  1 row  #0\n"
                                "| count |\n"
                                "|-------|\n"
                                "|     3 |\n"
                                "\n"
-                               "2/3  0 rows\n"
+                               "2/3  0 rows  #1\n"
                                "| a |\n"
                                "|---|\n"
                                "\n"
-                               "3/3  1 row\n"
+                               "3/3  1 row  #2\n"
                                "| n |\n"
                                "|---|\n"
                                "| 3 |\n")))

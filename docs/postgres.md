@@ -547,14 +547,14 @@ result), its heading says how many show:
 ```
 ▸ select count(*) from orders; update orders set status = status; select…
 
-1/3  1 row
+1/3  1 row  #4
 | count |
 |-------|
 |     3 |
 
 2/3  UPDATE 3
 
-3/3  first 1000 of 1500 rows
+3/3  first 1000 of 1500 rows  #5
 | id | customer |
 ...
 ```
@@ -563,8 +563,15 @@ result), its heading says how many show:
 on the table at point; point starts on the first row of the first table, so the
 results read from the top.  Marks belong to their table: `w` copies the marked
 cells of the table at point, and the header line counts them, along with the
-rows of the result at point (`result 3/3: first 1000 of 1500 rows`).  If a
+rows of the result at point (`result 3/3: first 1000 of 1500 rows  #5`).  If a
 statement fails, the run shows only the error, as with one statement.
+
+**Result numbers.**  Every result set shown with columns (a `SELECT`'s, rows or
+not; not an `UPDATE`'s) is kept, with the rows fetched, for HTTP requests to
+read, `{{(result last 0 "id")}}`, numbered per environment from 0, apart from
+responses: `#5` after its row count, in its heading and in the header line.  A failed run keeps nothing; `g` and `M` run
+the query again, so their result sets get new numbers.  See
+[Saved responses](http.md#saved-responses).
 
 `M` fetches more rows: each result may then show `devtools-sql-result-max-rows`
 rows more (`first 2000 of 2500 rows`), or N times as many with a prefix

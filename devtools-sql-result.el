@@ -137,7 +137,8 @@ on another one, :connection) :state :run
 :max-rows (the most rows of each result the run asked for)
 :timeout (the run's timeout in milliseconds, nil for none)
 :statements :shown-rows :total-rows (of the last result)
-:results (every statement's result set, a list, as the server sent them)
+:results (every statement's result set, a list, as the server sent them,
+  with :saved, its number among the result sets kept, see devtools-saved.el)
 :result (the last result set with rows, one of :results)
 :more (for a run of `devtools-sql-result-fetch-more': where point was).")
 (put 'devtools-sql-result--info 'permanent-local t)
@@ -277,9 +278,10 @@ Return its (SHOWN-ROWS . TOTAL-ROWS)."
 (defun devtools-sql-result--insert-heading (index count set)
   "Insert the heading line of SET, result INDEX (from 1) of COUNT.
 It holds the position, then how many rows a result with rows has (and
-how many show, when not all do), or the command tag of one without:
-`2/3  12 rows', `1/3  first 1000 of 1500 rows', `3/3  UPDATE 3'.  The
-tag of a SELECT, `SELECT 12', would read as a query."
+how many show, when not all do) and the number it is kept as (see
+devtools-saved.el), or the command tag of one without: `2/3  12 rows  #4',
+`1/3  first 1000 of 1500 rows  #3', `3/3  UPDATE 3'.  The tag of a
+SELECT, `SELECT 12', would read as a query."
   (let ((shown (length (plist-get set :rows)))
         (total (or (plist-get set :totalRows) 0)))
     (insert (propertize (format "%d/%d  " index count) 'font-lock-face 'shadow)
@@ -288,6 +290,7 @@ tag of a SELECT, `SELECT 12', would read as a query."
                           (let ((command (plist-get set :command)))
                             (if (string-empty-p (or command "")) "(empty)" command)))
                         'font-lock-face 'devtools-sql-result-heading)
+            (if-let* ((number (plist-get set :saved))) (format "  #%d" number) "")
             "\n")))
 
 (defun devtools-sql-result--insert-result (set)
@@ -413,6 +416,13 @@ ELAPSED is in seconds."
                                    (length (plist-get set :rows)) (plist-get set :totalRows))
                                 (plist-get set :command)))))
                    (t (format "%d results" statements)))
+                  ;; The number the result shown is kept as, see devtools-saved.el.
+                  (when-let* ((set (if (<= statements 1)
+                                       (car (plist-get info :results))
+                                     (and current (<= 1 current statements)
+                                          (nth (1- current) (plist-get info :results)))))
+                              (number (plist-get set :saved)))
+                    (format "  #%d" number))
                   (format "  %.2fs" (or (plist-get info :elapsed) 0)))))))
          (target
           (pcase (plist-get info :target)

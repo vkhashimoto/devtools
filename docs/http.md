@@ -232,10 +232,11 @@ devtools doesn't load expand-region: the steps are added once it is loaded.
 The response buffer shows the status line, the number of headers (`h` shows
 them), and the body: JSON indented and highlighted (only whitespace changes, so
 `1.10` stays `1.10`), anything else as it came, a binary body by its size.  Its
-header line has the request, the status, the time taken, the size, when it was
-sent and the timeout (`200 OK  132 ms  1.2 kB  sent 14:32:05`); while it runs,
-the seconds since, counting (`sending… 3s  sent 14:32:05`).  Redirects are
-followed; bodies over `devtools-http-max-body-size` (10 MB) are cut, and say so.
+header line has the request, the status, the time taken, the size, the response's
+number (see [Saved responses](#saved-responses)), when it was sent and the timeout
+(`200 OK  132 ms  1.2 kB  #3  sent 14:32:05`); while it runs, the seconds since,
+counting (`sending… 3s  sent 14:32:05`).  Redirects are followed; bodies over
+`devtools-http-max-body-size` (10 MB) are cut, and say so.
 
 **Sent** is when the request went to devtools-server, after its function calls,
 the time the history of requests records: the time taken and the count start
@@ -321,6 +322,9 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   - `{{(value "client-id")}}`: a value of the API's `:values`, see below;
     `{{(value "client-id" "auth")}}` for another API of the environment.  In
     Elisp, `devtools-http-value`.
+  - `{{(response last "id")}}`, `{{(response-header …)}}`,
+    `{{(response-status …)}}` and `{{(result …)}}`: earlier responses and
+    result sets, see [Saved responses](#saved-responses).
 - A function sees the request: `(devtools-http-parameter "client")` (the block's
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
   the variable `devtools-http-context`, a plist with `:profile`, `:api`,
@@ -439,6 +443,56 @@ when it is no longer good:
 **Trust.**  `{{(…)}}` runs Elisp from request files, as a file-local `eval:`
 does, and `functions.el` is loaded as any Elisp: only use request files and a
 functions file you trust.
+
+## Saved responses
+
+Every response a response buffer shows (`C-c C-c`, `C-c C-t`, `g`, the
+history's `r`, the last one of a `#@@ resend`) is kept for the Emacs session,
+**numbered per environment from 0**: `#0` is the first response in staging,
+`#1` the next, and the header line shows it (`200 OK  12 ms  1.2 kB  #3`).
+So is every result set a result buffer shows, numbered apart, from `#0` too
+(see [Postgres](postgres.md#the-result-buffer)).  Numbers are never reused.
+Any status is kept; a request ending without a response (network error,
+timeout, cancelled) keeps nothing, nor do `devtools-http-fetch` calls.
+
+Requests read them, in their own environment:
+
+| Call | Returns |
+|------|---------|
+| `{{(response N)}}` | the body of response #N, as received (cut over `devtools-http-max-body-size`) |
+| `{{(response N "data.items.0.id")}}` | a field of its JSON body, by a dotted path; a number indexes an array |
+| `{{(response N "data" "a.b")}}` | the same, each segment an argument of its own, for a key holding a dot |
+| `{{(response-header N "Location")}}` | a header, its name ignoring case (the first of several) |
+| `{{(response-status N)}}` | the status |
+| `{{(result N ROW COLUMN)}}` | the value at ROW (from 0) and COLUMN (a name, or an index from 0) of result set #N, among the rows fetched; both default to 0 |
+
+```
+## Order what the cart returned, for the customer the query found
+POST /orders
+Content-Type: application/json
+
+{"customer_id": {{(result last 0 "id")}}, "items": {{(response last "cart.items")}}}
+#!
+```
+
+- N is a number, `first` (the oldest kept), `last`, `previous` (the one before
+  last) or `last-2` (two before last), as written or from a parameter:
+  `{{(response {{n}} "id")}}`.
+- A string field comes as is, a number formatted, `true`, `false` and `null` as
+  such, an object or an array as compact JSON, to paste in a JSON body.
+- A number not kept, a missing field, a body that is not JSON (or binary), a row
+  or column out of range, a NULL: nothing is sent, and the minibuffer says what
+  there is: `No response #7 in staging (#0–#5)`, `Response #5 in staging has no
+  data.id: data has the keys items, total`.
+- Each environment keeps its newest `devtools-saved-responses-max` responses
+  and `devtools-saved-results-max` result sets (100 each, in memory; nil for no
+  limit, 0 for none); a number dropped is no longer found.  `M-x
+  devtools-saved-list` shows what the environment keeps, `M-x
+  devtools-saved-clear` drops it (`C-u`: every environment's); numbers go on.
+- In Elisp, anywhere: `(devtools-saved-response N PATH PROFILE)`, PATH dotted
+  or a list of segments, `devtools-saved-response-header`,
+  `devtools-saved-response-status` and `(devtools-saved-result N ROW COLUMN
+  PROFILE)`; without PROFILE, the request's environment, else the command's.
 
 ## History of requests
 

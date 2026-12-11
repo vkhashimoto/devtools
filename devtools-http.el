@@ -1504,13 +1504,15 @@ is the status of the response it is sent again after, see
 `devtools-http-execute'."
   (let* ((name (and source (buffer-local-value 'devtools-http-request-name source)))
          (template (plist-get request :template))
+         ;; After its calls: the response buffer, its history entry and
+         ;; the time it took all start here.
+         (started (float-time))
          (buffer (devtools-http-response-start
                   api profile request name
                   (lambda () (devtools-http-execute api profile template source location))
-                  location))
+                  location started))
          (run (list 'run))
-         (run-id (format "h%d" (cl-incf devtools-http--run-count)))
-         (started (float-time)))
+         (run-id (format "h%d" (cl-incf devtools-http--run-count))))
     (with-current-buffer buffer
       (setq devtools-http-response--info (thread-first devtools-http-response--info
                                                        (plist-put :run run)

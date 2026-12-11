@@ -18,9 +18,13 @@ fi
 emacs -Q --batch "${load_path[@]}" --eval '(setq byte-compile-error-on-warn t)' \
   -f batch-byte-compile devtools*.el
 rm -f ./*.elc
-# test/devtools-test.el first: the other test files use its helpers.
-tests=(-l test/devtools-test.el)
+# test/devtools-test.el first, then test/devtools-http-test.el: the other
+# test files use their helpers.
+tests=(-l test/devtools-test.el -l test/devtools-http-test.el)
 for file in test/*-test.el; do
-  [ "$file" = test/devtools-test.el ] || tests+=(-l "$file")
+  case "$file" in
+    test/devtools-test.el | test/devtools-http-test.el) ;;
+    *) tests+=(-l "$file") ;;
+  esac
 done
 emacs -Q --batch "${load_path[@]}" "${tests[@]}" -f ert-run-tests-batch-and-exit

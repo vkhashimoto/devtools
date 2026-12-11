@@ -42,6 +42,9 @@
 - `devtools-http-max-body-size`: how much of a response body is read (10 MB).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
+- `devtools-http-response-time-format`: when a request was sent, in the response
+  buffer's header line (a `format-time-string` format, default `%T`); the date
+  comes first for a request sent before today.
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
   `functions.el` in `devtools-http-request-directory`).
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`).

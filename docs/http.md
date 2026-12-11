@@ -189,9 +189,16 @@ GET /health
 The response buffer shows the status line, the number of headers (`h` shows
 them), and the body: JSON indented and highlighted (only whitespace changes, so
 `1.10` stays `1.10`), anything else as it came, a binary body by its size.  Its
-header line has the request, the status, the time taken, the size and the
-timeout.  Redirects are followed; bodies over `devtools-http-max-body-size`
-(10 MB) are cut, and say so.
+header line has the request, the status, the time taken, the size, when it was
+sent and the timeout (`200 OK  132 ms  1.2 kB  sent 14:32:05`); while it runs,
+the seconds since, counting (`sending… 3s  sent 14:32:05`).  Redirects are
+followed; bodies over `devtools-http-max-body-size` (10 MB) are cut, and say so.
+
+**Sent** is when the request went to devtools-server, after its function calls,
+the time the history of requests records: the time taken and the count start
+there.  A resend after invalidation, or `g`, sends it anew, so changes it.  The
+format is `devtools-http-response-time-format` (`%T`); a request sent before
+today shows its date first (`2026-12-10 14:32:05`).
 
 In a response buffer (`devtools-http-response-mode`):
 

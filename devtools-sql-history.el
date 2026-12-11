@@ -166,9 +166,14 @@ It is appended to the file, which is trimmed to the newest
 ;;; Entries
 
 (defun devtools-sql-history--datasource (entry)
-  "Return \"PROFILE/CONNECTION[/NAME]\" for ENTRY."
-  (format "%s/%s%s" (plist-get entry :profile) (plist-get entry :connection)
-          (if-let* ((name (plist-get entry :name))) (concat "/" name) "")))
+  "Return \"PROFILE/CONNECTION[/NAME]\" for ENTRY.
+For a query run on another datasource than its file's, that is
+\"PROFILE/FILE-CONNECTION[/NAME] → CONNECTION\"."
+  (let ((file-connection (plist-get entry :file-connection)))
+    (format "%s/%s%s%s" (plist-get entry :profile)
+            (or file-connection (plist-get entry :connection))
+            (if-let* ((name (plist-get entry :name))) (concat "/" name) "")
+            (if file-connection (concat " → " (plist-get entry :connection)) ""))))
 
 (defun devtools-sql-history--one-line (sql)
   "Return SQL on one line."
@@ -308,11 +313,17 @@ The buffer already visiting it if there is one, saved or not."
 
 (defun devtools-sql-history--source (entry conn)
   "Return the query buffer ENTRY's query came from, linked to CONN.
-Nil if it came from no file, or the file is gone."
-  (when-let* ((buffer (devtools-sql-history--file-buffer entry)))
+When the query ran on another datasource than its file's, CONN is the
+one it ran on, and the buffer is linked to the file's own.  Nil if it
+came from no file, the file is gone, or so is its own datasource."
+  (when-let* ((own (if-let* ((name (plist-get entry :file-connection)))
+                       (seq-find (lambda (c) (equal (plist-get c :name) name))
+                                 (devtools-env :postgres (plist-get entry :profile)))
+                     conn))
+              (buffer (devtools-sql-history--file-buffer entry)))
     (with-current-buffer buffer
       (unless devtools-sql-connection
-        (devtools-sql--link-query-buffer conn (plist-get entry :profile) (plist-get entry :name)))
+        (devtools-sql--link-query-buffer own (plist-get entry :profile) (plist-get entry :name)))
       (current-buffer))))
 
 (defun devtools-sql-history--location (entry)
@@ -343,7 +354,8 @@ were replaced); if it changed since, the line it was on."
 
 (defun devtools-sql-history-run (entry)
   "Run the query of ENTRY again, from its file if it came from one.
-It runs on that file's session if it ran on a session, else on the pool.
+It runs on that file's session if it ran on a session, else on the pool,
+of the datasource it ran on.
 The query runs as it ran, with the parameter values and the timeout it
 had then."
   (interactive (list (devtools-sql-history--entry)))

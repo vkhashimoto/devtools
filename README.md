@@ -19,8 +19,9 @@ files.
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
   result buffer to move around, mark, copy and export.  Parameters, timeouts,
-  cancelling, completion of tables and columns, describing a table, and finding
-  files and queries by their descriptions.  See [Postgres](docs/postgres.md).
+  queries on another datasource of the environment, cancelling, completion of
+  tables and columns, describing a table, and finding files and queries by their
+  descriptions.  See [Postgres](docs/postgres.md).
 - **HTTP.**  Request files per environment and API: `C-c C-c` sends the request
   at point and shows the response.  Parameters, settings that override the
   API's, bearer and basic auth, and Elisp functions for tokens and the like,

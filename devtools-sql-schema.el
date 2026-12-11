@@ -178,10 +178,17 @@ STATEMENT-TABLES are the (NAME . ALIAS) pairs of the statement."
               (mapcar #'devtools-sql-schema--table-candidate tables)))))
 
 (defun devtools-sql-schema-completion-at-point ()
-  "Complete table and column names of the buffer's connection."
+  "Complete table and column names of the buffer's connection.
+That is the datasource the query at point runs on, see
+`devtools-sql-query-connection'."
   (when (and devtools-sql-connection
              (not (nth 8 (syntax-ppss))))      ; not in a string or comment
-    (let* ((end (point))
+    (let* ((conn (condition-case nil
+                     (apply #'devtools-sql-query-connection
+                            (devtools-sql--query-bounds-at (point)))
+                   ;; An unknown --@@ datasource: running the query says so.
+                   (user-error devtools-sql-connection)))
+           (end (point))
            (start (save-excursion (skip-chars-backward "[:alnum:]_") (point)))
            (qualifier
             (when (eq (char-before start) ?.)
@@ -195,7 +202,7 @@ STATEMENT-TABLES are the (NAME . ALIAS) pairs of the statement."
                         (cons (progn (backward-paragraph) (point))
                               (progn (forward-paragraph) (point)))))
            (tables (with-demoted-errors "devtools: %S"
-                     (devtools-sql-schema devtools-sql-connection devtools-sql-profile))))
+                     (devtools-sql-schema conn devtools-sql-profile))))
       (when tables
         (list start end
               (devtools-sql-schema--candidates

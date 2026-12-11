@@ -36,6 +36,10 @@
 ;; `devtools-sql-query-timeout': a --@@ timeout = 10min line in the
 ;; file, else the connection's or environment's :statement-timeout.
 ;; C-c C-t runs the query at point once with a timeout typed in.
+;;
+;; A --@@ datasource = NAME line (or --@@ ds = NAME) runs the queries
+;; it applies to on another datasource of the environment, on its pool,
+;; into the file's result buffer, see `devtools-sql-query-connection'.
 
 ;;; Code:
 
@@ -572,12 +576,14 @@ came from one) :sql (SQL, as it ran) :target (TARGET, `session' or
 `pool', nil when nothing ran) :elapsed (seconds since STARTED), then
 PROPS: :rows (rows of the last statement that returned rows, nil if
 none) :commands (command tags) :error (its message, on failure)
-:timeout (the run's timeout in milliseconds, left out when nil) and,
-for an export, :export, a plist (:format :file :table).  When the
-query as written in its file differs from SQL (parameters replaced,
-see `devtools-sql-resolve-query'), :file-sql has it, from LOCATION's
-:text; when the query has a --# line, :description has its text, from
-LOCATION's :description."
+:timeout (the run's timeout in milliseconds, left out when nil)
+:file-connection (the name of the query file's own datasource when
+the query ran on another one, see `devtools-sql-query-connection';
+left out when nil) and, for an export, :export, a plist (:format
+:file :table).  When the query as written in its file differs from
+SQL (parameters replaced, see `devtools-sql-resolve-query'),
+:file-sql has it, from LOCATION's :text; when the query has a --#
+line, :description has its text, from LOCATION's :description."
   (append (list :time started :profile profile :connection (plist-get conn :name)
                 :name name :file (plist-get location :file) :line (plist-get location :line)
                 :sql sql :target target
@@ -587,7 +593,7 @@ LOCATION's :description."
           (when-let* ((description (plist-get location :description)))
             (list :description description))
           (cl-loop for (key value) on props by #'cddr
-                   unless (and (eq key :timeout) (null value))
+                   unless (and (memq key '(:timeout :file-connection)) (null value))
                    append (list key value))))
 
 (defun devtools-sql--server-settings (conn profile)
@@ -891,6 +897,48 @@ OPERATION is the kind of change, see `add-variable-watcher'."
     ;; Watchers run before the new value is in place.
     (run-at-time 0 nil #'devtools-sql--report-profile-changes)))
 
+;;; Another datasource of the environment
+
+(defconst devtools-sql--datasource-settings '("datasource" "ds")
+  "Names of the --@@ setting choosing the datasource a query runs on.")
+
+(defun devtools-sql-query-connection (start end)
+  "Return the datasource the query between START and END runs on.
+That is the file's own, `devtools-sql-connection', unless a
+--@@ datasource = NAME line (or --@@ ds = NAME) applies to the query,
+scoped as `devtools-sql-query-settings' says: then the datasource NAME
+of the same environment, as the profiles define it now.  NAME
+\"default\", or the file's own datasource's, means the file's own.
+Signal a `user-error' listing the environment's datasources if none is
+named NAME."
+  (let ((case-fold-search t))
+    (if-let* (((save-excursion
+                 (goto-char (point-min))
+                 (re-search-forward "^[ \t]*--@@[ \t]*\\(?:datasource\\|ds\\)[ \t]*=" nil t)))
+              (setting (seq-find (lambda (setting)
+                                   (member-ignore-case (car setting)
+                                                       devtools-sql--datasource-settings))
+                                 (devtools-sql-query-settings start end 'setting)))
+              (name (cdr setting))
+              ((not (or (string-equal-ignore-case name "default")
+                        (equal name (plist-get devtools-sql-connection :name))))))
+        (let ((conns (devtools-env :postgres devtools-sql-profile)))
+          (or (seq-find (lambda (conn) (equal (plist-get conn :name) name)) conns)
+              (user-error "No datasource `%s' in %s (--@@ %s); its datasources: %s"
+                          name devtools-sql-profile (car setting)
+                          (mapconcat (lambda (conn) (plist-get conn :name)) conns ", "))))
+      devtools-sql-connection)))
+
+(defun devtools-sql--file-connection (conn source)
+  "Return the datasource of the query buffer SOURCE if it is not CONN.
+Nil when SOURCE is nil or its datasource is CONN.  A query of SOURCE
+run on CONN is then on another datasource than its file's, see
+`devtools-sql-query-connection'."
+  (when-let* (((buffer-live-p source))
+              (own (buffer-local-value 'devtools-sql-connection source))
+              ((not (equal (plist-get own :name) (plist-get conn :name)))))
+    own))
+
 ;;; Timeouts
 
 (defconst devtools-sql--timeout-units
@@ -957,12 +1005,15 @@ PROFILE's; 0, \"none\" or nil in CONN means no limit, whatever PROFILE says."
 (defun devtools-sql-query-timeout (start end)
   "Return the timeout of the query between START and END, or nil for none.
 It is in milliseconds.  A --@@ timeout = VALUE line that applies to the
-query (see `devtools-sql-query-settings') wins; else the connection's
-:statement-timeout, else its environment's.  Signal a `user-error' if
-the value that applies is not a timeout, see `devtools-sql-parse-timeout'."
+query (see `devtools-sql-query-settings') wins; else the
+:statement-timeout of the datasource it runs on (see
+`devtools-sql-query-connection'), else its environment's.  Signal a
+`user-error' if the value that applies is not a timeout, see
+`devtools-sql-parse-timeout'."
   (if-let* ((setting (assoc-string "timeout" (devtools-sql-query-settings start end 'setting) t)))
       (devtools-sql-parse-timeout (cdr setting) "--@@ timeout")
-    (devtools-sql--default-timeout devtools-sql-connection devtools-sql-profile)))
+    (devtools-sql--default-timeout (devtools-sql-query-connection start end)
+                                   devtools-sql-profile)))
 
 (defun devtools-sql--read-timeout (default)
   "Ask for the timeout of a run, offering DEFAULT, in milliseconds or nil.
@@ -1145,9 +1196,12 @@ server's result and nil, or with nil and the error plist."
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
-the pool.  LOCATION, a plist (:file :line :marker :text), is where
-QUERY is in its file, if it came from one; :text is the query as
-written there when QUERY differs, its parameters replaced.  Every
+the pool.  CONN may be another datasource than SOURCE's (see
+`devtools-sql-query-connection'): it runs on the pool then, SOURCE's
+session being on its own datasource.  LOCATION, a plist (:file :line
+:marker :text), is where QUERY is in its file, if it came from one;
+:text is the query as written there when QUERY differs, its
+parameters replaced.  Every
 statement's result is shown, up to MAX-ROWS rows of each, by default
 `devtools-sql-result-max-rows'.  TIMEOUT, in milliseconds, stops the
 query once it has run that long; nil means no limit.  Running it again
@@ -1161,10 +1215,14 @@ already (`devtools-sql-result-fetch-more'): only the rows after them
 are fetched, and added to those.  Should the results no longer line up
 with the ones shown, the query runs again for all MAX-ROWS rows."
   (let* ((source (and (buffer-live-p source) source))
-         (session-buffer (and use-session source))
+         (file-conn (devtools-sql--file-connection conn source))
+         (session-buffer (and use-session (not file-conn) source))
          (name (and source (buffer-local-value 'devtools-sql-query-name source)))
+         ;; The file's result buffer, whichever datasource runs it.
+         (result-conn (or file-conn conn))
          (shown (and skip-rows
-                     (when-let* ((buffer (get-buffer (devtools-sql-result-buffer-name conn profile name))))
+                     (when-let* ((buffer (get-buffer (devtools-sql-result-buffer-name
+                                                      result-conn profile name))))
                        (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :results))))
          (skip-rows (and shown skip-rows)))
     (when session-buffer
@@ -1173,7 +1231,7 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
     (devtools-sql-confirm-write conn profile query)
     ;; Fail before touching the result buffer if the server cannot start.
     (devtools-server)
-    (when source
+    (when (and source (not file-conn))
       (with-current-buffer source
         (setq devtools-sql-connection conn)))
     (devtools-sql--refresh-connection conn profile)
@@ -1183,7 +1241,7 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                    (lambda (&optional limit skip)
                      (devtools-sql-execute conn profile query source use-session location
                                            (or limit max-rows) skip timeout))
-                   query name location))
+                   query name location file-conn))
           (target (if session-buffer 'session 'pool))
           (started (float-time))
           (run (list 'run))
@@ -1208,7 +1266,7 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
            (with-current-buffer session-buffer
              (setq devtools-sql--session-busy nil)))
          ;; A query that was run again in the meantime is stale.
-         (when (eq run (devtools-sql--result-run conn profile name))
+         (when (eq run (devtools-sql--result-run result-conn profile name))
            (when session-buffer
              (with-current-buffer result
                (setq devtools-sql-result--info
@@ -1246,7 +1304,8 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                                (devtools-sql-run-entry
                                 conn profile name location query target started
                                 :rows (plist-get rows :totalRows) :commands commands
-                                :error (plist-get error :message) :timeout timeout))))
+                                :error (plist-get error :message) :timeout timeout
+                                :file-connection (plist-get file-conn :name)))))
        session-buffer run-id
        (if skip-rows (- (or max-rows devtools-sql-result-max-rows) skip-rows) max-rows)
        skip-rows timeout))))
@@ -1474,7 +1533,8 @@ on the pool with a prefix argument OTHER;
 replaced first, see `devtools-sql-resolve-query'; if one has no value,
 nothing runs.  It stops after the timeout that applies, see
 `devtools-sql-query-timeout', or after TIMEOUT if given, in
-milliseconds, 0 meaning no limit.
+milliseconds, 0 meaning no limit.  A --@@ datasource line runs it on
+another datasource, on its pool, see `devtools-sql-query-connection'.
 
 Interactively, on a parameter line (@set or --@ NAME = VALUE, or
 @unset NAME), or with a region holding only such lines, it binds (or
@@ -1499,7 +1559,7 @@ OTHER is its prefix argument, TIMEOUT its timeout."
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
-    (devtools-sql-execute devtools-sql-connection devtools-sql-profile query
+    (devtools-sql-execute (devtools-sql-query-connection start end) devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
                           (devtools-sql--query-location start end query)
                           nil nil timeout)))

@@ -131,7 +131,8 @@ It returns nil if the query has ended.")
 
 (defvar-local devtools-sql-result--info nil
   "Plist describing the result: :connection :profile :name :sql :location
-:state :run
+:file-connection (the query file's own datasource, when the query ran
+on another one, :connection) :state :run
 :target (`session' or `pool') :source (the query buffer) :tx :elapsed
 :max-rows (the most rows of each result the run asked for)
 :timeout (the run's timeout in milliseconds, nil for none)
@@ -171,22 +172,28 @@ NAME is the query file's name, nil for the default file."
   (format "*SQL Result: %s/%s%s*" profile (plist-get connection :name)
           (if name (concat "/" name) "")))
 
-(defun devtools-sql-result-start (connection profile rerun &optional sql name location)
+(defun devtools-sql-result-start (connection profile rerun &optional sql name location
+                                             file-connection)
   "Prepare and show the result buffer for a query on CONNECTION in PROFILE.
 RERUN is a function that runs the query again, with an optional row
 limit (see `devtools-sql-result--rerun-function'); SQL is the query, shown
 above the result and used to point at errors; NAME is the query file's
 name, nil for the default file; LOCATION, a plist (:file :line
 :marker), is where the query is in its file, if it came from one.
-Return the buffer."
-  (with-current-buffer (get-buffer-create (devtools-sql-result-buffer-name connection profile name))
+FILE-CONNECTION is the query file's own datasource when it is not
+CONNECTION: the result buffer is that file's, and its header line
+says which datasource ran the query.  Return the buffer."
+  (with-current-buffer (get-buffer-create (devtools-sql-result-buffer-name
+                                           (or file-connection connection) profile name))
     (unless (local-variable-p 'devtools-sql-result--query-expanded)
       (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
     (setq devtools-sql-result--rerun-function rerun
           devtools-sql-result--cancel-function nil
-          devtools-sql-result--info (list :connection connection :profile profile
-                                          :name name :sql sql :location location
-                                          :state 'running))
+          devtools-sql-result--info (append (list :connection connection :profile profile
+                                                  :name name :sql sql :location location
+                                                  :state 'running)
+                                            (and file-connection
+                                                 (list :file-connection file-connection))))
     (let ((inhibit-read-only t))
       (devtools-sql-result-mode -1)
       (devtools-sql-result--clear-overlays)
@@ -419,8 +426,11 @@ ELAPSED is in seconds."
                     (funcall off (format "  timeout %s" (devtools-sql-format-timeout ms))))))
     (concat
      (devtools-profile-label (plist-get info :profile))
-     " " (plist-get connection :name)
+     " " (plist-get (or (plist-get info :file-connection) connection) :name)
      (when-let* ((name (plist-get info :name))) (concat "/" name))
+     ;; Another datasource than the file's ran it.
+     (when (plist-get info :file-connection)
+       (concat " → " (plist-get connection :name)))
      "  " summary target timeout
      (when (and devtools-sql-result-mode
                 (> (or (cdr devtools-sql-result--table-size) 0) 0))

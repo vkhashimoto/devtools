@@ -158,7 +158,10 @@ A name that is not among them is taken as typed."
   "Return the arguments of `devtools-sql-describe-table' for this buffer."
   (pcase-let* ((`(,profile . ,conn)
                 (cond (devtools-sql-connection
-                       (cons devtools-sql-profile devtools-sql-connection))
+                       ;; The datasource the query at point runs on.
+                       (cons devtools-sql-profile
+                             (apply #'devtools-sql-query-connection
+                                    (devtools-sql--query-bounds-at (point)))))
                       (devtools-sql-table--target
                        (cons (plist-get devtools-sql-table--target :profile)
                              (plist-get devtools-sql-table--target :connection)))
@@ -191,8 +194,9 @@ search_path, as a query would.
 
 Interactively, in a query file, the table whose name is at point:
 orders, sales.leads, \"Mixed Case\", or the table of an alias (o in
-\"from orders o\").  Elsewhere, or with no table name at point, ask for
-one, offering the connection's tables."
+\"from orders o\"), on the datasource that query runs on (see
+`devtools-sql-query-connection').  Elsewhere, or with no table name at
+point, ask for one, offering the connection's tables."
   (interactive (devtools-sql-table--interactive-args))
   (setq conn (devtools-sql--current-connection conn profile))
   ;; Fail before showing a buffer if the server cannot start.

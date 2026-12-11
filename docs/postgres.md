@@ -170,8 +170,8 @@ select * from invoices where customer = :customer and issued >= now() - interval
   keeps the text as written, for `RET` to find it in the file.
 
 `--@@ name = value` lines are settings of devtools itself, kept apart from
-parameters so that a setting and a parameter can share a name.  The one setting
-is `timeout`, below.
+parameters so that a setting and a parameter can share a name.  The settings
+are `timeout` and `datasource` (or `ds`), below.
 
 ## Timeouts
 
@@ -184,7 +184,8 @@ the strongest:
    `C-c C-c` would (`C-u C-c C-t` for the pool);
 2. a `--@@ timeout = 10min` line, scoped like a parameter: for the queries below
    it in the file, or for its `--#`…`--!` block only;
-3. the connection's `:statement-timeout`, in its plist under `:postgres`;
+3. the `:statement-timeout` of the connection the query runs on (see
+   [Another datasource](#another-datasource)), in its plist under `:postgres`;
 4. the environment's `:statement-timeout`, in its profile (see
    [Environments](environments.md));
 5. otherwise, no limit.
@@ -218,6 +219,45 @@ Once the time is up, devtools-server has Postgres cancel the statement, as
 The error says it was the timeout: `canceling statement due to statement timeout
 (devtools timeout 30s)`.  Nothing is `SET` on the session for this, so its
 `statement_timeout` stays as you left it.
+
+## Another datasource
+
+A `--@@ datasource = reporting` line (or `--@@ ds = reporting`) runs queries
+of the file on another datasource of the same environment, scoped like
+`--@@ timeout`: for the queries below it in the file, or for its `--#`…`--!`
+block only.  `--@@ datasource = default`, or the file's own datasource, goes
+back to it.
+
+```sql
+select * from orders;                -- app, the file's datasource
+
+--# Daily totals, from reporting
+--@@ ds = reporting
+select * from daily_totals;
+--!
+
+--@@ datasource = reporting
+select * from monthly_totals;        -- reporting, and so is what follows
+
+--@@ datasource = default
+select * from customers;             -- app again
+```
+
+- **On the pool**: the file's session is a connection to its own datasource,
+  so a query on another one runs on that one's pool, with `C-u` or without.
+  `SET`, temp tables and transactions don't carry over between those runs,
+  nor to or from the session.
+- That datasource's rules apply: read-only in production, the write
+  confirmation, its `:statement-timeout` (a `--@@ timeout` still wins).
+- A name that is not a datasource of the environment stops the run before
+  anything is sent; the message lists the environment's datasources.
+- The rows show in the file's result buffer, whose header line names the
+  datasource that ran them: `prod app → reporting`.  `g`, `M` and `e` there run
+  on it again, and so do the history's `r` and `e`; the history shows it as
+  `prod/app → reporting`.
+- `C-c C-e` exports from it (the default file name names it), and `C-c C-d` and
+  completion use its tables, in the queries the line applies to.
+- `C-c C-z` and `devtools-sql-run-string` use the file's own datasource.
 
 ## The bar
 

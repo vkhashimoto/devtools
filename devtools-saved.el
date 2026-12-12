@@ -860,63 +860,71 @@ then the others it answers to, see `devtools-saved--which'."
   (let ((path (replace-regexp-in-string "\\`[a-zA-Z]+://[^/?#]*" "" (or url ""))))
     (if (string-empty-p path) "/" path)))
 
-(defun devtools-saved--number-candidates (kind profile)
-  "Return completion candidates for the entries of KIND kept for PROFILE.
-They are (CANDIDATE . (KIND . NUMBER)) pairs, newest first.  A
-candidate is the entry's alias, number, status or rows, request or
-datasource, and description or SQL, then its other aliases, so any of
-them can be matched."
+(defun devtools-saved--number-rows (kind profile)
+  "Return the columns of each entry of KIND kept for PROFILE, newest first.
+Each is (ALIAS NUMBER STATUS-OR-ROWS REQUEST-OR-DATASOURCE DESCRIPTION
+REST ENTRY KIND), see `devtools-saved--number-candidates'."
   (let* ((entries (devtools-saved--store-entries (devtools-saved--store kind profile)))
-         (count (length entries))
-         (rows (seq-map-indexed
-                (lambda (entry index)
-                  (let ((aliases (devtools-saved--aliases index count)))
-                    (list (car aliases)
-                          (concat (format "#%d" (plist-get entry :number))
-                                  (and (plist-get entry :pinned) " pinned"))
-                          (if (eq kind 'response)
-                              (format "%s" (plist-get entry :status))
-                            (let ((rows (plist-get entry :rows)))
-                              (format "%d row%s" rows (if (= rows 1) "" "s"))))
-                          (if (eq kind 'response)
-                              (truncate-string-to-width
-                               (format "%s %s" (plist-get entry :method)
-                                       (devtools-saved--url-path (plist-get entry :url)))
-                               60 nil nil "…")
-                            (format "%s/%s" profile (plist-get entry :connection)))
-                          (or (plist-get entry :description)
-                              (if (eq kind 'response)
-                                  ""
-                                (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…")))
-                          ;; A described query's SQL comes after it, still matched.
-                          (string-join
-                           (delete "" (list (if (and (eq kind 'result) (plist-get entry :description))
-                                                (truncate-string-to-width (plist-get entry :sql)
-                                                                          40 nil nil "…")
-                                              "")
-                                            (string-join (cdr aliases) " ")))
-                           "  ")
-                          entry)))
-                entries))
-         (widths (mapcar (lambda (column)
-                           (apply #'max 0 (mapcar (lambda (row) (string-width (nth column row)))
-                                                  rows)))
-                         '(0 1 2 3))))
-    (mapcar (lambda (row)
-              (cons (string-trim-right
-                     (string-join
-                      (delete ""
-                              (list (mapconcat (lambda (column)
-                                                 (let ((text (nth column row)))
-                                                   (concat text (make-string (- (nth column widths)
-                                                                                (string-width text))
-                                                                             ?\s))))
-                                               '(0 1 2 3) "  ")
-                                    (propertize (nth 4 row) 'face 'completions-annotations)
-                                    (propertize (nth 5 row) 'face 'shadow)))
-                      "  "))
-                    (cons kind (plist-get (nth 6 row) :number))))
-            rows)))
+         (count (length entries)))
+    (seq-map-indexed
+     (lambda (entry index)
+       (let ((aliases (devtools-saved--aliases index count)))
+         (list (car aliases)
+               (concat (format "#%d" (plist-get entry :number))
+                       (and (plist-get entry :pinned) " pinned"))
+               (if (eq kind 'response)
+                   (format "%s" (plist-get entry :status))
+                 (let ((rows (plist-get entry :rows)))
+                   (format "%d row%s" rows (if (= rows 1) "" "s"))))
+               (if (eq kind 'response)
+                   (truncate-string-to-width
+                    (format "%s %s" (plist-get entry :method)
+                            (devtools-saved--url-path (plist-get entry :url)))
+                    60 nil nil "…")
+                 (format "%s/%s" profile (plist-get entry :connection)))
+               (or (plist-get entry :description) "")
+               ;; A query's SQL comes after its description, still matched.
+               (string-join
+                (delete "" (list (if (eq kind 'result)
+                                     (truncate-string-to-width (plist-get entry :sql)
+                                                               60 nil nil "…")
+                                   "")
+                                 (string-join (cdr aliases) " ")))
+                "  ")
+               entry kind)))
+     entries)))
+
+(defun devtools-saved--number-candidates (kinds profile)
+  "Return completion candidates for the entries of KINDS kept for PROFILE.
+They are (CANDIDATE . (KIND . NUMBER)) pairs, KINDS in order, each
+newest first.  A candidate is the entry's alias, number, status or rows,
+request or datasource, and description, then the rest: a query's SQL,
+the other aliases; so any of them can be matched.  The columns come in
+that order for every kind, lined up up to the description within each."
+  (mapcan
+   (lambda (kind)
+     (let* ((rows (devtools-saved--number-rows kind profile))
+            (widths (mapcar (lambda (column)
+                              (apply #'max 0 (mapcar (lambda (row) (string-width (nth column row)))
+                                                     rows)))
+                            '(0 1 2 3))))
+       (mapcar (lambda (row)
+                 (cons (string-trim-right
+                        (string-join
+                         (delete ""
+                                 (list (mapconcat (lambda (column)
+                                                    (let ((text (nth column row)))
+                                                      (concat text
+                                                              (make-string (- (nth column widths)
+                                                                              (string-width text))
+                                                                           ?\s))))
+                                                  '(0 1 2 3) "  ")
+                                       (propertize (nth 4 row) 'face 'completions-annotations)
+                                       (propertize (nth 5 row) 'face 'shadow)))
+                         "  "))
+                       (cons kind (plist-get (nth 6 row) :number))))
+               rows)))
+   kinds))
 
 (defun devtools-saved-insert-number ()
   "Insert at point the number of a response or result set kept, as digits.
@@ -924,14 +932,14 @@ Pick it among those of the environment of `devtools-http-command-profile',
 newest first, responses and result sets apart, those of the current
 file's kind first (result sets in a query file).  Each shows its alias
 \(last, previous, last-N, first), its number, pinned if it is, and what
-it was: status, request and ## description, or rows, datasource and
---# description (else the SQL); typing any of them, or the SQL, finds
+it was: status, request and ## description, or rows, datasource, --#
+description and SQL, in that order for both; typing any of them finds
 it.  #7 inserts 7, for a call such as {{(response 7 ...)}}."
   (interactive)
   (barf-if-buffer-read-only)
   (let* ((profile (devtools-saved--profile nil))
          (kinds (if (bound-and-true-p devtools-sql-query-mode) '(result response) '(response result)))
-         (candidates (mapcan (lambda (kind) (devtools-saved--number-candidates kind profile)) kinds))
+         (candidates (devtools-saved--number-candidates kinds profile))
          (table (lambda (string predicate action)
                   (if (eq action 'metadata)
                       `(metadata

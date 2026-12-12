@@ -542,8 +542,9 @@ last      #3  12 rows  local/app  Orders of acme  select * from orders where cus
 previous  #2  1 row    local/app  select count(*) from orders  last-1 first
 ```
 
-A result set shows its query's `--#` description, if it had one, then its SQL.
-An entry's other aliases come last: `first` is also `last-2` here.  Pinned ones
+Both list the same columns in the same order: alias, number, status or rows,
+the request or datasource, the `##` or `--#` description, then, in shadow, a
+query's SQL and the other aliases: `first` is also `last-2` here.  Pinned ones
 say so.
 
 **Mappers.**  A value comes as text, as is: `{"customer": {{(response last

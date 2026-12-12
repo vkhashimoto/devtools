@@ -375,9 +375,9 @@ Warnings go to `devtools-saved-test--warnings'."
         (devtools-http-test--response-show devtools-http-test--response-json)
         (should (eq (key-binding "t") #'devtools-http-response-toggle-pin))
         (devtools-http-response-toggle-pin)
-        (should (string-match-p "  #0 pinned" (devtools-http-response--header-line)))
+        (should (string-match-p "  #0 pinned  sent " (devtools-http-response--header-line)))
         (devtools-http-response-toggle-pin)
-        (should (string-suffix-p "  #0" (devtools-http-response--header-line)))))
+        (should (string-match-p "  #0  sent " (devtools-http-response--header-line)))))
     (devtools-test--with-result
         (devtools-saved-add-results 'local "app" "select 1; select 2"
                                     (devtools-test--response (devtools-test--table '("a") '(("1")))
@@ -549,7 +549,7 @@ GET /orders/{{(response 9 \"data.id\")}}
         (should (eq (devtools-saved-test--send "## Resend") 'done))
         (should (= count 2))
         ;; Only the response shown is kept.
-        (should (string-match-p "200 OK .*  #0  resent after 401"
+        (should (string-match-p "200 OK .*  #0  sent [0-9:]+  resent after 401"
                                 (with-current-buffer response (devtools-http-response--header-line))))
         (should (equal (devtools-saved-test--kept 'response 'local) '(0)))
         (should (equal (devtools-saved-response 'last "ok" 'local) "true"))))))

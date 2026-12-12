@@ -200,7 +200,7 @@
           (should (<= before started (float-time)))
           ;; The history says the same.
           (should (eql (plist-get (car entries) :time) started))
-          (should (string-match-p (concat "  200 OK  [0-9]+ ms  [0-9.]+ [k]?B  sent "
+          (should (string-match-p (concat "  200 OK  [0-9]+ ms  [0-9.]+ [k]?B  #[0-9]+  sent "
                                           (regexp-quote (format-time-string "%T" started)))
                                   (devtools-http-response--header-line)))
           ;; g sends it anew, now.

@@ -1783,9 +1783,20 @@ it fails."
 (defun devtools-sql-fetch-value (datasource sql &rest keys)
   "Return the first column of the first row of SQL on DATASOURCE.
 That is text as Postgres writes it; nil if there is no row, or for
-NULL.  KEYS are those of `devtools-sql-fetch'."
-  (caar (plist-get (apply #'devtools-sql-fetch datasource sql (append keys '(:max-rows 1)))
-                   :rows)))
+NULL.  KEYS are those of `devtools-sql-fetch', and :mapper: with it,
+the value goes through that mapper, converted by its column's type (a
+NULL is :null), see `devtools-mapper-apply-cell'; still nil if there
+is no row:
+
+  (devtools-sql-fetch-value \"app\" \"select total from orders\" :mapper \\='json)"
+  (let* ((mapper (plist-get keys :mapper))
+         (keys (cl-loop for (key value) on keys by #'cddr
+                        unless (eq key :mapper) append (list key value)))
+         (result (apply #'devtools-sql-fetch datasource sql (append keys '(:max-rows 1))))
+         (row (car (plist-get result :rows))))
+    (cond ((null row) nil)
+          (mapper (devtools-mapper-apply-cell mapper (car row) (car (plist-get result :types))))
+          (t (car row)))))
 
 (defconst devtools-sql--json-number-types
   '("int2" "int4" "int8" "oid" "float4" "float8" "numeric")
@@ -1839,24 +1850,38 @@ rows."
                        rows ",")
             "]")))
 
-(defun devtools-sql--sql-function (datasource sql &rest values)
-  "Return the first value SQL returns on DATASOURCE: {{(sql DATASOURCE SQL ...)}}.
-It runs in the environment of the request or query file, VALUES going
-to $1, $2..., see `devtools-sql-fetch'.  Signal a `user-error' if it
-returns no row, or NULL."
-  (let* ((result (devtools-sql-fetch datasource sql :params values :max-rows 1))
-         (row (car (plist-get result :rows)))
-         (id (format "%s/%s" (devtools-sql--fetch-profile) datasource)))
-    (cond ((null row)
-           (user-error "No row from %s: %s" id (devtools-sql--query-summary sql)))
-          ((null (car row))
-           (user-error "NULL from %s: %s" id (devtools-sql--query-summary sql)))
-          (t (car row)))))
+(defun devtools-sql--sql-function (datasource sql &rest args)
+  "Return the first value SQL returns on DATASOURCE.
+{{(sql DATASOURCE SQL [VALUE ...] [MAPPER])}}: it runs in the
+environment of the request or query file, the VALUEs going to $1,
+$2..., see `devtools-sql-fetch'.  The value is text as Postgres writes
+it.  MAPPER, a last bare word (a VALUE is a string or a number), makes
+it JSON, SQL or URL text by its column's type, NULL too: see
+`devtools-mapper-apply-cell'.  Signal a `user-error' if it returns no
+row, or NULL without MAPPER, or if MAPPER is unknown, before running."
+  (pcase-let ((`(,values . ,mapper) (devtools-saved--mapper args)))
+    (when mapper
+      (devtools-mapper--function mapper))
+    (let* ((result (devtools-sql-fetch datasource sql :params values :max-rows 1))
+           (row (car (plist-get result :rows)))
+           (id (format "%s/%s" (devtools-sql--fetch-profile) datasource)))
+      (cond ((null row)
+             (user-error "No row from %s: %s" id (devtools-sql--query-summary sql)))
+            (mapper
+             (devtools-mapper-apply-cell mapper (car row) (car (plist-get result :types))))
+            ((null (car row))
+             (user-error "NULL from %s: %s" id (devtools-sql--query-summary sql)))
+            (t (car row))))))
 
 (defun devtools-sql--sql-json-function (datasource sql &rest values)
   "Return the rows of SQL on DATASOURCE as JSON: {{(sql-json DATASOURCE SQL ...)}}.
 It runs in the environment of the request or query file, VALUES going
-to $1, $2..., see `devtools-sql-fetch-json'."
+to $1, $2..., see `devtools-sql-fetch-json'.  It takes no mapper, its
+rows being JSON already: signal a `user-error' if the last of VALUES is
+a bare word, as a mapper is."
+  (when-let* ((mapper (cdr (devtools-saved--mapper values))))
+    (user-error "sql-json takes no mapper, `%s': its rows are JSON already; use sql for one value"
+                mapper))
   (devtools-sql-fetch-json datasource sql :params values))
 
 ;;; Copying a query to another query file

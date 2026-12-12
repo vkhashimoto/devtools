@@ -200,8 +200,10 @@ select * from orders where id = :id and customer = :customer;
 - `response`, `response-header`, `response-status`, `result`,
   `response-number` and `result-number` (`--@ n = {{(result-number last)}}`, the
   number `last` stands for), `sops`, `authinfo` (with a host: `{{(authinfo
-  "HOST")}}`) and your own functions work; `setting` and `value` read a
-  request, so they stop the run.
+  "HOST")}}`), `sql` and `sql-json` (a query on a datasource of the file's
+  environment, on its pool, see [Queries from Elisp](#queries-from-elisp)) and
+  your own functions work; `setting` and `value` read a request, so they stop
+  the run.
 - `C-c C-y` inserts the number of a result set or response kept, picked by
   its alias (`last`, `previous`, `last-2`, `first`) or what it was, result
   sets first: `{{(result 3 0 "id")}}` keeps naming #3 when newer ones come (see
@@ -735,7 +737,29 @@ and the calls of request files and of parameters (`{{(sql …)}}` and
   in the history of requests.
 - `devtools-sql-fetch-value` returns the first column of the first row (nil for
   no row, or NULL), `devtools-sql-fetch-json` the rows as a JSON array of
-  objects, as `{{(sql-json …)}}` does.  Both take the same keywords.
+  objects, as `{{(sql-json …)}}` does.  Both take the same keywords;
+  `devtools-sql-fetch-value` also `:mapper`, a
+  [mapper](http.md#saved-responses) the value goes through by its column's
+  type, NULL included (still nil for no row), as `{{(sql … json)}}` does:
+
+  ```elisp
+  (devtools-sql-fetch-value "app" "select total from orders where id = 1" :mapper 'json)
+  ;; => "120.50"
+  (devtools-sql-fetch-value "app" "select customer from orders where id = 1" :mapper 'sql)
+  ;; => "'acme'"
+  ```
+
+- `{{(sql "DATASOURCE" "SQL" VALUE… MAPPER)}}` is `devtools-sql-fetch-value`
+  for calls: VALUEs (strings, numbers, `{{name}}`) go to `$1`, `$2`…, and a
+  last bare word is the mapper.  Without one, no row or NULL is an error; with
+  one, only no row.  In a parameter's value, the `sql` mapper makes it an SQL
+  literal, the query file's environment giving the datasource:
+
+  ```sql
+  --@ email = billing@acme.example
+  --@ customer = {{(sql "app" "select name from customers where email = $1" {{email}} sql)}}
+  select * from orders where customer = :customer;
+  ```
 
 ## History of queries
 

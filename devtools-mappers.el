@@ -5,7 +5,8 @@
 ;; A mapper turns the value a {{(...)}} call reads into the text the
 ;; request needs.  It is the last argument, a bare word, of response,
 ;; response-header, response-status, result, response-number and
-;; result-number (see devtools-saved.el):
+;; result-number (see devtools-saved.el), and of sql (see
+;; `devtools-sql-fetch-value'):
 ;;
 ;;   {"customer": {{(response last "customer.name" json)}}}   "acme corp"
 ;;   GET /orders?customer={{(response last "customer.name" url)}}
@@ -14,9 +15,10 @@
 ;; function of that name.  It gets the value with its type, as
 ;; `json-parse-string' makes them: a string, a number, t (true), :false,
 ;; :null, a hash table (an object) or a vector (an array); a result
-;; set's cell is converted by its column's type, see
-;; `devtools-mapper-cell'.  While it runs, `devtools-mapper-text' holds
-;; a number as Postgres wrote it.  It returns a string or a number.
+;; set's cell, or the value of an sql call, is converted by its
+;; column's type, see `devtools-mapper-cell'.  While it runs,
+;; `devtools-mapper-text' holds a number as Postgres wrote it.  It
+;; returns a string or a number.
 ;;
 ;; `devtools-mapper-apply' applies one, for any function reading values.
 
@@ -35,8 +37,8 @@
   "Mappers by name, an alist (NAME . FUNCTION), looked up first.
 A mapper is the last argument, a bare word, of {{(response ...)}},
 {{(response-header ...)}}, {{(response-status ...)}}, {{(result ...)}},
-{{(response-number ...)}} and {{(result-number ...)}}; a name not here
-is the Elisp function of that name.
+{{(response-number ...)}}, {{(result-number ...)}} and {{(sql ...)}}; a
+name not here is the Elisp function of that name.
 See `devtools-mapper-apply' for what FUNCTION gets and returns."
   :type '(alist :key-type symbol :value-type function)
   :group 'devtools)

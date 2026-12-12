@@ -356,18 +356,25 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   - `{{(sql "DATASOURCE" "SQL")}}`: the first column of the first row of a query
     on a datasource of the environment (the request's, or the query file's),
     as Postgres writes it (`42`, `t`, `2024-01-31`); no row, or NULL, is an
-    error.  In Elisp, `devtools-sql-fetch-value`.
+    error.  A last bare word is a [mapper](#saved-responses), given the value
+    by its column's type as `result` does: `json` makes an `int4` `42`, a
+    `text` `"acme corp"` (quoted, escaped), a `numeric` `120.50` (its digits
+    kept) and NULL `null`; `sql` an SQL literal; `url` percent-encodes.  With
+    a mapper, NULL is no error: it goes to the mapper.  In Elisp,
+    `devtools-sql-fetch-value` (`:mapper 'json`).
   - `{{(sql-json "DATASOURCE" "SQL")}}`: its rows as a JSON array of objects,
     column → value: numbers, booleans and `json` as such, NULL as `null`, the
     rest as strings; `[]` for no rows, an error for more than
-    `devtools-sql-result-max-rows`.  In Elisp, `devtools-sql-fetch-json`.
+    `devtools-sql-result-max-rows`.  It takes no mapper, its rows being JSON
+    already: a last bare word is an error.  In Elisp, `devtools-sql-fetch-json`.
 
-  Values after the SQL are its `$1`, `$2`…, sent apart from it, so a parameter
-  never becomes SQL (a `{{name}}` inside the SQL's string is not replaced); the
-  SQL is then one statement.  The query runs on the pool, read-only connections
-  stay read-only, writes on writable production ones ask first, the
-  `:statement-timeout` applies, and it is not recorded in the history of
-  queries (see [Queries from Elisp](postgres.md#queries-from-elisp)):
+  Values after the SQL are its `$1`, `$2`…, strings, numbers or `{{name}}`,
+  sent apart from it, so a parameter never becomes SQL (a `{{name}}` inside the
+  SQL's string is not replaced); the SQL is then one statement.  The query runs
+  on the pool, read-only connections stay read-only, writes on writable
+  production ones ask first, the `:statement-timeout` applies, and it is not
+  recorded in the history of queries (see
+  [Queries from Elisp](postgres.md#queries-from-elisp)):
 
   ```
   ## Create an order for the newest customer
@@ -375,10 +382,15 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   POST /orders
   Content-Type: application/json
 
-  {"customer": {{(sql "app" "select id from customers where region = $1 order by created_at desc limit 1" {{region}})}},
+  {"customer": {{(sql "app" "select name from customers where region = $1 order by created_at desc limit 1" {{region}} json)}},
    "items": {{(sql-json "app" "select sku, quantity from cart_items where region = $1" {{region}})}}}
   #!
   ```
+
+  `{"customer": {{(sql "app" "select name from customers limit 1" json)}}}`
+  sends `{"customer": "acme"}`; without `json`, `{"customer": acme}`.
+  In a query file's parameter, `sql` makes the value an SQL literal:
+  `--@ customer = {{(sql "app" "select name from customers limit 1" sql)}}`.
 - A function sees the request: `(devtools-http-parameter "client")` (the block's
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
   the variable `devtools-http-context`, a plist with `:profile`, `:api`,
@@ -601,16 +613,17 @@ Content-Type: application/json
   strings or numbers: `{{(response last "data" "a.b" json)}}`,
   `{{(response-header last "Location" url)}}`, `{{(response-status last
   json)}}`, `{{(result last 0 "total" json)}}`, `{{(result last json)}}`,
-  `{{(result-number last json)}}`.  A
+  `{{(result-number last json)}}`, and after the values of `sql`:
+  `{{(sql "app" "select total from orders where id = $1" {{id}} json)}}`.  A
   column named by a bare word would be taken for a mapper: write `"id"`.
 - A mapper gets the value with its type, as `json-parse-string` reads JSON: a
   string, a number, `t` (true), `:false`, `:null`, a hash table (an object) or
   a vector (an array).  `response`: the value at the path, or without one the
   body parsed if it is JSON, else the body; `response-header`: a string;
   `response-status`, `response-number` and `result-number`: a number;
-  `result`: the cell by its column's type, integers and floats as numbers
-  (`numeric` too), `bool` as `t` or `:false`, `json` and `jsonb` parsed, NULL
-  as `:null`, any other type a string.
+  `result` and `sql`: the cell by its column's type, integers and floats as
+  numbers (`numeric` too), `bool` as `t` or `:false`, `json` and `jsonb`
+  parsed, NULL as `:null`, any other type a string.
 - A `numeric` keeps its digits: `120.50` stays `120.50`, and a big one all of
   them, through `json`, `json-string`, `sql` and `url`.  Other mappers get the
   Emacs number (120.5), and the text Postgres sent in `devtools-mapper-text`

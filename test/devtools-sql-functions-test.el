@@ -2,13 +2,15 @@
 
 ;; Run with run-tests.sh, which loads test/devtools-test.el first for its
 ;; helpers.  devtools-sql-fetch and its kin, and {{(sql ...)}} and
-;; {{(sql-json ...)}} in requests; with DEVTOOLS_PG_PORT set (demo
-;; database running), the integration tests query Postgres.
+;; {{(sql-json ...)}} in requests and in the values of query parameters,
+;; mappers included; with DEVTOOLS_PG_PORT set (demo database running),
+;; the integration tests query Postgres.
 
 ;;; Code:
 
 (require 'ert)
 (require 'devtools)
+(require 'devtools-show-value)
 (require 'devtools-http-test
          (expand-file-name "devtools-http-test" (file-name-directory (or load-file-name buffer-file-name))))
 
@@ -239,6 +241,126 @@ X-Id: {{(sql \"app\" \"select id from t where name = $1 and n = $2\" {{id}} 3)}}
       (should (equal (devtools-http-test--error #'devtools-http-test--resolve)
                      "NULL from local/app: select null")))))
 
+;;; Mappers
+
+(defun devtools-sql-functions-test--cell (type text)
+  "A reply with one row of one column, of the Postgres TYPE, holding TEXT."
+  (devtools-test--response
+   (list :columns (vector (list :name "v" :type type)) :rows (vector (vector text))
+         :totalRows 1 :command "SELECT 1")))
+
+(ert-deftest devtools-sql-functions-test-mapper ()
+  (let ((reply nil))
+    (devtools-sql-functions-test--stubbed reply
+      (cl-flet ((sql (type text &rest args)
+                  (setq reply (devtools-sql-functions-test--cell type text))
+                  (apply #'devtools-sql--sql-function "app" "select v from t" args)))
+        ;; By the column's type: a number bare, text quoted and escaped, a
+        ;; numeric's digits kept, NULL null.
+        (should (equal (sql "int4" "42" 'json) "42"))
+        (should (equal (sql "text" "acme \"inc\"" 'json) "\"acme \\\"inc\\\"\""))
+        (should (equal (sql "text" "42" 'json) "\"42\""))
+        (should (equal (sql "numeric" "120.50" 'json) "120.50"))
+        (should (equal (sql "numeric" "12345678901234567890.10" 'json) "12345678901234567890.10"))
+        (should (equal (sql "bool" "t" 'json) "true"))
+        (should (equal (sql "text" nil 'json) "null"))
+        (should (equal (sql "text" "it's" 'sql) "'it''s'"))
+        (should (equal (sql "int8" "7" 'sql) "7"))
+        (should (equal (sql "text" nil 'sql) "NULL"))
+        (should (equal (sql "text" "acme corp" 'url) "acme%20corp"))
+        ;; Without a mapper, text as Postgres writes it.
+        (should (equal (sql "numeric" "120.50") "120.50"))
+        (should (equal (sql "text" "acme \"inc\"") "acme \"inc\""))
+        ;; The values before the mapper go to $1, $2.
+        (should (equal (sql "int4" "1" "a" 2 'json) "1"))
+        (should (equal (plist-get (cadar sent) :params) ["a" "2"]))
+        ;; nil is NULL, no mapper.
+        (should (equal (sql "int4" "1" "a" nil) "1"))
+        (should (equal (plist-get (cadar sent) :params) ["a" nil]))
+        ;; An unknown mapper: nothing runs.
+        (setq sent nil)
+        (should (string-prefix-p (format-message "Unknown mapper `jsno'")
+                                 (cadr (should-error (sql "int4" "1" 'jsno) :type 'user-error))))
+        (should-not sent))
+      ;; No row is an error, mapper or not.
+      (setq reply (devtools-test--response (devtools-test--table '("v") nil)))
+      (should (equal (cadr (should-error (devtools-sql--sql-function "app" "select v from t" 'json)
+                                         :type 'user-error))
+                     "No row from local/app: select v from t"))
+      ;; sql-json takes no mapper.
+      (setq sent nil)
+      (should (equal (cadr (should-error (devtools-sql--sql-json-function "app" "select 1" "a" 'json)
+                                         :type 'user-error))
+                     (format-message "sql-json takes no mapper, `json': its rows are JSON already; use sql for one value")))
+      (should-not sent))))
+
+(ert-deftest devtools-sql-functions-test-fetch-value-mapper ()
+  (devtools-sql-functions-test--stubbed (devtools-sql-functions-test--cell "numeric" "120.50")
+    (should (equal (devtools-sql-fetch-value "app" "select v from t" :mapper 'json) "120.50"))
+    (should (equal (devtools-sql-fetch-value "app" "select v from t" :mapper 'sql :params '(1))
+                   "120.50"))
+    ;; :mapper is not one of devtools-sql-fetch's keys.
+    (should-not (plist-member (cadar sent) :mapper))
+    (should (equal (plist-get (cadar sent) :params) ["1"])))
+  (devtools-sql-functions-test--stubbed (devtools-sql-functions-test--cell "text" nil)
+    (should (equal (devtools-sql-fetch-value "app" "select null" :mapper 'json) "null"))
+    (should-not (devtools-sql-fetch-value "app" "select null")))
+  (devtools-sql-functions-test--stubbed (devtools-test--response (devtools-test--table '("n") nil))
+    (should-not (devtools-sql-fetch-value "app" "select 1 where false" :mapper 'json))))
+
+(ert-deftest devtools-sql-functions-test-request-mapper ()
+  (devtools-sql-functions-test--stubbed (devtools-sql-functions-test--cell "text" "acme \"inc\"")
+    (devtools-http-test--with-file "## Create
+#@ id = 7
+POST /orders?customer={{(sql \"app\" \"select name from customers where id = $1\" {{id}} url)}}
+
+{\"customer\": {{(sql \"app\" \"select name from customers where id = $1\" {{id}} json)}}}
+#!
+"
+      (devtools-http-test--goto "POST")
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (plist-get request :url) "http://api.test/orders?customer=acme%20%22inc%22"))
+        (should (equal (plist-get request :body) "{\"customer\": \"acme \\\"inc\\\"\"}"))
+        (should (equal (mapcar (lambda (call) (plist-get (cadr call) :params)) sent)
+                       '(["7"] ["7"])))))))
+
+;;; In the values of query parameters
+
+(ert-deftest devtools-sql-functions-test-query-parameter ()
+  (devtools-sql-functions-test--stubbed (devtools-sql-functions-test--cell "text" "it's")
+    (let ((profiles nil))
+      (cl-letf (((symbol-function 'devtools-sql-server-run)
+                 (lambda (_conn profile _method params callback &optional session)
+                   (push (list "query/execute" params session) sent)
+                   (push profile profiles)
+                   (funcall callback (devtools-sql-functions-test--cell "text" "it's") nil))))
+        (with-temp-buffer
+          (sql-mode)
+          (devtools-sql-query-mode 1)
+          (insert "--# By customer\n"
+                  "--@ id = 7\n"
+                  "--@ customer = {{(sql \"app\" \"select name from customers where id = $1\" {{id}} sql)}}\n"
+                  "select * from orders where customer = :customer;\n"
+                  "--!\n")
+          (setq-local devtools-sql-connection (devtools-test--conn 'local "app")
+                      devtools-sql-profile 'local)
+          ;; The query file's environment, not the command's.
+          (let ((devtools-sql-command-profile-function (lambda () 'prod)))
+            (should (equal (apply #'devtools-sql-resolve-query
+                                  (devtools-sql--query-bounds-at (point-min)))
+                           "--# By customer\nselect * from orders where customer = 'it''s';\n--!"))
+            (should (equal profiles '(local)))
+            (should (equal (plist-get (cadar sent) :params) ["7"]))
+            ;; C-c C-v on the call: what it returns, the query run once.
+            (goto-char (point-min))
+            (search-forward "(sql ")
+            (let (shown)
+              (cl-letf (((symbol-function 'message)
+                         (lambda (format &rest args) (setq shown (apply #'format-message format args)))))
+                (save-window-excursion (devtools-show-value)))
+              (should (equal shown "'it''s'")))
+            (should (equal profiles '(local local)))))))))
+
 ;;; Against a running Postgres (DEVTOOLS_PG_PORT)
 
 (ert-deftest devtools-sql-functions-test-postgres-fetch ()
@@ -321,5 +443,53 @@ GET /{{(sql \"app\" \"select nope from orders\")}}
       (devtools-http-test--goto "GET")
       (should (equal (devtools-http-test--error #'devtools-http-test--resolve)
                      "(sql \"app\" \"select nope from orders\") in the URL failed: local/app: column \"nope\" does not exist")))))
+
+(ert-deftest devtools-sql-functions-test-postgres-mapper ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-sql-functions-test--with-profiles
+    (devtools-http-test--with-file "## Order
+#@ id = 2
+POST /orders?customer={{(sql \"app\" \"select customer || ' corp' from orders where id = 1\" url)}}
+
+{\"id\": {{(sql \"app\" \"select id from orders where customer = $1\" \"globex\" json)}},
+ \"customer\": {{(sql \"app\" \"select customer || ' ' || chr(34) || 'x' || chr(34) from orders where id = $1\" {{id}} json)}},
+ \"total\": {{(sql \"app\" \"select total from orders where id = 1\" json)}},
+ \"big\": {{(sql \"app\" \"select 12345678901234567890.10::numeric\" json)}},
+ \"note\": {{(sql \"app\" \"select null::text\" json)}},
+ \"literal\": \"{{(sql \"app\" \"select customer from orders where id = $1\" {{id}} sql)}}\",
+ \"plain\": \"{{(sql \"app\" \"select total from orders where id = 1\")}}\"}
+#!
+
+## Null
+GET /{{(sql \"app\" \"select null::text\")}}
+#!
+"
+      (devtools-http-test--goto "POST")
+      (let ((request (devtools-http-test--resolve)))
+        (should (equal (plist-get request :url) "http://api.test/orders?customer=acme%20corp"))
+        (should (equal (plist-get request :body)
+                       (concat "{\"id\": 2,\n \"customer\": \"globex \\\"x\\\"\",\n \"total\": 120.50,\n"
+                               " \"big\": 12345678901234567890.10,\n \"note\": null,\n"
+                               " \"literal\": \"'globex'\",\n \"plain\": \"120.50\"}"))))
+      ;; Without a mapper, NULL is still an error.
+      (devtools-http-test--goto "GET")
+      (should (equal (devtools-http-test--error #'devtools-http-test--resolve)
+                     "NULL from local/app: select null::text")))
+    (should (equal (devtools-sql-fetch-value "app" "select total from orders where id = 1" :mapper 'json)
+                   "120.50"))))
+
+(ert-deftest devtools-sql-functions-test-postgres-query-parameter ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-query-file
+    (insert "--# Orders of the customer of #2\n"
+            "--@ id = 2\n"
+            "--@ customer = {{(sql \"app\" \"select customer from orders where id = $1\" {{id}} sql)}}\n"
+            "select id from orders where customer = :customer;\n"
+            "--!\n")
+    ;; The query file's environment: prod's app could not be reached.
+    (let* ((devtools-sql-command-profile-function (lambda () 'prod))
+           (query (apply #'devtools-sql-resolve-query (devtools-sql--query-bounds-at (point-min)))))
+      (should (equal query "--# Orders of the customer of #2\nselect id from orders where customer = 'globex';\n--!"))
+      (should (equal (devtools-sql-fetch-value "app" query :profile 'local) "2")))))
 
 ;;; devtools-sql-functions-test.el ends here

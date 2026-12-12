@@ -56,6 +56,9 @@
   `functions.el` in `devtools-http-request-directory`); `C-c d F` opens it.
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`,
   `response`, `response-header`, `response-status`, `result`).
+- `devtools-mappers`: names of mappers, the last argument of `{{(response …)}}`
+  and `{{(result …)}}` calls (`json`, `json-string`, `sql`, `url`), looked up
+  before Elisp functions, see [Saved responses](http.md#saved-responses).
 - `devtools-saved-responses-max`, `devtools-saved-results-max`: responses and
   result sets kept per environment for `{{(response …)}}` and `{{(result …)}}`
   (10,000 each, pinned ones included; nil: no limit).

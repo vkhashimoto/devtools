@@ -841,9 +841,9 @@ setting is unknown or a call is not one."
     (setting . devtools-http--setting-function)
     (value . devtools-http--value-function)
     (response . devtools-saved--response-function)
-    (response-header . devtools-saved-response-header)
-    (response-status . devtools-saved-response-status)
-    (result . devtools-saved-result))
+    (response-header . devtools-saved--response-header-function)
+    (response-status . devtools-saved--response-status-function)
+    (result . devtools-saved--result-function))
   "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
 A call looks NAME up here first, then calls the Elisp function NAME."
   :type '(alist :key-type symbol :value-type function)

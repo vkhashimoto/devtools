@@ -32,6 +32,11 @@
 ;;   {{(result last 0 "id")}}                a cell, ROW from 0, COLUMN
 ;;                                           a name or an index from 0
 ;;
+;; A last argument, a bare word, is a mapper making the value JSON, SQL
+;; or URL text, see devtools-mappers.el:
+;;
+;;   {{(response last "customer.name" json)}}   "acme corp", quoted
+;;
 ;; In Elisp: `devtools-saved-response', `devtools-saved-response-header',
 ;; `devtools-saved-response-status' and `devtools-saved-result'.
 
@@ -41,6 +46,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'devtools-profiles)
+(require 'devtools-mappers)
 
 (defvar devtools-http-context)
 (declare-function devtools-http-command-profile "devtools-http" ())
@@ -215,8 +221,9 @@ STORE is not written."
 (defun devtools-saved--data (kind profile entry)
   "Return the data of ENTRY of KIND for PROFILE, read from its file.
 That is a plist (:entry :headers :body) for a response, (:entry
-:columns :rows) for a result set; the last ones read are kept in
-memory.  Signal a `user-error' if its file is missing or damaged."
+:columns :types :rows) for a result set (without :types if kept before
+they were); the last ones read are kept in memory.  Signal a
+`user-error' if its file is missing or damaged."
   (let* ((file (devtools-saved--data-file kind profile (plist-get entry :number)))
          (cell (assoc file devtools-saved--cache)))
     (if cell
@@ -312,6 +319,8 @@ fetched.  Return RESPONSE with the number of each set kept as its
                                                   :total (plist-get set :totalRows))
                                             (list :columns (mapcar (lambda (column) (plist-get column :name))
                                                                    (plist-get set :columns))
+                                                  :types (mapcar (lambda (column) (plist-get column :type))
+                                                                 (plist-get set :columns))
                                                   :rows (plist-get set :rows)))))
                              (plist-put (copy-sequence set) :saved number)
                            set))
@@ -464,17 +473,21 @@ segments, taken as they are (for a key holding a dot)."
         ((proper-list-p path) path)
         (t (user-error "A path is a dotted string or a list, not %S" path))))
 
+(defun devtools-saved--parse (data)
+  "Return the body in DATA parsed as JSON, or `invalid'; parsing it once."
+  (or (plist-get data :json)
+      (let ((json (condition-case nil
+                      (json-parse-string (plist-get data :body)
+                                         :null-object :null :false-object :false)
+                    (json-error 'invalid))))
+        ;; DATA stays in `devtools-saved--cache': parsed once.
+        (plist-put data :json json)
+        json)))
+
 (defun devtools-saved--json (entry data label)
   "Return the body in DATA, of ENTRY, parsed as JSON, parsing it once.
 LABEL names ENTRY, for errors: signal a `user-error' if it is not JSON."
-  (let ((json (plist-get data :json)))
-    (unless json
-      (setq json (condition-case nil
-                     (json-parse-string (plist-get data :body)
-                                        :null-object :null :false-object :false)
-                   (json-error 'invalid)))
-      ;; DATA stays in `devtools-saved--cache': parsed once.
-      (plist-put data :json json))
+  (let ((json (devtools-saved--parse data)))
     (if (eq json 'invalid)
         (if (plist-get entry :truncated)
             (user-error "%s is not JSON (its body was cut, see `devtools-http-max-body-size'), so it has no fields"
@@ -484,14 +497,7 @@ LABEL names ENTRY, for errors: signal a `user-error' if it is not JSON."
 
 (defun devtools-saved--json-text (value)
   "Return the JSON VALUE as text: a string as it is, anything else as JSON."
-  (pcase value
-    ((pred stringp) value)
-    ((pred numberp) (number-to-string value))
-    (:true "true")
-    (:false "false")
-    (:null "null")
-    (_ (let ((json (json-serialize value :null-object :null :false-object :false)))
-         (if (multibyte-string-p json) json (decode-coding-string json 'utf-8))))))
+  (if (stringp value) value (devtools-mapper-json value)))
 
 (defun devtools-saved--walk (json segments label)
   "Return the value at SEGMENTS in JSON, as `json-parse-string' made it.
@@ -537,7 +543,7 @@ there is where a segment is not found."
          (entry (devtools-saved--find 'response which profile)))
     (list entry (devtools-saved--label 'response profile (plist-get entry :number)) profile)))
 
-(defun devtools-saved-response (which &optional path profile)
+(defun devtools-saved-response (which &optional path profile mapper)
   "Return the body of the response WHICH kept for PROFILE, or a field of it.
 WHICH is its number, or first, last, previous (the one before last) or
 last-N (N before last); see `devtools-saved-responses-max'.  PROFILE
@@ -548,43 +554,88 @@ With PATH, the body is JSON and the value at PATH is returned: a
 dotted string, \"data.items.0.id\", a number segment indexing an
 array, or a list of segments, (\"a.b\" 0), for a key holding a dot.  A
 string is returned as it is, anything else as JSON: a number, true,
-false, null, an object or an array, compact.  Signal a `user-error'
-saying what is kept, or what there is, if WHICH, a segment of PATH or
-a JSON body is missing, or the body is binary."
+false, null, an object or an array, compact.
+
+With MAPPER, the value goes through it, see `devtools-mapper-apply':
+the value at PATH as parsed, or without PATH the body parsed if it is
+JSON, else the body.  Signal a `user-error' saying what is kept, or
+what there is, if WHICH, a segment of PATH or a JSON body is missing,
+or the body is binary."
   (pcase-let* ((`(,entry ,label ,profile) (devtools-saved--response which profile))
                (segments (devtools-saved--path path)))
     (when (plist-get entry :binary)
       (user-error "%s has a binary body, not kept" label))
     (let ((data (devtools-saved--data 'response profile entry)))
-      (if segments
-          (devtools-saved--json-text
-           (devtools-saved--walk (devtools-saved--json entry data label) segments label))
-        (plist-get data :body)))))
+      (cond (segments
+             (let ((value (devtools-saved--walk (devtools-saved--json entry data label) segments label)))
+               (if mapper
+                   (devtools-mapper-apply mapper value)
+                 (devtools-saved--json-text value))))
+            (mapper
+             (let ((json (devtools-saved--parse data)))
+               (devtools-mapper-apply mapper (if (eq json 'invalid) (plist-get data :body) json))))
+            (t (plist-get data :body))))))
 
-(defun devtools-saved--response-function (which &rest path)
+(defun devtools-saved--mapper (args)
+  "Return ARGS, the arguments of a {{(...)}} call, as (ARGS . MAPPER).
+The last of ARGS is MAPPER if it is a symbol, a bare word: a path, a
+row or a column is a string or a number.  Else MAPPER is nil."
+  (let ((last (car (last args))))
+    (if (and last (symbolp last))
+        (cons (butlast args) last)
+      (cons args nil))))
+
+(defun devtools-saved--with-mapper (args count mapper)
+  "Return ARGS, then nil up to COUNT arguments, then MAPPER if non-nil."
+  (if mapper
+      (append args (make-list (max 0 (- count (length args))) nil) (list mapper))
+    args))
+
+(defun devtools-saved--response-function (which &rest args)
   "Return the body of the response WHICH, or the value at PATH in it.
-{{(response WHICH [PATH ...])}}: one PATH argument is dotted, several
-are the segments as they are; see `devtools-saved-response'."
-  (devtools-saved-response which (if (and path (null (cdr path)) (stringp (car path)))
-                                     (car path)
-                                   path)))
+{{(response WHICH [PATH ...] [MAPPER])}}: one PATH argument is dotted,
+several are the segments as they are; MAPPER is a bare word, see
+`devtools-saved-response'."
+  (pcase-let ((`(,path . ,mapper) (devtools-saved--mapper args)))
+    (devtools-saved-response which
+                             (if (and path (null (cdr path)) (stringp (car path)))
+                                 (car path)
+                               path)
+                             nil mapper)))
 
-(defun devtools-saved-response-header (which name &optional profile)
+(defun devtools-saved-response-header (which name &optional profile mapper)
   "Return the header NAME of the response WHICH kept for PROFILE.
 NAME ignores case; the first of several is returned.  See
-`devtools-saved-response' for WHICH and PROFILE; signal a `user-error'
-naming the headers it has if it has no NAME."
+`devtools-saved-response' for WHICH and PROFILE, and
+`devtools-mapper-apply' for MAPPER, given the header as a string.
+Signal a `user-error' naming the headers it has if it has no NAME."
   (pcase-let* ((`(,entry ,label ,profile) (devtools-saved--response which profile))
                (headers (plist-get (devtools-saved--data 'response profile entry) :headers))
-               (name (format "%s" name)))
-    (or (cdr (assoc-string name headers t))
-        (user-error "%s has no header %s; it has %s" label name
-                    (devtools-saved--names (mapcar #'car headers))))))
+               (name (format "%s" name))
+               (value (or (cdr (assoc-string name headers t))
+                          (user-error "%s has no header %s; it has %s" label name
+                                      (devtools-saved--names (mapcar #'car headers))))))
+    (if mapper (devtools-mapper-apply mapper value) value)))
 
-(defun devtools-saved-response-status (which &optional profile)
+(defun devtools-saved--response-header-function (which name &rest args)
+  "Return the header NAME of the response WHICH.
+{{(response-header WHICH NAME [MAPPER])}}, see
+`devtools-saved-response-header'."
+  (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
+    (apply #'devtools-saved-response-header which name (devtools-saved--with-mapper args 1 mapper))))
+
+(defun devtools-saved-response-status (which &optional profile mapper)
   "Return the status of the response WHICH kept for PROFILE, a number.
-See `devtools-saved-response' for WHICH and PROFILE."
-  (plist-get (car (devtools-saved--response which profile)) :status))
+See `devtools-saved-response' for WHICH and PROFILE, and
+`devtools-mapper-apply' for MAPPER, given the status."
+  (let ((status (plist-get (car (devtools-saved--response which profile)) :status)))
+    (if mapper (devtools-mapper-apply mapper status) status)))
+
+(defun devtools-saved--response-status-function (which &rest args)
+  "Return the status of the response WHICH.
+{{(response-status WHICH [MAPPER])}}, see `devtools-saved-response-status'."
+  (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
+    (apply #'devtools-saved-response-status which (devtools-saved--with-mapper args 1 mapper))))
 
 ;;; Result sets
 
@@ -611,16 +662,19 @@ COLUMN is a name, compared exactly then ignoring case, or an index from
                   (or name column)
                   (devtools-saved--names columns)))))
 
-(defun devtools-saved-result (which &optional row column profile)
+(defun devtools-saved-result (which &optional row column profile mapper)
   "Return the value at ROW and COLUMN of the result set WHICH kept for PROFILE.
 WHICH is its number, or first, last, previous (the one before last) or
 last-N (N before last); see `devtools-saved-results-max'.  ROW is from
 0, among the rows fetched; COLUMN a name or an index from 0; both
 default to 0.  PROFILE defaults to the environment of the request being
 made, else the command's (see `devtools-http-command-profile').  The
-value is text, as Postgres sends it.  Signal a `user-error' saying what
-is kept, or what there is, if WHICH, ROW or COLUMN is missing, or the
-value is NULL."
+value is text, as Postgres sends it.
+
+With MAPPER, the value goes through it, converted by its column's type
+(a NULL is :null): see `devtools-mapper-apply-cell'.  Signal a
+`user-error' saying what is kept, or what there is, if WHICH, ROW or
+COLUMN is missing, or the value is NULL without MAPPER."
   (let* ((profile (devtools-saved--profile profile))
          (entry (devtools-saved--find 'result which profile))
          (label (devtools-saved--label 'result profile (plist-get entry :number)))
@@ -636,9 +690,17 @@ value is NULL."
                     (if (and total (> total count)) (format " fetched, of %d" total) ""))))
     (let* ((data (devtools-saved--data 'result profile entry))
            (columns (plist-get data :columns))
-           (index (devtools-saved--column columns (or column 0) label)))
-      (or (elt (elt (plist-get data :rows) row) index)
-          (user-error "%s is NULL at row %d, column %s" label row (nth index columns))))))
+           (index (devtools-saved--column columns (or column 0) label))
+           (value (elt (elt (plist-get data :rows) row) index)))
+      (cond (mapper (devtools-mapper-apply-cell mapper value (nth index (plist-get data :types))))
+            (value)
+            (t (user-error "%s is NULL at row %d, column %s" label row (nth index columns)))))))
+
+(defun devtools-saved--result-function (which &rest args)
+  "Return the value at ROW and COLUMN of the result set WHICH.
+{{(result WHICH [ROW [COLUMN]] [MAPPER])}}, see `devtools-saved-result'."
+  (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
+    (apply #'devtools-saved-result which (devtools-saved--with-mapper args 3 mapper))))
 
 ;;; Listing
 

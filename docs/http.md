@@ -482,15 +482,73 @@ Content-Type: application/json
   last) or `last-2` (two before last), as written or from a parameter:
   `{{(response {{n}} "id")}}`.
 - A string field comes as is, a number formatted, `true`, `false` and `null` as
-  such, an object or an array as compact JSON, to paste in a JSON body.
+  such, an object or an array as compact JSON, to paste in a JSON body; a
+  string there needs quotes: a mapper, below.
 - A number not kept, a missing field, a body that is not JSON (or binary), a row
-  or column out of range, a NULL: nothing is sent, and the minibuffer says what
-  there is: `No response #7 in staging (#0–#5)`, `Response #5 in staging has no
-  data.id: data has the keys items, total`.
-- In Elisp, anywhere: `(devtools-saved-response N PATH PROFILE)`, PATH dotted
-  or a list of segments, `devtools-saved-response-header`,
-  `devtools-saved-response-status` and `(devtools-saved-result N ROW COLUMN
-  PROFILE)`; without PROFILE, the request's environment, else the command's.
+  or column out of range, a NULL (without a mapper): nothing is sent, and the
+  minibuffer says what there is: `No response #7 in staging (#0–#5)`,
+  `Response #5 in staging has no data.id: data has the keys items, total`.
+- In Elisp, anywhere: `(devtools-saved-response N PATH PROFILE MAPPER)`, PATH
+  dotted or a list of segments, `(devtools-saved-response-header N NAME PROFILE
+  MAPPER)`, `(devtools-saved-response-status N PROFILE MAPPER)` and
+  `(devtools-saved-result N ROW COLUMN PROFILE MAPPER)`; without PROFILE, the
+  request's environment, else the command's; MAPPER a symbol, or nil for the
+  text.
+
+**Mappers.**  A value comes as text, as is: `{"customer": {{(response last
+"headers.Accept")}}}` sends `{"customer": application/json}`, not JSON.  A
+last argument written as a bare word is a **mapper**, making the value the
+text its place needs:
+
+| Mapper | Returns | Example → sent |
+|--------|---------|----------------|
+| `json` | the value as JSON, compact: a string quoted and escaped, non-ASCII as is | `{"customer": {{(response last "headers.Accept" json)}}}` → `{"customer": "application/json"}` |
+| `json-string` | the value escaped for inside a JSON string, without the quotes (not a string: its JSON, escaped) | `{"note": "for {{(response last "name" json-string)}}"}` → `{"note": "for it's \"x\""}` |
+| `sql` | an SQL literal: `'it''s'`, `120.50`, `NULL`, `TRUE` / `FALSE`, an object or an array as its JSON, quoted | `{{(result last 0 "email" sql)}}` → `'a@x'` |
+| `url` | percent-encoded for a URL or a query string, a space as `%20` (not a string: its JSON) | `GET /orders?customer={{(response last "customer.name" url)}}` → `acme%20corp` |
+
+```
+## Order for the customer the query found
+POST /orders
+Content-Type: application/json
+
+{"total": {{(result last 0 "total" json)}}, "customer": {{(response last "customer.name" json)}}}
+#!
+```
+
+- It comes last, after the path, the header's name or ROW and COLUMN, which are
+  strings or numbers: `{{(response last "data" "a.b" json)}}`,
+  `{{(response-header last "Location" url)}}`, `{{(response-status last
+  json)}}`, `{{(result last 0 "total" json)}}`, `{{(result last json)}}`.  A
+  column named by a bare word would be taken for a mapper: write `"id"`.
+- A mapper gets the value with its type, as `json-parse-string` reads JSON: a
+  string, a number, `t` (true), `:false`, `:null`, a hash table (an object) or
+  a vector (an array).  `response`: the value at the path, or without one the
+  body parsed if it is JSON, else the body; `response-header`: a string;
+  `response-status`: a number; `result`: the cell by its column's type,
+  integers and floats as numbers (`numeric` too), `bool` as `t` or `:false`,
+  `json` and `jsonb` parsed, NULL as `:null`, any other type a string.
+- A `numeric` keeps its digits: `120.50` stays `120.50`, and a big one all of
+  them, through `json`, `json-string`, `sql` and `url`.  Other mappers get the
+  Emacs number (120.5), and the text Postgres sent in `devtools-mapper-text`
+  while they run.
+- Your own: any function of one argument returning a string or a number,
+  in the [functions file](#functions) like the others, named by the word:
+
+  ```elisp
+  (defun my-tags (tags)
+    "TAGS, an array of strings, joined by commas."
+    (mapconcat #'identity tags ","))
+  ```
+
+  `{"tags": "{{(response last "tags" my-tags)}}"}`.  `devtools-mappers` gives
+  mappers a name, looked up first (the four above).
+- An unknown mapper, one failing or returning anything else than a string or a
+  number: nothing is sent, and the minibuffer says why (`Unknown mapper
+  ‘jsno’`).
+- In Elisp, `(devtools-mapper-apply MAPPER VALUE)` applies one, and
+  `(devtools-mapper-apply-cell MAPPER TEXT TYPE)` to a value of a Postgres
+  type.
 
 **Pinning.**  `t` in a response buffer, or in a result buffer on the result at
 point, pins it: the header line says `#3 pinned`, and it is kept until you

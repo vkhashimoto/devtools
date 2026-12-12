@@ -1689,48 +1689,15 @@ means no limit for this request."
 
 ;;; Going to a request of this file
 
-(defun devtools-http--imenu-request-label (start)
-  "Return the label of the request of the block from START, its ## line.
-That is METHOD URL; when the block can't be read, its request line as
-written; nil without one."
-  (save-excursion
-    (goto-char start)
-    (forward-line 1)
-    (let ((end (if (re-search-forward devtools-http--block-marker-regexp nil t)
-                   (line-beginning-position)
-                 (point-max))))
-      (condition-case nil
-          (let ((request (devtools-http--parse-block start end)))
-            (devtools-imenu--label (concat (plist-get request :method) " "
-                                           (plist-get request :url))))
-        (user-error
-         (goto-char start)
-         (forward-line 1)
-         (let ((case-fold-search t)
-               label)
-           (while (and (not label) (< (point) end))
-             (unless (or (looking-at "[ \t]*\\(?:$\\|#\\)")
-                         (devtools-http--variable-line)
-                         (looking-at devtools-http--unset-line-regexp))
-               (setq label (devtools-imenu--label
-                            (buffer-substring-no-properties (point) (line-end-position)))))
-             (forward-line 1))
-           label))))))
-
 (defun devtools-http-imenu-create-index ()
-  "Return the imenu index of this request file: its requests, in order.
-A request is listed by its ## description, else by its METHOD URL, at
-its ## line."
+  "Return the imenu index of this request file: its ## descriptions, in order.
+Each is at its ## line; requests without one are not listed."
   (save-excursion
     (goto-char (point-min))
     (let (entries)
       (while (re-search-forward devtools-http--block-start-regexp nil t)
-        (let ((start (match-beginning 0))
-              (description (match-string-no-properties 1)))
-          (when-let* ((label (if (string-empty-p description)
-                                 (devtools-http--imenu-request-label start)
-                               description)))
-            (push (cons label start) entries))))
+        (unless (string-empty-p (match-string 1))
+          (push (cons (match-string-no-properties 1) (match-beginning 0)) entries)))
       (devtools-imenu--index (nreverse entries)))))
 
 ;;; Modes

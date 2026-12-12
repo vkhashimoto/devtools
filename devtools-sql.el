@@ -1667,7 +1667,7 @@ Words are those of `devtools-sql-forward-word'."
 
 (defun devtools-imenu ()
   "Go to a query or request of this file, picked by its description.
-Those without one are listed by their first line.  It is
+Only those with a --# or ## description are listed.  It is
 `consult-imenu' when consult is installed, else `imenu'; see
 `devtools-sql-imenu-create-index' and `devtools-http-imenu-create-index'."
   (interactive)
@@ -1696,12 +1696,6 @@ it has what was added since, saved or not."
     (setq devtools-imenu--saved nil))
   (setq imenu--index-alist nil))
 
-(defun devtools-imenu--label (text)
-  "Return TEXT, the first line of a query or request, as its label.
-Runs of spaces are one, and a long line is cut to 60 columns."
-  (truncate-string-to-width (replace-regexp-in-string "[ \t]+" " " (string-trim text))
-                            60 nil nil t))
-
 (defun devtools-imenu--index (entries)
   "Return ENTRIES, each (LABEL . POSITION), as an imenu index.
 imenu keeps only one of the entries with the same label, so each of
@@ -1717,46 +1711,16 @@ those gets its line number: LABEL (line N).  Positions are markers when
                     (if imenu-use-markers (copy-marker position) position)))
             entries)))
 
-(defun devtools-sql--imenu-entry (start end)
-  "Return the imenu entry of the query between START and END, or nil.
-That is (LABEL . POSITION): its --# description and that line, else
-its first line of SQL and where it starts.  Nil when it has only
-parameter, setting and comment lines."
-  (save-excursion
-    (goto-char start)
-    (skip-chars-forward " \t\n" end)
-    (let ((query-start (point)))
-      (if (and (looking-at devtools-sql--query-marker-regexp)
-               (not (string-empty-p (match-string 1))))
-          (cons (match-string-no-properties 1) query-start)
-        (let ((case-fold-search t)
-              (skip (concat "[ \t]*\\(?:$\\|--\\)\\|" devtools-sql--setting-line-regexp
-                            "\\|" devtools-sql--unset-line-regexp
-                            "\\|" devtools-sql--set-command-regexp))
-              label)
-          (while (and (not label) (< (point) end))
-            (unless (looking-at skip)
-              (setq label (devtools-imenu--label
-                           (buffer-substring-no-properties (point) (line-end-position)))))
-            (forward-line 1))
-          (and label (cons label query-start)))))))
-
 (defun devtools-sql-imenu-create-index ()
-  "Return the imenu index of this query file: its queries, in order.
-A query is listed by its --# description, at its --# line; one without
-is listed by its first line of SQL, at its start.  Queries are those
-\\[devtools-sql-run] runs, see `devtools-sql--query-bounds-at'."
+  "Return the imenu index of this query file: its --# descriptions, in order.
+Each is at its --# line, whether SQL follows it or not; queries without
+one are not listed."
   (save-excursion
     (goto-char (point-min))
-    (let ((between (concat "[ \t]*$\\|" devtools-sql--query-end-regexp))
-          entries)
-      (while (not (eobp))
-        (if (looking-at between)
-            (forward-line 1)
-          (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at (point))))
-            (when-let* ((entry (devtools-sql--imenu-entry start end)))
-              (push entry entries))
-            (goto-char (max end (line-beginning-position 2))))))
+    (let (entries)
+      (while (re-search-forward devtools-sql--query-marker-regexp nil t)
+        (unless (string-empty-p (match-string 1))
+          (push (cons (match-string-no-properties 1) (match-beginning 0)) entries)))
       (devtools-imenu--index (nreverse entries)))))
 
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)

@@ -102,19 +102,25 @@
 (ert-deftest devtools-imenu-test-sql-index ()
   (devtools-imenu-test--with-query-buffer devtools-imenu-test--sql
     (should (eq imenu-create-index-function #'devtools-sql-imenu-create-index))
-    ;; Described queries at their --# line, others by their first SQL
-    ;; line, at their start, each statement of a paragraph its own;
-    ;; parameter and comment lines alone are none.
+    ;; Only the --# descriptions, at their line: queries without one,
+    ;; or with an empty --#, are not listed.
     (should (equal (devtools-imenu-test--index)
-                   `(("Unpaid invoices" 3)
-                     ("select 1;" 6)
-                     ("select 2;" 7)
+                   '(("Unpaid invoices" 3)
                      ("Monthly revenue" 12)
-                     ("select right_after_the_end;" 19)
                      ("Twice (line 20)" 20)
-                     ("Twice (line 23)" 23)
-                     ("select empty_description;" 25)
-                     (,(truncate-string-to-width (concat "select " (make-string 70 ?x) ";") 60 nil nil t) 28))))))
+                     ("Twice (line 23)" 23))))))
+
+(ert-deftest devtools-imenu-test-sql-heading ()
+  ;; A --# line with no SQL under it is listed all the same, as a
+  ;; heading; the queries after the blank line are not.
+  (devtools-imenu-test--with-query-buffer
+      (concat "--# ID = 1\n"
+              "\n"
+              "--@ id = 3\n"
+              "select * from orders where id = :id;\n"
+              "\n"
+              "select * from orders where id = 1;\n")
+    (should (equal (devtools-imenu-test--index) '(("ID = 1" 1))))))
 
 (ert-deftest devtools-imenu-test-sql-index-markers ()
   (devtools-imenu-test--with-query-buffer "--# One\nselect 1;\n"
@@ -159,14 +165,11 @@
 (ert-deftest devtools-imenu-test-http-index ()
   (devtools-imenu-test--with-request-buffer devtools-imenu-test--http
     (should (eq imenu-create-index-function #'devtools-http-imenu-create-index))
-    ;; Described requests, others by METHOD URL (or their request line
-    ;; as written, when the block can't be read), all at their ## line.
+    ;; Only the ## descriptions, at their line: requests without one
+    ;; are not listed.
     (should (equal (devtools-imenu-test--index)
                    '(("Get an order (line 4)" 4)
-                     ("GET https://example.test/health" 8)
-                     ("POST /orders" 13)
-                     ("Get an order (line 20)" 20)
-                     ("DELETE /orders/{{id}}" 23))))))
+                     ("Get an order (line 20)" 20))))))
 
 (ert-deftest devtools-imenu-test-http-mode ()
   ;; devtools-http-mode has the index by itself; the request mode keeps it.

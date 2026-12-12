@@ -23,14 +23,17 @@
 ;; never dropped, nor cleared by M-x devtools-saved-clear; d in the list
 ;; deletes one.
 ;;
-;; Request templates read them by number, or first, last, previous and
-;; last-N, in their environment (see `devtools-http-functions'):
+;; Request templates and the parameter values of query files read them
+;; by number, or first, last, previous and last-N, in their environment
+;; (see `devtools-http-functions'):
 ;;
 ;;   {{(response last "data.items.0.id")}}   a JSON field, or the body
 ;;   {{(response-header 3 "Location")}}      a header
 ;;   {{(response-status previous)}}          the status
 ;;   {{(result last 0 "id")}}                a cell, ROW from 0, COLUMN
 ;;                                           a name or an index from 0
+;;   {{(response-number last)}}              the number last stands for,
+;;                                           and result-number
 ;;
 ;; A last argument, a bare word, is a mapper making the value JSON, SQL
 ;; or URL text, see devtools-mappers.el:
@@ -38,7 +41,8 @@
 ;;   {{(response last "customer.name" json)}}   "acme corp", quoted
 ;;
 ;; In Elisp: `devtools-saved-response', `devtools-saved-response-header',
-;; `devtools-saved-response-status' and `devtools-saved-result'.
+;; `devtools-saved-response-status', `devtools-saved-result',
+;; `devtools-saved-response-number' and `devtools-saved-result-number'.
 
 ;;; Code:
 
@@ -637,6 +641,20 @@ See `devtools-saved-response' for WHICH and PROFILE, and
   (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
     (apply #'devtools-saved-response-status which (devtools-saved--with-mapper args 1 mapper))))
 
+(defun devtools-saved-response-number (which &optional profile mapper)
+  "Return the number of the response WHICH kept for PROFILE.
+WHICH is a number, or first, last, previous or last-N: the number it
+stands for now, 7 say.  See `devtools-saved-response' for WHICH and
+PROFILE, and `devtools-mapper-apply' for MAPPER, given the number."
+  (let ((number (plist-get (car (devtools-saved--response which profile)) :number)))
+    (if mapper (devtools-mapper-apply mapper number) number)))
+
+(defun devtools-saved--response-number-function (which &rest args)
+  "Return the number of the response WHICH.
+{{(response-number WHICH [MAPPER])}}, see `devtools-saved-response-number'."
+  (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
+    (apply #'devtools-saved-response-number which (devtools-saved--with-mapper args 1 mapper))))
+
 ;;; Result sets
 
 (defun devtools-saved--index (value what label)
@@ -701,6 +719,21 @@ COLUMN is missing, or the value is NULL without MAPPER."
 {{(result WHICH [ROW [COLUMN]] [MAPPER])}}, see `devtools-saved-result'."
   (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
     (apply #'devtools-saved-result which (devtools-saved--with-mapper args 3 mapper))))
+
+(defun devtools-saved-result-number (which &optional profile mapper)
+  "Return the number of the result set WHICH kept for PROFILE.
+WHICH is a number, or first, last, previous or last-N: the number it
+stands for now.  See `devtools-saved-result' for WHICH and PROFILE, and
+`devtools-mapper-apply' for MAPPER, given the number."
+  (let* ((profile (devtools-saved--profile profile))
+         (number (plist-get (devtools-saved--find 'result which profile) :number)))
+    (if mapper (devtools-mapper-apply mapper number) number)))
+
+(defun devtools-saved--result-number-function (which &rest args)
+  "Return the number of the result set WHICH.
+{{(result-number WHICH [MAPPER])}}, see `devtools-saved-result-number'."
+  (pcase-let ((`(,args . ,mapper) (devtools-saved--mapper args)))
+    (apply #'devtools-saved-result-number which (devtools-saved--with-mapper args 1 mapper))))
 
 ;;; Listing
 

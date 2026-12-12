@@ -4,7 +4,8 @@
 
 ;; A mapper turns the value a {{(...)}} call reads into the text the
 ;; request needs.  It is the last argument, a bare word, of response,
-;; response-header, response-status and result (see devtools-saved.el):
+;; response-header, response-status, result, response-number and
+;; result-number (see devtools-saved.el):
 ;;
 ;;   {"customer": {{(response last "customer.name" json)}}}   "acme corp"
 ;;   GET /orders?customer={{(response last "customer.name" url)}}
@@ -33,8 +34,9 @@
     (url . devtools-mapper-url))
   "Mappers by name, an alist (NAME . FUNCTION), looked up first.
 A mapper is the last argument, a bare word, of {{(response ...)}},
-{{(response-header ...)}}, {{(response-status ...)}} and
-{{(result ...)}}; a name not here is the Elisp function of that name.
+{{(response-header ...)}}, {{(response-status ...)}}, {{(result ...)}},
+{{(response-number ...)}} and {{(result-number ...)}}; a name not here
+is the Elisp function of that name.
 See `devtools-mapper-apply' for what FUNCTION gets and returns."
   :type '(alist :key-type symbol :value-type function)
   :group 'devtools)

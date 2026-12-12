@@ -197,9 +197,11 @@ select * from orders where id = :id and customer = :customer;
   parameters it does not use are not.  An `@set` line binds its value as
   written, and the header line shows it so: each run makes its calls again,
   `last` being the newest result set then.
-- `response`, `response-header`, `response-status`, `result`, `sops`,
-  `authinfo` (with a host: `{{(authinfo "HOST")}}`) and your own functions
-  work; `setting` and `value` read a request, so they stop the run.
+- `response`, `response-header`, `response-status`, `result`,
+  `response-number` and `result-number` (`--@ n = {{(result-number last)}}`, the
+  number `last` stands for), `sops`, `authinfo` (with a host: `{{(authinfo
+  "HOST")}}`) and your own functions work; `setting` and `value` read a
+  request, so they stop the run.
 - A call failing (unknown function, nothing kept at that number, a bad
   mapper…) stops the run before anything is sent, the message naming the
   parameter: `Parameter id: No result set #9 in local (#0–#5)`.

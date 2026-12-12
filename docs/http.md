@@ -326,7 +326,8 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
     `{{(value "client-id" "auth")}}` for another API of the environment.  In
     Elisp, `devtools-http-value`.
   - `{{(response last "id")}}`, `{{(response-header …)}}`,
-    `{{(response-status …)}}` and `{{(result …)}}`: earlier responses and
+    `{{(response-status …)}}`, `{{(result …)}}`, `{{(response-number …)}}`
+    and `{{(result-number …)}}`: earlier responses and
     result sets, see [Saved responses](#saved-responses).
 - A function sees the request: `(devtools-http-parameter "client")` (the block's
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
@@ -470,6 +471,7 @@ Requests read them, in their own environment:
 | `{{(response-header N "Location")}}` | a header, its name ignoring case (the first of several) |
 | `{{(response-status N)}}` | the status |
 | `{{(result N ROW COLUMN)}}` | the value at ROW (from 0) and COLUMN (a name, or an index from 0) of result set #N, among the rows fetched; both default to 0 |
+| `{{(response-number N)}}`, `{{(result-number N)}}` | the number N stands for now: `7` for `last` when #7 is the newest |
 
 ```
 ## Order what the cart returned, for the customer the query found
@@ -492,8 +494,10 @@ Content-Type: application/json
   `Response #5 in staging has no data.id: data has the keys items, total`.
 - In Elisp, anywhere: `(devtools-saved-response N PATH PROFILE MAPPER)`, PATH
   dotted or a list of segments, `(devtools-saved-response-header N NAME PROFILE
-  MAPPER)`, `(devtools-saved-response-status N PROFILE MAPPER)` and
-  `(devtools-saved-result N ROW COLUMN PROFILE MAPPER)`; without PROFILE, the
+  MAPPER)`, `(devtools-saved-response-status N PROFILE MAPPER)`,
+  `(devtools-saved-result N ROW COLUMN PROFILE MAPPER)`,
+  `(devtools-saved-response-number N PROFILE MAPPER)` and
+  `(devtools-saved-result-number N PROFILE MAPPER)`; without PROFILE, the
   request's environment, else the command's; MAPPER a symbol, or nil for the
   text.
 
@@ -521,15 +525,17 @@ Content-Type: application/json
 - It comes last, after the path, the header's name or ROW and COLUMN, which are
   strings or numbers: `{{(response last "data" "a.b" json)}}`,
   `{{(response-header last "Location" url)}}`, `{{(response-status last
-  json)}}`, `{{(result last 0 "total" json)}}`, `{{(result last json)}}`.  A
+  json)}}`, `{{(result last 0 "total" json)}}`, `{{(result last json)}}`,
+  `{{(result-number last json)}}`.  A
   column named by a bare word would be taken for a mapper: write `"id"`.
 - A mapper gets the value with its type, as `json-parse-string` reads JSON: a
   string, a number, `t` (true), `:false`, `:null`, a hash table (an object) or
   a vector (an array).  `response`: the value at the path, or without one the
   body parsed if it is JSON, else the body; `response-header`: a string;
-  `response-status`: a number; `result`: the cell by its column's type,
-  integers and floats as numbers (`numeric` too), `bool` as `t` or `:false`,
-  `json` and `jsonb` parsed, NULL as `:null`, any other type a string.
+  `response-status`, `response-number` and `result-number`: a number;
+  `result`: the cell by its column's type, integers and floats as numbers
+  (`numeric` too), `bool` as `t` or `:false`, `json` and `jsonb` parsed, NULL
+  as `:null`, any other type a string.
 - A `numeric` keeps its digits: `120.50` stays `120.50`, and a big one all of
   them, through `json`, `json-string`, `sql` and `url`.  Other mappers get the
   Emacs number (120.5), and the text Postgres sent in `devtools-mapper-text`

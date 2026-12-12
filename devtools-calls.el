@@ -45,7 +45,9 @@
     (response . devtools-saved--response-function)
     (response-header . devtools-saved--response-header-function)
     (response-status . devtools-saved--response-status-function)
-    (result . devtools-saved--result-function))
+    (response-number . devtools-saved--response-number-function)
+    (result . devtools-saved--result-function)
+    (result-number . devtools-saved--result-number-function))
   "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
 A call looks NAME up here first, then calls the Elisp function NAME.
 The calls of request files and those of the parameters of query files

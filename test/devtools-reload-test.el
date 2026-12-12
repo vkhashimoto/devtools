@@ -26,7 +26,9 @@ stderr buffer; the fake one is stopped afterwards."
          (devtools-server--process nil)
          (devtools-server--started nil)
          (devtools-server--generation devtools-server--generation)
-         (devtools-server--stopped-generation devtools-server--stopped-generation))
+         (devtools-server--stopped-generation devtools-server--stopped-generation)
+         ;; The fake's sentinel may run after this, finding it in none.
+         (devtools-server--generations (make-hash-table :test #'eq :weakness 'key)))
      (unwind-protect
          (progn
            ;; The fake answers nothing, not even initialize.

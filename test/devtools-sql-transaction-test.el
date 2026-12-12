@@ -188,6 +188,42 @@ first."
               (remove-hook 'kill-buffer-query-functions #'devtools-sql--confirm-kill t))
             (kill-buffer buffer)))))))
 
+(ert-deftest devtools-sql-transaction-test-quit-asks ()
+  (devtools-test--with-profiles
+    (cl-letf (((symbol-function 'devtools-server-running-p) #'always))
+      (let ((app (generate-new-buffer "app.sql"))
+            (report (generate-new-buffer "report.sql")))
+        (unwind-protect
+            (progn
+              (with-current-buffer app
+                (devtools-sql--mark-buffer (devtools-test--conn 'local "app") 'local)
+                (setq devtools-sql--session (cons (devtools-server-generation) "s1")
+                      devtools-sql--tx-status "transaction"))
+              (with-current-buffer report
+                (devtools-sql--mark-buffer (devtools-test--conn 'local "app") 'local)
+                (setq devtools-sql-query-name "report"
+                      devtools-sql--session (cons (devtools-server-generation) "s2")
+                      devtools-sql--tx-status "idle"))
+              (should (memq #'devtools-sql--confirm-quit kill-emacs-query-functions))
+              ;; One open: asked, naming it; no keeps Emacs.
+              (should (equal (devtools-test--answering nil
+                               (should-not (devtools-sql--confirm-quit)))
+                             '("1 open transaction (local/app); quit and roll it back? ")))
+              (should (length= (devtools-test--answering t (should (devtools-sql--confirm-quit))) 1))
+              ;; Two: one question for both.
+              (with-current-buffer report (setq devtools-sql--tx-status "transaction"))
+              ;; In buffer order, whichever comes first.
+              (should (member (car (devtools-test--answering nil (devtools-sql--confirm-quit)))
+                              '("2 open transactions (local/app, local/app/report); quit and roll them back? "
+                                "2 open transactions (local/app/report, local/app); quit and roll them back? ")))
+              ;; Failed, or of a server that stopped: nothing to lose.
+              (with-current-buffer app (setq devtools-sql--tx-status "failed"))
+              (with-current-buffer report
+                (setq devtools-sql--session (cons (1- (devtools-server-generation)) "s2")))
+              (should-not (devtools-test--answering nil (should (devtools-sql--confirm-quit)))))
+          (kill-buffer app)
+          (kill-buffer report))))))
+
 (ert-deftest devtools-sql-transaction-test-server-stopped ()
   (let ((stale (generate-new-buffer "stale.sql"))
         (live (generate-new-buffer "live.sql"))

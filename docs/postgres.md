@@ -318,7 +318,9 @@ ran), besides "in transaction" in the header lines:
 - the bar is thicker, in `devtools-block-transaction` (orange), or
   `devtools-block-transaction-failed` (red), whatever the environment's color;
 - killing the buffer asks first, since closing its session rolls the
-  transaction back.
+  transaction back; quitting Emacs (`C-x C-c`) asks once for all of them,
+  naming them (`2 open transactions (local/app, prod/app/cleanup); quit and roll
+  them back?`).
 
 They follow each run, and go when the session does: the connection reopened
 with new settings, or the server stopped, which rolls the transaction back.

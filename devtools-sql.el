@@ -702,6 +702,29 @@ Killing it closes the session, which rolls the transaction back.  For
                         (devtools-sql--server-id devtools-sql-connection devtools-sql-profile)))))
 (put 'devtools-sql--confirm-kill 'permanent-local-hook t)
 
+(defun devtools-sql--confirm-quit ()
+  "Ask before quitting Emacs while query files are in a transaction.
+Quitting stops the server, which rolls them back.  For
+`kill-emacs-query-functions'."
+  (let ((open (seq-filter (lambda (buffer)
+                            (with-current-buffer buffer
+                              (and (equal devtools-sql--tx-status "transaction")
+                                   (devtools-sql--session-live-p))))
+                          (buffer-list))))
+    (or (null open)
+        (y-or-n-p (format "%d open transaction%s (%s); quit and roll %s back? "
+                          (length open) (if (cdr open) "s" "")
+                          (mapconcat (lambda (buffer)
+                                       (with-current-buffer buffer
+                                         (concat (format "%s/%s" devtools-sql-profile
+                                                         (plist-get devtools-sql-connection :name))
+                                                 (and devtools-sql-query-name
+                                                      (concat "/" devtools-sql-query-name)))))
+                                     open ", ")
+                          (if (cdr open) "them" "it"))))))
+
+(add-hook 'kill-emacs-query-functions #'devtools-sql--confirm-quit)
+
 (defun devtools-sql--server-stopped ()
   "Forget the transaction state of the sessions of a server that stopped.
 Their connections closed with it, which rolled their transactions back.

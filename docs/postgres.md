@@ -27,6 +27,7 @@ result buffer; `C-c d p p` opens a psql REPL instead.
 | `C-c d p F` | Find a query file of any environment |
 | `C-c d p s` | Find a query of the environment by its `--#` description |
 | `C-c d p S` | Find a query of any environment by its description |
+| `C-c d p o` | Go to another open query file, of any environment (see [Open files](environments.md#open-files)) |
 | `C-c d p h` | History of queries and exports (see [History of queries](#history-of-queries)) |
 
 ## Query files
@@ -75,10 +76,11 @@ SQL follows it or not (a `--#` line alone works as a heading).  Queries without
 one aren't listed.  It is `consult-imenu` with consult, else `imenu`; unsaved
 changes count.
 
-To go back to a file already open, `C-c d o` (`C-c C-o` in a query file) lists
-the other open files of the environment, query and request files, and `C-c d O`
+To go back to a file already open, `C-c d E` (`C-c C-o` in a query file) lists
+the other open files of the environment, query and request files, and `C-c d p o`
 (`C-u C-c C-o`) the open query files of every environment, with their
-descriptions too; see [Open files](environments.md#open-files).
+descriptions too; `C-c d o` goes back to the file shown before.  See
+[Open files](environments.md#open-files).
 
 ## The query at point
 

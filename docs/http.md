@@ -50,6 +50,7 @@ A request file's `#@@` settings override these keys, see [Settings](#settings).
 | `C-c d h F` | Find a request file of any environment |
 | `C-c d h s` | Find a request of the environment by its `##` description |
 | `C-c d h S` | Find a request of any environment by its description |
+| `C-c d h o` | Go to another open request file, of any environment (see [Open files](environments.md#open-files)) |
 | `C-c d h h` | History of requests (see [History of requests](#history-of-requests)) |
 
 ## Request files
@@ -131,10 +132,11 @@ In a request or response buffer they look in that buffer's environment, and
 `-e` picks another one for once (`C-c d -e prod RET h f`); a prefix argument
 (`C-c d h C-u f`) looks in every environment.
 
-To go back to a file already open, `C-c d o` (`C-c C-o` in a request file) lists
-the other open files of the environment, request and query files, and `C-c d O`
+To go back to a file already open, `C-c d E` (`C-c C-o` in a request file) lists
+the other open files of the environment, request and query files, and `C-c d h o`
 (`C-u C-c C-o`) the open request files of every environment, with their
-descriptions too; see [Open files](environments.md#open-files).
+descriptions too; `C-c d o` goes back to the file shown before.  See
+[Open files](environments.md#open-files).
 
 ## Parameters
 

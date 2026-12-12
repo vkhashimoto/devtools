@@ -75,8 +75,8 @@ the top and a submenu per module.
 | `C-c d -e` | Environment for the next command only             |
 | `C-c d p`  | Postgres submenu, see [Postgres](postgres.md#keys) |
 | `C-c d h`  | HTTP submenu, see [HTTP](http.md#keys)            |
-| `C-c d o`  | Go to another open query or request file of the environment (see [Open files](#open-files)) |
-| `C-c d O`  | Go to another open file of this buffer's module, in any environment |
+| `C-c d E`  | Go to another open query or request file of the environment (see [Open files](#open-files)) |
+| `C-c d o`  | Go back to the open query or request file shown before this one |
 | `C-c d H`  | History of queries and requests together (see [History](history.md)) |
 | `C-c d P`  | Open the profiles file, `devtools-profiles-file`  |
 | `C-c d F`  | Open the functions file of request files, see [Functions](http.md#functions) |
@@ -114,12 +114,11 @@ it inside the submenu instead (`C-c d p C-u q` is the same as `C-c d p n`,
 
 ## Open files
 
-`C-c d o` (`devtools-find-open-environment`) lists the other open query and
-request files of the environment, grouped by module; `C-c d O`
-(`devtools-find-open-module`) those of the current buffer's module (query files
-in a query file, a psql REPL or a result buffer; request files in a request file
-or a response buffer) in every environment, grouped by environment, and outside
-those, the open files of every module.  Each shows its environment (in its
+`C-c d E` (`devtools-find-open-environment`) lists the other open query and
+request files of the environment, grouped by module; `C-c d p o` and `C-c d h o`
+the open query files, or request files, of every environment, grouped by
+environment (`devtools-find-open-module` does the same for the current buffer's
+module, and outside one for every module).  Each shows its environment (in its
 color), module, datasource or API, name and description, so any word finds it:
 
 ```
@@ -132,5 +131,12 @@ staging  HTTP      api         (default file)
 
 Buffers count as they are, unsaved changes and those visiting no file included.
 The environment is the current buffer's, else the current one, and `-e` picks
-another (`C-c d -e prod RET o`).  In a query or request file, `C-c C-o` is
-`C-c d o` and `C-u C-c C-o` is `C-c d O`.
+another (`C-c d -e prod RET E`).  In a query or request file, `C-c C-o` is
+`C-c d E`, and `C-u C-c C-o` lists the open files of its module in every
+environment.
+
+`C-c d o` (`devtools-find-open-previous`) goes back to the open query or request
+file selected before the current buffer, of any module or environment, so that
+from a query file, a request file, then the query file again, it goes to the
+request file; again, and it goes back and forth between the two.  From another
+buffer, it goes to the last one.

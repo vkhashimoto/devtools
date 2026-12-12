@@ -20,8 +20,13 @@
 ;; `devtools-http-command-profile': the menu's -e, else the current
 ;; buffer's, else the current one.  Outside a buffer of a module,
 ;; `devtools-find-open-module' lists the open files of every module.
-;; In the menu they are C-c d o and O; in a query or request file,
-;; C-c C-o and C-u C-c C-o.
+;; In the menu they are C-c d E, and o in the Postgres and HTTP
+;; submenus (C-c d p o, C-c d h o); in a query or request file, C-c C-o
+;; and C-u C-c C-o.
+;;
+;; `devtools-find-open-previous' (C-c d o) goes back to the open file
+;; shown before this one, of any module and environment: again, and it
+;; goes back and forth between the last two.
 ;;
 ;; A module has its files listed with `devtools-find-open-register-module';
 ;; Postgres and HTTP are registered below.
@@ -202,14 +207,17 @@ file of the current buffer's module instead, in every environment, as
                                 (plist-get (cdr (plist-get file :module)) :label))))))
 
 ;;;###autoload
-(defun devtools-find-open-module ()
+(defun devtools-find-open-module (&optional module)
   "Go to another open file of the current buffer's module, in any environment.
 In a query file, a psql REPL or a result buffer, that is the open query
 files; in a request file or a response buffer, the open request files.
-Elsewhere, the open files of every module.  Each file is listed with its
-environment, datasource or API, name and description."
+Elsewhere, the open files of every module.  MODULE, a symbol of
+`devtools-find-open-modules', names the module instead.  Each file is
+listed with its environment, datasource or API, name and description."
   (interactive)
-  (let* ((current (devtools-find-open--current-module))
+  (let* ((current (if module
+                      (assq module devtools-find-open-modules)
+                    (devtools-find-open--current-module)))
          (modules (if current (list current) devtools-find-open-modules))
          (files (or (sort (devtools-find-open--files modules)
                           (lambda (a b)
@@ -222,6 +230,40 @@ environment, datasource or API, name and description."
                               "Open file: ")
                             files
                             (lambda (file) (format "%s" (plist-get file :profile))))))
+
+;;;###autoload
+(defun devtools-find-open-query-files ()
+  "Go to another open query file, in any environment.
+See `devtools-find-open-module'."
+  (interactive)
+  (devtools-find-open-module 'postgres))
+
+;;;###autoload
+(defun devtools-find-open-request-files ()
+  "Go to another open request file, in any environment.
+See `devtools-find-open-module'."
+  (interactive)
+  (devtools-find-open-module 'http))
+
+(defun devtools-find-open--file-p ()
+  "Return non-nil if the current buffer is an open file of a module."
+  (seq-some (lambda (module) (funcall (plist-get (cdr module) :file-p)))
+            devtools-find-open-modules))
+
+;;;###autoload
+(defun devtools-find-open-previous ()
+  "Go back to the open file shown before this one.
+That is the query or request file, of any environment, selected most
+recently but for the current buffer; again, and it goes back and forth
+between the last two."
+  (interactive)
+  (pop-to-buffer-same-window
+   (or (seq-find (lambda (buffer)
+                   (and (not (eq buffer (current-buffer)))
+                        (with-current-buffer buffer (devtools-find-open--file-p))))
+                 (buffer-list))
+       (user-error "No other open %s"
+                   (devtools-find-open--files-label devtools-find-open-modules)))))
 
 ;;; Postgres and HTTP
 

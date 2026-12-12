@@ -221,9 +221,63 @@ text.  It returns the first candidate PICK, a function, accepts."
           (should (equal (cadr (should-error (devtools-find-open-module) :type 'user-error))
                          "No other open notes")))))))
 
+(ert-deftest devtools-find-open-test-module-commands ()
+  ;; The submenus' o list one module's files, wherever they are called.
+  (devtools-find-open-test--with-files
+    (let ((report (devtools-find-open-test--query 'prod "report" "Monthly revenue"))
+          (orders (devtools-find-open-test--request 'local "orders" "Create orders"))
+          listed)
+      (with-temp-buffer
+        (devtools-find-open-test--choosing listed #'identity
+          (should (eq (devtools-find-open-query-files) report)))
+        (should (equal listed '("Open Postgres file: "
+                                ("prod" . "prod  Postgres  app/report  Monthly revenue"))))
+        (devtools-find-open-test--choosing listed #'identity
+          (should (eq (devtools-find-open-request-files) orders)))
+        (should (equal listed '("Open HTTP file: "
+                                ("local" . "local  HTTP  api/orders  Create orders")))))
+      ;; From a request file too: the module asked for, not the buffer's.
+      (with-current-buffer orders
+        (devtools-find-open-test--choosing listed #'identity
+          (should (eq (devtools-find-open-query-files) report)))))))
+
+(ert-deftest devtools-find-open-test-previous ()
+  (devtools-find-open-test--with-files
+    (let ((query (devtools-find-open-test--query 'local))
+          (request (devtools-find-open-test--request 'prod "orders"))
+          (other (devtools-find-open-test--query 'local "report")))
+      (save-window-excursion
+        ;; Query file, request file, the query file again: back to the
+        ;; request file, then forth to the query file.
+        (switch-to-buffer other)
+        (switch-to-buffer query)
+        (switch-to-buffer request)
+        (switch-to-buffer query)
+        (should (eq (devtools-find-open-previous) request))
+        (should (eq (current-buffer) request))
+        (devtools-find-open-previous)
+        (should (eq (current-buffer) query))
+        (devtools-find-open-previous)
+        (should (eq (current-buffer) request))
+        ;; From another buffer, the last one.
+        (switch-to-buffer (get-buffer-create " *devtools-find-open-test*"))
+        (devtools-find-open-previous)
+        (should (eq (current-buffer) request))
+        (kill-buffer " *devtools-find-open-test*"))))
+  ;; None open.
+  (devtools-find-open-test--with-files
+    (with-temp-buffer
+      (should (equal (cadr (should-error (devtools-find-open-previous) :type 'user-error))
+                     "No other open query files or request files")))))
+
 (ert-deftest devtools-find-open-test-keys ()
-  (should (eq (devtools-test--menu-command 'devtools-menu "o") 'devtools-find-open-environment))
-  (should (eq (devtools-test--menu-command 'devtools-menu "O") 'devtools-find-open-module))
+  (should (eq (devtools-test--menu-command 'devtools-menu "E") 'devtools-find-open-environment))
+  (should (eq (devtools-test--menu-command 'devtools-menu "o") 'devtools-find-open-previous))
+  (should-error (transient-get-suffix 'devtools-menu "O"))
+  (should (eq (devtools-test--menu-command 'devtools-menu-postgres "o")
+              'devtools-find-open-query-files))
+  (should (eq (devtools-test--menu-command 'devtools-menu-http "o")
+              'devtools-find-open-request-files))
   (should (eq (keymap-lookup devtools-sql-query-mode-map "C-c C-o")
               'devtools-find-open-environment))
   (should (eq (keymap-lookup devtools-http-request-mode-map "C-c C-o")

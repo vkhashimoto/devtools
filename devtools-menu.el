@@ -12,8 +12,9 @@
 ;; (`devtools-history'); P and F visit the profiles and functions files,
 ;; R loads them again (devtools-config.el).  L reloads devtools, when it
 ;; was loaded from its git checkout (`devtools-reload').
-;; o and O go to the other open files of the environment or of the
-;; module (devtools-find-open.el).
+;; o goes back to the open file shown before, E lists the open files of
+;; the environment, and o in a submenu those of that module in every
+;; environment (devtools-find-open.el).
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -113,6 +114,7 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
    ("F" "Find in all environments" devtools-sql-find-file-everywhere)
    ("s" "Find query by description" devtools-sql-find-query)
    ("S" "Find query in all environments" devtools-sql-find-query-everywhere)
+   ("o" "Open query files, every environment" devtools-find-open-query-files)
    ("h" "History of queries and exports" devtools-sql-history)]
   (interactive)
   (devtools-menu--setup-submenu 'devtools-menu-postgres))
@@ -127,6 +129,7 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
    ("F" "Find in all environments" devtools-http-find-file-everywhere)
    ("s" "Find request by description" devtools-http-find-request)
    ("S" "Find request in all environments" devtools-http-find-request-everywhere)
+   ("o" "Open request files, every environment" devtools-find-open-request-files)
    ("h" "History of requests" devtools-http-history)]
   (interactive)
   (devtools-menu--setup-submenu 'devtools-menu-http))
@@ -143,13 +146,13 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
   [:description devtools-menu--title
    ["Environment"
     ("e" "Switch" devtools-switch-profile :transient t)
+    ("E" "Open files" devtools-find-open-environment)
     ("-e" devtools-menu--environment)]
    ["Modules"
     ("p" "Postgres" devtools-menu-postgres)
     ("h" "HTTP" devtools-menu-http)]
    ["Open files"
-    ("o" "Of this environment" devtools-find-open-environment)
-    ("O" "Of this module" devtools-find-open-module)]
+    ("o" "Previous" devtools-find-open-previous)]
    ["History"
     ("H" "Queries and requests" devtools-history)]
    ["Config"

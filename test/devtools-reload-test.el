@@ -25,7 +25,8 @@ stderr buffer; the fake one is stopped afterwards."
          (devtools-server--connection (progn (devtools-server-stop) nil))
          (devtools-server--process nil)
          (devtools-server--started nil)
-         (devtools-server--generation devtools-server--generation))
+         (devtools-server--generation devtools-server--generation)
+         (devtools-server--stopped-generation devtools-server--stopped-generation))
      (unwind-protect
          (progn
            ;; The fake answers nothing, not even initialize.
@@ -92,7 +93,8 @@ since the setup began."
                   (check (list hook buffer) function)))))))
       (dolist (buffer buffers)
         (with-current-buffer buffer
-          (dolist (variable '(devtools-block--bounds-function devtools-block--profile-function))
+          (dolist (variable '(devtools-block--bounds-function devtools-block--profile-function
+                              devtools-block--transaction-function))
             (when (local-variable-p variable)
               (check (list variable buffer) (symbol-value variable))))))
       (dolist (timer timers)

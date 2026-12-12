@@ -1641,6 +1641,7 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-t" #'devtools-http-send-with-timeout
   "C-c C-u" #'devtools-http-parameters-clear
   "C-c C-v" #'devtools-show-value
+  "C-c C-y" #'devtools-saved-insert-number
   "M-n" #'devtools-http-next-request
   "M-p" #'devtools-http-previous-request
   "C-S-o" #'devtools-imenu

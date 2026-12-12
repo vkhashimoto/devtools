@@ -202,6 +202,10 @@ select * from orders where id = :id and customer = :customer;
   number `last` stands for), `sops`, `authinfo` (with a host: `{{(authinfo
   "HOST")}}`) and your own functions work; `setting` and `value` read a
   request, so they stop the run.
+- `C-c C-y` inserts the number of a result set or response kept, picked by
+  its alias (`last`, `previous`, `last-2`, `first`) or what it was, result
+  sets first: `{{(result 3 0 "id")}}` keeps naming #3 when newer ones come (see
+  [Inserting a number](http.md#saved-responses)).
 - A call failing (unknown function, nothing kept at that number, a bad
   mapper…) stops the run before anything is sent, the message naming the
   parameter: `Parameter id: No result set #9 in local (#0–#5)`.
@@ -337,6 +341,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
 | `C-c C-v`   | Show the query at point as it would run, parameters replaced and their calls made; on a parameter line, its value; on a `{{(…)}}` call, what it returns (see [Parameters](#parameters)) |
+| `C-c C-y`   | Insert the number of a result set or response kept, picked by its alias (`last`, `previous`…) or what it was (see [Parameters](#parameters)) |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
 | `C-S-o`     | Go to a `--#` description of this file (`consult-imenu`, else `imenu`) |

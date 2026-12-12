@@ -43,6 +43,16 @@
 ;; In Elisp: `devtools-saved-response', `devtools-saved-response-header',
 ;; `devtools-saved-response-status', `devtools-saved-result',
 ;; `devtools-saved-response-number' and `devtools-saved-result-number'.
+;;
+;; C-c C-y in a query or request file, `devtools-saved-insert-number',
+;; inserts the number of one the environment keeps, picked by its alias
+;; or what it was:
+;;
+;;   Responses
+;;   last      #7         200  GET /orders/7  Get an order
+;;   previous  #6 pinned  201  POST /orders   last-1
+;;   Result sets
+;;   last  #3  12 rows  local/app  select * from orders…
 
 ;;; Code:
 
@@ -825,6 +835,105 @@ point, d deletes it and g refreshes."
       (devtools-saved-list--refresh)
       (goto-char (point-min))
       (pop-to-buffer (current-buffer)))))
+
+;;; Inserting a number
+
+(defun devtools-saved--aliases (index count)
+  "Return the names of the entry at INDEX of COUNT kept, newest first.
+The one to show first: last, previous, first (the oldest) or last-N;
+then the others it answers to, see `devtools-saved--which'."
+  (let ((names (pcase index
+                 (0 (list "last"))
+                 (1 (list "previous" "last-1"))
+                 (_ (list (format "last-%d" index))))))
+    (cond ((< index (1- count)) names)
+          ((> index 1) (cons "first" names))
+          (t (append names (list "first"))))))
+
+(defun devtools-saved--url-path (url)
+  "Return URL without its scheme and host, / at least."
+  (let ((path (replace-regexp-in-string "\\`[a-zA-Z]+://[^/?#]*" "" (or url ""))))
+    (if (string-empty-p path) "/" path)))
+
+(defun devtools-saved--number-candidates (kind profile)
+  "Return completion candidates for the entries of KIND kept for PROFILE.
+They are (CANDIDATE . (KIND . NUMBER)) pairs, newest first.  A
+candidate is the entry's alias, number, status or rows, request or
+datasource, and description or SQL, then its other aliases, so any of
+them can be matched."
+  (let* ((entries (devtools-saved--store-entries (devtools-saved--store kind profile)))
+         (count (length entries))
+         (rows (seq-map-indexed
+                (lambda (entry index)
+                  (let ((aliases (devtools-saved--aliases index count)))
+                    (list (car aliases)
+                          (concat (format "#%d" (plist-get entry :number))
+                                  (and (plist-get entry :pinned) " pinned"))
+                          (if (eq kind 'response)
+                              (format "%s" (plist-get entry :status))
+                            (let ((rows (plist-get entry :rows)))
+                              (format "%d row%s" rows (if (= rows 1) "" "s"))))
+                          (if (eq kind 'response)
+                              (truncate-string-to-width
+                               (format "%s %s" (plist-get entry :method)
+                                       (devtools-saved--url-path (plist-get entry :url)))
+                               60 nil nil "…")
+                            (format "%s/%s" profile (plist-get entry :connection)))
+                          (if (eq kind 'response)
+                              (or (plist-get entry :description) "")
+                            (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…"))
+                          (string-join (cdr aliases) " ")
+                          entry)))
+                entries))
+         (widths (mapcar (lambda (column)
+                           (apply #'max 0 (mapcar (lambda (row) (string-width (nth column row)))
+                                                  rows)))
+                         '(0 1 2 3))))
+    (mapcar (lambda (row)
+              (cons (string-trim-right
+                     (string-join
+                      (delete ""
+                              (list (mapconcat (lambda (column)
+                                                 (let ((text (nth column row)))
+                                                   (concat text (make-string (- (nth column widths)
+                                                                                (string-width text))
+                                                                             ?\s))))
+                                               '(0 1 2 3) "  ")
+                                    (propertize (nth 4 row) 'face 'completions-annotations)
+                                    (propertize (nth 5 row) 'face 'shadow)))
+                      "  "))
+                    (cons kind (plist-get (nth 6 row) :number))))
+            rows)))
+
+(defun devtools-saved-insert-number ()
+  "Insert at point the number of a response or result set kept, as digits.
+Pick it among those of the environment of `devtools-http-command-profile',
+newest first, responses and result sets apart, those of the current
+file's kind first (result sets in a query file).  Each shows its alias
+\(last, previous, last-N, first), its number, pinned if it is, and what
+it was: status and request, or rows, datasource and SQL; typing any of
+them finds it.  #7 inserts 7, for a call such as {{(response 7 ...)}}."
+  (interactive)
+  (barf-if-buffer-read-only)
+  (let* ((profile (devtools-saved--profile nil))
+         (kinds (if (bound-and-true-p devtools-sql-query-mode) '(result response) '(response result)))
+         (candidates (mapcan (lambda (kind) (devtools-saved--number-candidates kind profile)) kinds))
+         (table (lambda (string predicate action)
+                  (if (eq action 'metadata)
+                      `(metadata
+                        (group-function
+                         . ,(lambda (candidate transform)
+                              (cond (transform candidate)
+                                    ((eq (cadr (assoc candidate candidates)) 'response) "Responses")
+                                    (t "Result sets"))))
+                        (display-sort-function . identity)
+                        (cycle-sort-function . identity))
+                    (complete-with-action action candidates string predicate)))))
+    (unless candidates
+      (user-error "No response or result set is kept in %s" profile))
+    (insert (number-to-string
+             (cddr (assoc (completing-read (format "Number of [%s]: " profile) table nil t)
+                          candidates))))))
 
 (provide 'devtools-saved)
 ;;; devtools-saved.el ends here

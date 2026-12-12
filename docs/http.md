@@ -198,6 +198,7 @@ GET /health
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
 | `C-c C-v` | Show the request at point as it would be sent, without sending it; on a parameter or setting line, its value; on a `{{(…)}}` call, what it returns (see [Seeing a value](#seeing-a-value)) |
+| `C-c C-y` | Insert the number of a response or result set kept, picked by its alias (`last`, `previous`…) or what it was (see [Saved responses](#saved-responses)) |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
 | `C-S-o`   | Go to a request of this file, by its `##` description (`consult-imenu`, else `imenu`) |
 | `C-c C-o` | Go to another open file of the environment; `C-u` for the open request files of every environment (see [Open files](environments.md#open-files)) |
@@ -523,6 +524,26 @@ Content-Type: application/json
   `(devtools-saved-result-number N PROFILE MAPPER)`; without PROFILE, the
   request's environment, else the command's; MAPPER a symbol, or nil for the
   text.
+
+**Inserting a number.**  `C-c C-y` in a request or query file (`M-x
+devtools-saved-insert-number` anywhere) picks one the file's environment keeps
+and inserts its number at point: `7` for #7.  They are listed newest first,
+responses and result sets apart, the file's own kind first, each with its
+alias, number and what it was, so typing `previous`, `#5`, `orders` or a
+description finds it:
+
+```
+Responses
+last      #7         200  GET /orders/7  Get an order
+previous  #6 pinned  201  POST /orders   last-1
+first     #5         200  GET /health    Health  last-2
+Result sets
+last      #3  12 rows  local/app  select * from orders where customer = 'acme'
+previous  #2  1 row    local/app  select count(*) from orders  last-1 first
+```
+
+An entry's other aliases come last: `first` is also `last-2` here.  Pinned
+ones say so.
 
 **Mappers.**  A value comes as text, as is: `{"customer": {{(response last
 "headers.Accept")}}}` sends `{"customer": application/json}`, not JSON.  A

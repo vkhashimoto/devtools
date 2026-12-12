@@ -1934,6 +1934,7 @@ one are not listed."
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query
   "C-c C-v" #'devtools-show-value
+  "C-c C-y" #'devtools-saved-insert-number
   "<remap> <forward-word>" #'devtools-sql-forward-word
   "<remap> <backward-word>" #'devtools-sql-backward-word
   "<remap> <kill-word>" #'devtools-sql-kill-word

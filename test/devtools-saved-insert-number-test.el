@@ -166,4 +166,25 @@ properties."
         (read-only-mode 1)
         (should-error (call-interactively #'devtools-saved-insert-number) :type 'buffer-read-only)))))
 
+(ert-deftest devtools-saved-insert-number-test-described-query ()
+  (devtools-saved-insert-number-test--fresh
+    (devtools-test--with-profiles
+      (devtools-saved-add-results 'local "app" "select * from invoices where not paid"
+                                  (devtools-test--response (devtools-test--table '("n") '(("1"))))
+                                  "Unpaid invoices")
+      (devtools-saved-insert-number-test--add-result 'local "select 1" 1)
+      (with-temp-buffer
+        ;; Its --# description where the SQL would be; the SQL after it,
+        ;; still matched.
+        (should (equal (devtools-saved-insert-number-test--pick "not paid")
+                       '("Number of [local]: "
+                         ("Result sets" "last      #1  1 row  local/app  select 1")
+                         ("Result sets" "previous  #0  1 row  local/app  Unpaid invoices  select * from invoices where not paid  last-1 first"))))
+        (should (equal (buffer-string) "0")))
+      ;; The list shows it too.
+      (with-temp-buffer
+        (devtools-saved--list-insert 'local)
+        (should (string-match-p "local/app  1 row  Unpaid invoices  select \\* from invoices"
+                                (buffer-string)))))))
+
 ;;; devtools-saved-insert-number-test.el ends here

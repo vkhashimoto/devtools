@@ -538,12 +538,13 @@ last      #7         200  GET /orders/7  Get an order
 previous  #6 pinned  201  POST /orders   last-1
 first     #5         200  GET /health    Health  last-2
 Result sets
-last      #3  12 rows  local/app  select * from orders where customer = 'acme'
+last      #3  12 rows  local/app  Orders of acme  select * from orders where customer = 'acme'
 previous  #2  1 row    local/app  select count(*) from orders  last-1 first
 ```
 
-An entry's other aliases come last: `first` is also `last-2` here.  Pinned
-ones say so.
+A result set shows its query's `--#` description, if it had one, then its SQL.
+An entry's other aliases come last: `first` is also `last-2` here.  Pinned ones
+say so.
 
 **Mappers.**  A value comes as text, as is: `{"customer": {{(response last
 "headers.Accept")}}}` sends `{"customer": application/json}`, not JSON.  A

@@ -1298,7 +1298,8 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                 result
                 (devtools-saved-add-results
                  profile (plist-get conn :name) query
-                 (if joined (plist-put (copy-sequence response) :results (vconcat joined)) response))
+                 (if joined (plist-put (copy-sequence response) :results (vconcat joined)) response)
+                 (plist-get location :description))
                 (- (float-time) started))))))
          (let* ((results (append (plist-get response :results) nil))
                 (commands (mapcar (lambda (set) (plist-get set :command)) results))

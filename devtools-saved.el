@@ -316,21 +316,23 @@ Return its number, nil if it is not kept."
                             (plist-get reply :headers))
            :body (and (not binary) (plist-get reply :body))))))
 
-(defun devtools-saved-add-results (profile connection sql response)
+(defun devtools-saved-add-results (profile connection sql response &optional description)
   "Keep the result sets of RESPONSE, a reply to query/execute, for PROFILE.
-CONNECTION is the connection's name, SQL the query that ran.  Only sets
-with columns are kept, a SELECT's, not an UPDATE's, with the rows
-fetched.  Return RESPONSE with the number of each set kept as its
-:saved, in a copy."
+CONNECTION is the connection's name, SQL the query that ran, and
+DESCRIPTION its --# description, if any.  Only sets with columns are
+kept, a SELECT's, not an UPDATE's, with the rows fetched.  Return
+RESPONSE with the number of each set kept as its :saved, in a copy."
   (let* ((summary (truncate-string-to-width
                    (replace-regexp-in-string "[ \t\n]+" " " (string-trim sql)) 200 nil nil "…"))
          (sets (mapcar (lambda (set)
                          (if-let* (((plist-get set :columns))
                                    (number (devtools-saved--add
                                             'result profile
-                                            (list :connection connection :sql summary
-                                                  :rows (length (plist-get set :rows))
-                                                  :total (plist-get set :totalRows))
+                                            (append (list :connection connection :sql summary
+                                                          :rows (length (plist-get set :rows))
+                                                          :total (plist-get set :totalRows))
+                                                    (and description
+                                                         (list :description description)))
                                             (list :columns (mapcar (lambda (column) (plist-get column :name))
                                                                    (plist-get set :columns))
                                                   :types (mapcar (lambda (column) (plist-get column :type))
@@ -772,6 +774,9 @@ stands for now.  See `devtools-saved-result' for WHICH and PROFILE, and
                          ""))
              (concat (format "%s/%s  %d row%s  " profile (plist-get entry :connection)
                              (plist-get entry :rows) (if (= (plist-get entry :rows) 1) "" "s"))
+                     (if-let* ((description (plist-get entry :description)))
+                         (concat description "  ")
+                       "")
                      (propertize (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…")
                                  'font-lock-face 'shadow)))
            "\n")
@@ -879,10 +884,18 @@ them can be matched."
                                        (devtools-saved--url-path (plist-get entry :url)))
                                60 nil nil "…")
                             (format "%s/%s" profile (plist-get entry :connection)))
-                          (if (eq kind 'response)
-                              (or (plist-get entry :description) "")
-                            (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…"))
-                          (string-join (cdr aliases) " ")
+                          (or (plist-get entry :description)
+                              (if (eq kind 'response)
+                                  ""
+                                (truncate-string-to-width (plist-get entry :sql) 60 nil nil "…")))
+                          ;; A described query's SQL comes after it, still matched.
+                          (string-join
+                           (delete "" (list (if (and (eq kind 'result) (plist-get entry :description))
+                                                (truncate-string-to-width (plist-get entry :sql)
+                                                                          40 nil nil "…")
+                                              "")
+                                            (string-join (cdr aliases) " ")))
+                           "  ")
                           entry)))
                 entries))
          (widths (mapcar (lambda (column)
@@ -911,8 +924,9 @@ Pick it among those of the environment of `devtools-http-command-profile',
 newest first, responses and result sets apart, those of the current
 file's kind first (result sets in a query file).  Each shows its alias
 \(last, previous, last-N, first), its number, pinned if it is, and what
-it was: status and request, or rows, datasource and SQL; typing any of
-them finds it.  #7 inserts 7, for a call such as {{(response 7 ...)}}."
+it was: status, request and ## description, or rows, datasource and
+--# description (else the SQL); typing any of them, or the SQL, finds
+it.  #7 inserts 7, for a call such as {{(response 7 ...)}}."
   (interactive)
   (barf-if-buffer-read-only)
   (let* ((profile (devtools-saved--profile nil))

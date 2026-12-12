@@ -162,6 +162,25 @@ is anything else."
                         (cdr call)))
           end)))
 
+(defun devtools-calls-at (text pos)
+  "Return (START . END) of the {{(...)}} call of TEXT around POS, or nil.
+POS is an index of TEXT, from the call's first brace to its last.  A
+call that does not read is none."
+  (let ((from 0)
+        found)
+    (while (and (not found)
+                (string-match "{{(" text from)
+                (<= (match-beginning 0) pos))
+      (let* ((start (match-beginning 0))
+             (end (ignore-errors
+                    (let ((devtools-calls-missing nil))
+                      (devtools-calls-end text start (cdr (devtools-calls-read text (+ start 2) nil ""))
+                                          "")))))
+        (if (and end (< pos end))
+            (setq found (cons start end))
+          (setq from (or end (1+ start))))))
+    found))
+
 ;;; Making calls
 
 (defun devtools-calls-function (name where)

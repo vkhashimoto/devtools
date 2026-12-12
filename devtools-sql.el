@@ -30,7 +30,8 @@
 ;; devtools-find-open.el.  C-c C-b begins a transaction on the file's
 ;; session, see `devtools-sql-begin'.
 ;; Parameters (:name, set with @set or --@ lines) are replaced before a
-;; query runs, see devtools-sql-parameters.el.
+;; query runs, see devtools-sql-parameters.el; C-c C-v shows the query
+;; as it would run, or a parameter's value, see devtools-show-value.el.
 ;;
 ;; A run stops after its timeout, if it has one, see
 ;; `devtools-sql-query-timeout': a --@@ timeout = 10min line in the
@@ -1915,6 +1916,7 @@ one are not listed."
 (autoload 'devtools-sql-export-query "devtools-sql-export" nil t)
 (autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
 (autoload 'devtools-find-open-environment "devtools-find-open" nil t)
+(autoload 'devtools-show-value "devtools-show-value" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
@@ -1925,6 +1927,7 @@ one are not listed."
   "C-c C-t" #'devtools-sql-run-with-timeout
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-w" #'devtools-sql-copy-query
+  "C-c C-v" #'devtools-show-value
   "<remap> <forward-word>" #'devtools-sql-forward-word
   "<remap> <backward-word>" #'devtools-sql-backward-word
   "<remap> <kill-word>" #'devtools-sql-kill-word

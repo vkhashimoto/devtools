@@ -378,6 +378,13 @@ parameter if a call fails, or a value needs itself."
       (mapc #'make names)
       (append made values))))
 
+(defun devtools-sql-parameter-value (name text values)
+  "Return TEXT, a value of the parameter NAME, with its calls made.
+VALUES are the values that apply, see `devtools-sql-query-settings':
+those of its {{name}} arguments.  TEXT wins over NAME's own in VALUES.
+See `devtools-sql-parameter-values'."
+  (cdar (devtools-sql-parameter-values (list name) (cons (cons name text) values))))
+
 (defun devtools-sql-resolve-query (start end)
   "Return the query between START and END as it is to be run, trimmed.
 Its references to parameters, :name, are replaced by their values,

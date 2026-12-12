@@ -30,7 +30,9 @@
 ;; `devtools-http-response-mode'; C-c C-k cancels it.  M-n and M-p move
 ;; to the next and previous request; C-S-o goes to a request of the file,
 ;; by its ## description, see `devtools-imenu'.  C-c C-o goes to another
-;; open file of the environment, see devtools-find-open.el.
+;; open file of the environment, see devtools-find-open.el.  C-c C-v
+;; shows the request as it would be sent, or a value, see
+;; devtools-show-value.el.
 ;;
 ;; Parameters, {{name}}, work as in query files (see
 ;; devtools-sql-parameters.el): #@ name = value or @name = value lines
@@ -1242,6 +1244,29 @@ dropped, nil if REPLY does not match or REQUEST used none."
 
 ;;; Requests
 
+(defun devtools-http--make-settings ()
+  "Make the settings of the request being made, and put them in its context.
+Return them, a plist (:base-url :timeout ...), see `devtools-http-context'."
+  (let ((settings (mapcan (lambda (name)
+                            (list (intern (concat ":" name))
+                                  (cadr (devtools-http--setting-entry name))))
+                          devtools-http--settings)))
+    (setq devtools-http-context (plist-put devtools-http-context :settings settings))
+    settings))
+
+(defun devtools-http--make-url ()
+  "Make the URL of the request being made, and put it in its context.
+Call it once its settings are made, see `devtools-http--make-settings'.
+Return the URL, joined to the base URL if relative."
+  (let* ((state devtools-http--state)
+         (url (devtools-http--url (devtools-http--evaluate-text
+                                   (plist-get (devtools-http--state-template state) :url) "the URL")
+                                  (plist-get (plist-get devtools-http-context :settings) :base-url)
+                                  (format "%s/%s" (devtools-http--state-profile state)
+                                          (plist-get (devtools-http--state-api state) :name)))))
+    (setq devtools-http-context (plist-put devtools-http-context :url url))
+    url))
+
 (defun devtools-http-evaluate-request (template api profile)
   "Return the request TEMPLATE to API in PROFILE, ready to send.
 TEMPLATE is made by `devtools-http-request-template'.  The request is
@@ -1268,15 +1293,8 @@ nothing is sent, if a call fails or a setting is invalid."
    template api profile
    (lambda ()
      (let* ((api (devtools-http--state-api devtools-http--state))
-            (settings (mapcan (lambda (name)
-                                (list (intern (concat ":" name))
-                                      (cadr (devtools-http--setting-entry name))))
-                              devtools-http--settings))
-            (_ (setq devtools-http-context (plist-put devtools-http-context :settings settings)))
-            (url (devtools-http--url (devtools-http--evaluate-text (plist-get template :url) "the URL")
-                                     (plist-get settings :base-url)
-                                     (format "%s/%s" profile (plist-get api :name))))
-            (_ (setq devtools-http-context (plist-put devtools-http-context :url url)))
+            (settings (devtools-http--make-settings))
+            (url (devtools-http--make-url))
             (headers (mapcar (pcase-lambda (`(,name . ,value))
                                (cons name (devtools-http--evaluate-text value (format "the header %s" name))))
                              (plist-get template :headers)))
@@ -1615,12 +1633,14 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
               imenu-auto-rescan t))
 
 (autoload 'devtools-find-open-environment "devtools-find-open" nil t)
+(autoload 'devtools-show-value "devtools-show-value" nil t)
 
 (defvar-keymap devtools-http-request-mode-map
   "C-c C-c" #'devtools-http-send
   "C-c C-k" #'devtools-http-cancel
   "C-c C-t" #'devtools-http-send-with-timeout
   "C-c C-u" #'devtools-http-parameters-clear
+  "C-c C-v" #'devtools-show-value
   "M-n" #'devtools-http-next-request
   "M-p" #'devtools-http-previous-request
   "C-S-o" #'devtools-imenu

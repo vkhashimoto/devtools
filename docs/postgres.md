@@ -208,6 +208,15 @@ select * from orders where id = :id and customer = :customer;
 - The result buffer, the history and `g` hold the query with the values the
   calls gave: running again repeats that, without making them again.
 
+**Seeing a value.**  `C-c C-v` shows, running nothing: on a `{{(…)}}` call,
+anywhere in it, what it returns, its mapper applied; on an `--@` or `@set`
+line, the parameter's value, its calls made; elsewhere, the query at point as
+it would run, parameters replaced.  A short value of one line shows in the echo
+area, anything else in the `*devtools value*` buffer (`q` closes it), JSON
+indented, SQL highlighted.  The calls are made, as at a run: a function with
+an effect, one fetching a token say, runs.  See also
+[Seeing a value](http.md#seeing-a-value) in request files.
+
 `--@@ name = value` lines are settings of devtools itself, kept apart from
 parameters so that a setting and a parameter can share a name.  The settings
 are `timeout` and `datasource` (or `ds`), below.
@@ -327,6 +336,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-u`   | Unbind every parameter bound in this file                    |
+| `C-c C-v`   | Show the query at point as it would run, parameters replaced and their calls made; on a parameter line, its value; on a `{{(…)}}` call, what it returns (see [Parameters](#parameters)) |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
 | `C-S-o`     | Go to a `--#` description of this file (`consult-imenu`, else `imenu`) |

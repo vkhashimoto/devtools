@@ -197,9 +197,32 @@ GET /health
 | `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
+| `C-c C-v` | Show the request at point as it would be sent, without sending it; on a parameter or setting line, its value; on a `{{(…)}}` call, what it returns (see [Seeing a value](#seeing-a-value)) |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
 | `C-S-o`   | Go to a request of this file, by its `##` description (`consult-imenu`, else `imenu`) |
 | `C-c C-o` | Go to another open file of the environment; `C-u` for the open request files of every environment (see [Open files](environments.md#open-files)) |
+
+## Seeing a value
+
+`C-c C-v` shows what point is on as it would be used, sending nothing:
+
+- **on a `{{(…)}}` call**, anywhere in it: what it returns, its mapper applied
+  (`"acme"` for `{{(response last "name" json)}}`);
+- **on a parameter line** (`#@`, `@`) or a setting line (`#@@`): its value,
+  parameters replaced and calls made;
+- **elsewhere in a block**: the request as it would be sent, method, URL,
+  headers (the API's, `User-Agent` and `Authorization` too, secret and all) and
+  body, its calls made.
+
+A short value of one line shows in the echo area, anything else in the
+`*devtools value*` buffer (`q` closes it): JSON indented and highlighted, a
+request as an HTTP message.  Query files have it too, see
+[Postgres](postgres.md#parameters).
+
+- **The calls are made**, in the file's environment, as when sending: a
+  function with an effect, one fetching a token say, runs, unless
+  `devtools-http-cached` keeps its value.  Nothing is sent, kept or recorded.
+- A call failing, or a parameter without a value, says why, as sending would.
 
 ## expand-region
 

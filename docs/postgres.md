@@ -251,6 +251,7 @@ select * from customers;             -- app again
   confirmation, its `:statement-timeout` (a `--@@ timeout` still wins).
 - A name that is not a datasource of the environment stops the run before
   anything is sent; the message lists the environment's datasources.
+- `C-M-i` after `--@@ ds = ` completes the names, see [Completion](#completion).
 - The rows show in the file's result buffer, whose header line names the
   datasource that ran them: `prod app → reporting`.  `g`, `M` and `e` there run
   on it again, and so do the history's `r` and `e`; the history shows it as
@@ -293,7 +294,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-o`   | Go to another open file of the environment; `C-u` for the open query files of every environment (see [Open files](environments.md#open-files)) |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |
 | `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
-| `C-M-i`     | Complete table and column names (corfu, company, etc.)       |
+| `C-M-i`     | Complete table and column names, and on `--@@` lines setting and datasource names (corfu, company, etc.) |
 | `M-x devtools-sql-refresh-schema` | Reload the names offered for completion |
 
 ## Copying a query to another file
@@ -432,11 +433,14 @@ before point:
 | `orders.`         | Columns of `orders`                                   |
 | `o.`              | Columns of the table aliased `o` in the statement     |
 | `sales.`          | Tables of the schema `sales`                          |
+| `--@@ `           | Setting names: `timeout`, `datasource`, `ds`          |
+| `--@@ ds = `      | Datasources of the environment, and `default`         |
 | anything else     | Columns of the statement's tables, then all tables    |
 
 Tables outside `public` are offered qualified (`sales.leads`).  Annotations show
-the column type, or whether a name is a table or a view.  Only tables your user
-can see in `information_schema` are listed.
+the column type, or whether a name is a table or a view, and a datasource's
+`user@host:port/database`, the file's own marked `(this file)`.  Only tables
+your user can see in `information_schema` are listed.
 
 ## Describing a table
 

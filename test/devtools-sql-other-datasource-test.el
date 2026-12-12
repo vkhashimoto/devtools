@@ -422,4 +422,44 @@ the questions asked, answered with `answer'."
                                             (with-current-buffer table (buffer-string)))))
                 (kill-buffer table)))))))))
 
+(ert-deftest devtools-sql-other-datasource-test-completion ()
+  (devtools-test--with-profiles
+    (let ((devtools-profiles (devtools-sql-other-datasource-test--profiles)))
+      (with-temp-buffer
+        (delay-mode-hooks (sql-mode))
+        (devtools-sql--mark-buffer (devtools-test--conn 'local "app") 'local)
+        (cl-flet ((complete (text)
+                    ;; (CANDIDATES COMPLETED-TEXT ANNOTATIONS) at the end of TEXT.
+                    (erase-buffer)
+                    (insert text)
+                    (pcase-let ((`(,start ,end ,table . ,props)
+                                 (devtools-sql-schema-setting-completion-at-point)))
+                      (list table (buffer-substring-no-properties start end)
+                            (mapcar (plist-get props :annotation-function) table)))))
+          ;; Datasources after ds = or datasource =, any case.
+          (let ((where (devtools-sql--describe (devtools-test--conn 'local "app"))))
+            (should (equal (complete "--@@ ds = re")
+                           (list '("default" "app" "reporting") "re"
+                                 (list "  this file's, app" (concat "  " where " (this file)")
+                                       (concat "  " where))))))
+          (should (equal (car (complete "  --@@ DataSource=")) '("default" "app" "reporting")))
+          (should (equal (cadr (complete "--@@ datasource = ")) ""))
+          ;; Setting names after --@@.
+          (should (equal (complete "--@@ da")
+                         (list '("timeout" "datasource" "ds") "da"
+                               '("  how long a query may run: 30s, 5min, none"
+                                 "  the datasource queries run on"
+                                 "  the datasource queries run on, shorter"))))
+          (should (equal (cadr (complete "--@@ ")) ""))
+          ;; Nothing for a timeout's value, parameters, or SQL.
+          (dolist (text '("--@@ timeout = 3" "--@ ds = " "select * from " "-- ds = "))
+            (should-not (progn (erase-buffer) (insert text)
+                               (devtools-sql-schema-setting-completion-at-point)))))
+        ;; It is on in query files.
+        (let ((devtools-sql-query-mode t))
+          (cl-letf (((symbol-function 'devtools-sql-schema-load) #'ignore))
+            (devtools-sql-schema--setup)))
+        (should (memq #'devtools-sql-schema-setting-completion-at-point
+                      completion-at-point-functions))))))
+
 ;;; devtools-sql-other-datasource-test.el ends here

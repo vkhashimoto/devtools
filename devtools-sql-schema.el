@@ -11,6 +11,8 @@
 ;;   o.|           columns of the table aliased o in the statement
 ;;   sales.|       tables of the schema sales
 ;;   elsewhere     tables, and columns of the statement's tables
+;;   --@@ |        names of settings: timeout, datasource, ds
+;;   --@@ ds = |   datasources of the environment, and default
 ;;
 ;; The schema loads in the background when a query file opens, reloads
 ;; after a successful CREATE/ALTER/DROP, and on
@@ -214,6 +216,48 @@ That is the datasource the query at point runs on, see
               :company-kind
               (lambda (candidate) (get-text-property 0 'devtools-sql-kind candidate)))))))
 
+;;; Settings
+
+(defconst devtools-sql-schema--settings
+  '(("timeout" . "how long a query may run: 30s, 5min, none")
+    ("datasource" . "the datasource queries run on")
+    ("ds" . "the datasource queries run on, shorter"))
+  "The names of --@@ settings, with what each is, for completion.")
+
+(defun devtools-sql-schema-setting-completion-at-point ()
+  "Complete a --@@ setting's name, or the datasource of a datasource one.
+`--@@ da|' offers the settings; `--@@ ds = re|' (or datasource =) the
+datasources of the buffer's environment, and default."
+  (when devtools-sql-connection
+    (let ((case-fold-search t)
+          (bol (line-beginning-position))
+          (name-end (save-excursion (skip-chars-forward "[:alnum:]_.-") (point))))
+      (cond
+       ((looking-back "^[ \t]*--@@[ \t]*\\(?:datasource\\|ds\\)[ \t]*=[ \t]*\\([[:alnum:]_.-]*\\)" bol)
+        (let ((own (plist-get devtools-sql-connection :name))
+              (conns (devtools-env :postgres devtools-sql-profile)))
+          (list (match-beginning 1) name-end
+                (cons "default" (mapcar (lambda (conn) (plist-get conn :name)) conns))
+                :exclusive 'no
+                :annotation-function
+                (lambda (candidate)
+                  (if (equal candidate "default")
+                      (format "  this file's, %s" own)
+                    (when-let* ((conn (seq-find (lambda (conn) (equal (plist-get conn :name) candidate))
+                                                conns)))
+                      (concat "  " (devtools-sql--describe conn)
+                              (and (equal candidate own) " (this file)")))))
+                :company-kind (lambda (_) 'module))))
+       ((looking-back "^[ \t]*--@@[ \t]*\\([[:alpha:]_][[:alnum:]_]*\\)?" bol)
+        (list (or (match-beginning 1) (point))
+              (save-excursion (skip-chars-forward "[:alnum:]_") (point))
+              (mapcar #'car devtools-sql-schema--settings)
+              :exclusive 'no
+              :annotation-function
+              (lambda (candidate)
+                (concat "  " (cdr (assoc candidate devtools-sql-schema--settings))))
+              :company-kind (lambda (_) 'property)))))))
+
 ;;; Keeping it current
 
 (defun devtools-sql-refresh-schema ()
@@ -241,10 +285,15 @@ COMMANDS are the command tags of a successful run."
 (defun devtools-sql-schema--setup ()
   "Turn completion on or off with `devtools-sql-query-mode'."
   (if (not devtools-sql-query-mode)
-      (remove-hook 'completion-at-point-functions
-                   #'devtools-sql-schema-completion-at-point t)
+      (progn
+        (remove-hook 'completion-at-point-functions
+                     #'devtools-sql-schema-completion-at-point t)
+        (remove-hook 'completion-at-point-functions
+                     #'devtools-sql-schema-setting-completion-at-point t))
     (add-hook 'completion-at-point-functions
               #'devtools-sql-schema-completion-at-point nil t)
+    (add-hook 'completion-at-point-functions
+              #'devtools-sql-schema-setting-completion-at-point nil t)
     ;; Load it now so the first completion does not wait.
     (when (and devtools-sql-connection
                (eq (gethash (devtools-sql-schema--key devtools-sql-connection

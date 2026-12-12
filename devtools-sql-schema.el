@@ -224,6 +224,14 @@ That is the datasource the query at point runs on, see
     ("ds" . "the datasource queries run on, shorter"))
   "The names of --@@ settings, with what each is, for completion.")
 
+(defun devtools-sql-schema--in-order (candidates)
+  "Return a completion table of CANDIDATES, listed in their order.
+Not sorted by length or history, as corfu and vertico would."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
+      (complete-with-action action candidates string predicate))))
+
 (defun devtools-sql-schema-setting-completion-at-point ()
   "Complete a --@@ setting's name, or the datasource of a datasource one.
 `--@@ da|' offers the settings; `--@@ ds = re|' (or datasource =) the
@@ -237,7 +245,8 @@ datasources of the buffer's environment, and default."
         (let ((own (plist-get devtools-sql-connection :name))
               (conns (devtools-env :postgres devtools-sql-profile)))
           (list (match-beginning 1) name-end
-                (cons "default" (mapcar (lambda (conn) (plist-get conn :name)) conns))
+                (devtools-sql-schema--in-order
+                 (cons "default" (mapcar (lambda (conn) (plist-get conn :name)) conns)))
                 :exclusive 'no
                 :annotation-function
                 (lambda (candidate)
@@ -251,12 +260,31 @@ datasources of the buffer's environment, and default."
        ((looking-back "^[ \t]*--@@[ \t]*\\([[:alpha:]_][[:alnum:]_]*\\)?" bol)
         (list (or (match-beginning 1) (point))
               (save-excursion (skip-chars-forward "[:alnum:]_") (point))
-              (mapcar #'car devtools-sql-schema--settings)
+              (devtools-sql-schema--in-order (mapcar #'car devtools-sql-schema--settings))
               :exclusive 'no
               :annotation-function
               (lambda (candidate)
                 (concat "  " (cdr (assoc candidate devtools-sql-schema--settings))))
-              :company-kind (lambda (_) 'property)))))))
+              :company-kind (lambda (_) 'property)
+              :exit-function #'devtools-sql-schema--setting-chosen))))))
+
+(defun devtools-sql-schema--setting-chosen (setting status)
+  "Go to the value of SETTING, just completed, adding \" = \" if needed.
+Only when STATUS says the completion is done.  For a datasource
+setting with no value yet, the datasources are offered then."
+  (when (memq status '(finished sole))
+    (if (looking-at "[ \t]*=[ \t]*")
+        (goto-char (match-end 0))
+      (insert " = "))
+    (when (and (member-ignore-case setting devtools-sql--datasource-settings)
+               (looking-at "[ \t]*$"))
+      ;; Once the completion that called this is over.
+      (run-at-time 0 nil #'devtools-sql-schema--complete-value (current-buffer) (point)))))
+
+(defun devtools-sql-schema--complete-value (buffer pos)
+  "Complete at POS in BUFFER, if still there: the value of a setting."
+  (when (and (eq (current-buffer) buffer) (= (point) pos))
+    (completion-at-point)))
 
 ;;; Keeping it current
 

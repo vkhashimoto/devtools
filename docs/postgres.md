@@ -442,6 +442,10 @@ the column type, or whether a name is a table or a view, and a datasource's
 `user@host:port/database`, the file's own marked `(this file)`.  Only tables
 your user can see in `information_schema` are listed.
 
+Picking a setting name adds ` = ` after it (unless the line has one) and goes to
+the value; after `datasource` or `ds`, the datasources are offered right away,
+so `--@@ d`, `RET`, `RET` writes `--@@ datasource = default`.
+
 ## Describing a table
 
 `C-c C-d` describes the table whose name is at point: `orders`, `sales.leads`,

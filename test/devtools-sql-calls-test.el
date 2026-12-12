@@ -193,6 +193,41 @@
           (should (equal (nth 2 (car calls)) "select * from orders where id = 2"))
           (should (equal devtools-sql-parameters-bound '(("id" . "{{(result last 0 \"id\")}}")))))))))
 
+(defvar devtools-sql-calls-test--made 0
+  "How many times `devtools-sql-calls-test-counted' was called.")
+
+(defun devtools-sql-calls-test-counted ()
+  "Return 7, counting the call in `devtools-sql-calls-test--made'."
+  (cl-incf devtools-sql-calls-test--made)
+  7)
+
+(ert-deftest devtools-sql-calls-test-made-once-per-run ()
+  (devtools-sql-calls-test--fresh
+    (devtools-sql-calls-test--in
+        "--# Counted\n--@ id = {{(devtools-sql-calls-test-counted)}}\nselect :id;\n--!\n"
+      (search-forward "select")
+      (let ((devtools-sql-calls-test--made 0)
+            prompts calls)
+        (cl-letf (((symbol-function 'devtools-sql-execute)
+                   (lambda (&rest args) (push args calls)))
+                  ((symbol-function 'read-string)
+                   (lambda (prompt &rest _)
+                     (push (cons prompt devtools-sql-calls-test--made) prompts)
+                     "5s")))
+          ;; C-c C-t: made before the question, not again after it.
+          (call-interactively #'devtools-sql-run-with-timeout)
+          (should (equal prompts '(("Timeout for this run (default none): " . 1))))
+          (should (= devtools-sql-calls-test--made 1))
+          (should (equal (nth 2 (car calls)) "--# Counted\nselect 7;\n--!"))
+          (should (eql (nth 8 (car calls)) 5000))
+          (call-interactively #'devtools-sql-run-with-timeout)
+          (should (= devtools-sql-calls-test--made 2))
+          ;; C-c C-c: once too.
+          (call-interactively #'devtools-sql-run)
+          (should (= devtools-sql-calls-test--made 3))
+          (should (equal (nth 2 (car calls)) "--# Counted\nselect 7;\n--!"))
+          (should (length= calls 3)))))))
+
 (ert-deftest devtools-sql-calls-test-failing-call-runs-nothing ()
   (devtools-sql-calls-test--fresh
     (devtools-sql-calls-test--in "--# Fails\n--@ id = {{(result 3)}}\nselect :id;\n--!\n"

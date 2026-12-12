@@ -1528,7 +1528,7 @@ See `devtools-sql-next-query'."
   (interactive "^p")
   (devtools-sql-next-query (- (or count 1))))
 
-(defun devtools-sql-run (start end &optional other timeout)
+(defun devtools-sql-run (start end &optional other timeout query)
   "Run the query between START and END and show its rows.
 Interactively, the region if active, else the query at point: from a
 --# line to a --! line, or the statement at point in the paragraph,
@@ -1540,6 +1540,8 @@ nothing runs.  It stops after the timeout that applies, see
 `devtools-sql-query-timeout', or after TIMEOUT if given, in
 milliseconds, 0 meaning no limit.  A --@@ datasource line runs it on
 another datasource, on its pool, see `devtools-sql-query-connection'.
+QUERY, if given, is that query resolved already, its calls made: it is
+sent as is.
 
 Interactively, on a parameter line (@set or --@ NAME = VALUE, or
 @unset NAME), or with a region holding only such lines, it binds (or
@@ -1552,12 +1554,13 @@ unbinds) those parameters for this file instead, see
                (if (use-region-p)
                    (devtools-sql-parameters-run-set start end)
                  (devtools-sql-parameters-run-set (line-beginning-position) (line-end-position))))
-    (devtools-sql--run-query start end other timeout)))
+    (devtools-sql--run-query start end other timeout query)))
 
-(defun devtools-sql--run-query (start end other &optional timeout)
+(defun devtools-sql--run-query (start end other &optional timeout query)
   "Run the query between START and END, as `devtools-sql-run' does.
-OTHER is its prefix argument, TIMEOUT its timeout."
-  (let ((query (devtools-sql-resolve-query start end))
+OTHER is its prefix argument, TIMEOUT its timeout, QUERY the query
+resolved already, if given."
+  (let ((query (or query (devtools-sql-resolve-query start end)))
         (timeout (if timeout
                      (and (> timeout 0) timeout)
                    (devtools-sql-query-timeout start end))))
@@ -1569,23 +1572,26 @@ OTHER is its prefix argument, TIMEOUT its timeout."
                           (devtools-sql--query-location start end query)
                           nil nil timeout)))
 
-(defun devtools-sql-run-with-timeout (start end timeout &optional other)
+(defun devtools-sql-run-with-timeout (start end timeout &optional other query)
   "Run the query between START and END once, stopping it after TIMEOUT.
 TIMEOUT is in milliseconds; nil or 0 means no limit.  Otherwise like
-`devtools-sql-run', OTHER being its prefix argument.  Interactively,
-it asks for the timeout, offering the one that would apply (see
-`devtools-sql-query-timeout'); 0 or none means no limit for this run."
+`devtools-sql-run', OTHER being its prefix argument and QUERY the query
+resolved already.  Interactively, it asks for the timeout, offering the
+one that would apply (see `devtools-sql-query-timeout'); 0 or none
+means no limit for this run."
   (interactive
    (progn
      (unless devtools-sql-connection
        (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-     (pcase-let ((`(,start ,end) (devtools-sql--query-bounds)))
-       ;; Whatever stops the run anyway does so before the question.
-       (when (string-empty-p (devtools-sql-resolve-query start end))
+     (pcase-let* ((`(,start ,end) (devtools-sql--query-bounds))
+                  (query (devtools-sql-resolve-query start end)))
+       ;; Whatever stops the run anyway does so before the question.  What
+       ;; is resolved here is what runs: its calls are made once.
+       (when (string-empty-p query)
          (user-error "No query at point"))
        (list start end (devtools-sql--read-timeout (devtools-sql-query-timeout start end))
-             current-prefix-arg))))
-  (devtools-sql-run start end other (or timeout 0)))
+             current-prefix-arg query))))
+  (devtools-sql-run start end other (or timeout 0) query))
 
 (defun devtools-sql--query-location (start &optional end query)
   "Return where the query from START is in this buffer's file, or nil.

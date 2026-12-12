@@ -54,7 +54,8 @@
   comes first for a request sent before today.
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
   `functions.el` in `devtools-http-request-directory`); `C-c d F` opens it.
-- `devtools-http-functions`: short names of functions for `{{(…)}}` calls (`authinfo`, `sops`, `setting`, `value`,
+- `devtools-http-functions`: short names of functions for `{{(…)}}` calls, in request
+  files and query parameters (`authinfo`, `sops`, `setting`, `value`,
   `response`, `response-header`, `response-status`, `result`).
 - `devtools-mappers`: names of mappers, the last argument of `{{(response …)}}`
   and `{{(result …)}}` calls (`json`, `json-string`, `sql`, `url`), looked up

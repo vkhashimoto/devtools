@@ -169,6 +169,43 @@ select * from invoices where customer = :customer and issued >= now() - interval
   that, even after the file changed or a value was unbound.  The history also
   keeps the text as written, for `RET` to find it in the file.
 
+**Function calls in values.**  A value may hold `{{(fn arg …)}}` calls, as
+request files do (see [Functions](http.md#functions)): an earlier result set or
+response, a secret, any Elisp function.
+
+```sql
+--# The order the last result set names, for the customer of the last response
+--@ id = {{(result last 0 "id")}}
+--@ customer = {{(response last "customer.name" sql)}}
+select * from orders where id = :id and customer = :customer;
+--!
+```
+
+- What a call returns replaces it **as plain text**: `{{(response last
+  "customer.name")}}` gives `acme corp`, unquoted.  A mapper makes it what SQL
+  needs: `sql` an SQL literal (`'acme corp'`, `'it''s'`, `120.50`, `NULL`,
+  `TRUE`), see [Mappers](http.md#saved-responses).  The rest of the value stays
+  as written: `--@ code = 'ord-' || {{(result last 0 "id")}}`.
+- Only in the values of `--@` and `@set` lines; `{{(…)}}` elsewhere in the SQL
+  is sent as written.
+- Arguments as in request files: strings, numbers, bare words and `{{name}}`,
+  the value of the parameter `name` (the block's, else the bound one), its own
+  calls made, as one string: `{{(result last 0 {{column}})}}`.  No call in a
+  call.
+- **The calls are made at every run** of a query using the parameter (`C-c
+  C-c`, `C-c C-t`, `C-c C-e`), in the query file's environment; those of
+  parameters it does not use are not.  An `@set` line binds its value as
+  written, and the header line shows it so: each run makes its calls again,
+  `last` being the newest result set then.
+- `response`, `response-header`, `response-status`, `result`, `sops`,
+  `authinfo` (with a host: `{{(authinfo "HOST")}}`) and your own functions
+  work; `setting` and `value` read a request, so they stop the run.
+- A call failing (unknown function, nothing kept at that number, a bad
+  mapper…) stops the run before anything is sent, the message naming the
+  parameter: `Parameter id: No result set #9 in local (#0–#5)`.
+- The result buffer, the history and `g` hold the query with the values the
+  calls gave: running again repeats that, without making them again.
+
 `--@@ name = value` lines are settings of devtools itself, kept apart from
 parameters so that a setting and a parameter can share a name.  The settings
 are `timeout` and `datasource` (or `ds`), below.

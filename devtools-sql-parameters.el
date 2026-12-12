@@ -30,6 +30,17 @@
 ;;   or the buffer goes.  Every query referring to it uses that value.
 ;; - A block's own lines win over what is bound.
 ;;
+;; A value may hold {{(FN ARG ...)}} calls, as request files do (see
+;; devtools-calls.el), made each time a query using it runs, in the
+;; environment of the file; what a call returns is plain text, unless
+;; a mapper makes it an SQL literal:
+;;
+;;   --@ id = {{(result last 0 "id")}}
+;;   --@ customer = {{(response last "customer.name" sql)}}
+;;
+;; A value is bound as written, its calls made at each run, so that
+;; `last' is the newest one then.  See `devtools-sql-parameter-values'.
+;;
 ;; `--@@ NAME = VALUE' lines are settings rather than parameters, kept
 ;; apart so that a setting and a parameter can share a name; they apply
 ;; from outside blocks too.  `devtools-sql-query-settings' returns
@@ -42,9 +53,12 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'devtools-calls)
 
 (declare-function devtools-sql--marked-query-at "devtools-sql" (pos))
 (declare-function devtools-sql--block-bounds-at "devtools-sql" (pos))
+
+(defvar devtools-sql-profile)
 
 (defconst devtools-sql--setting-line-regexp
   (concat "[ \t]*\\(--@@\\|--@\\|@set[ \t]\\)[ \t]*"
@@ -123,6 +137,7 @@ Return a plist:
             `setting' (--@@)
   :sql      the text with parameter lines removed and references
             replaced by their values
+  :used     the names referred to, each once, in order
   :missing  the names referred to that VALUES has no value for
   :bad      the @set lines that are not NAME = VALUE.
 Lines and references inside string literals and comments do not
@@ -132,11 +147,12 @@ count, see `devtools-sql-resolve-query'."
       (narrow-to-region start end)
       (goto-char (point-min))
       (let ((case-fold-search t)
-            parts lines missing bad)
+            parts lines used missing bad)
         (cl-labels
             ((copy (from to)
                (push (buffer-substring-no-properties from to) parts))
              (reference (name original)
+               (push name used)
                (if-let* ((cell (devtools-sql--lookup name values)))
                    (cdr cell)
                  (push name missing)
@@ -184,6 +200,7 @@ count, see `devtools-sql-resolve-query'."
                   (copy from (point)))))))))
         (list :lines (nreverse lines)
               :sql (apply #'concat (nreverse parts))
+              :used (seq-uniq (nreverse used) #'string-equal-ignore-case)
               :missing (seq-uniq (nreverse missing) #'string-equal-ignore-case)
               :bad (nreverse bad))))))
 
@@ -300,6 +317,67 @@ lines there, blank ones aside, and return non-nil; else return nil."
                                         (reverse devtools-sql-parameters-bound) " "))
                 'face 'font-lock-constant-face)))
 
+;;; Calls in values
+
+(defun devtools-sql--call-references (text)
+  "Return the names the {{name}} arguments of the calls of TEXT refer to.
+Each once, in order.  Signal a `user-error' if a call does not read."
+  (let ((devtools-calls-missing nil)
+        (pos 0))
+    (while (string-match "{{(" text pos)
+      (let ((start (match-beginning 0)))
+        (setq pos (devtools-calls-end text start
+                                      (cdr (devtools-calls-read text (+ start 2) nil "its value"))
+                                      "its value"))))
+    (seq-uniq (reverse devtools-calls-missing) #'string-equal-ignore-case)))
+
+(defun devtools-sql--missing-in-calls (missing)
+  "Signal a `user-error' naming the parameters MISSING, newest first.
+A call of a parameter's value refers to them, and they have no value."
+  (let ((missing (reverse (seq-uniq missing #'string-equal-ignore-case))))
+    (user-error "No value for the parameter%s %s its call refers to"
+                (if (cdr missing) "s" "") (string-join missing ", "))))
+
+(defun devtools-sql-parameter-values (names values)
+  "Return VALUES with the {{(FN ARG ...)}} calls in those of NAMES made.
+VALUES is an alist (NAME . VALUE), values as written, see
+`devtools-sql-query-settings'; NAMES are those a query refers to.  A
+call is replaced by what it returns, the rest of the value staying as
+written, see `devtools-calls-evaluate': plain text, a mapper making it
+an SQL literal, {{(result last 0 \"email\" sql)}}.  Its {{name}}
+arguments are the values of those parameters, their own calls made
+first.  The calls look in the environment of the query file (see
+`devtools-http-context').  Each value is made once; those made come
+first in the alist returned.  Signal a `user-error' naming the
+parameter if a call fails, or a value needs itself."
+  (let ((devtools-http-context (list :profile devtools-sql-profile))
+        made busy)
+    (cl-labels
+        ((in-parameter (name function)
+           (condition-case err
+               (funcall function)
+             (user-error (user-error "Parameter %s: %s" name (error-message-string err)))))
+         (make (name)
+           (let ((cell (devtools-sql--lookup name values)))
+             (cond ((null cell) nil)
+                   ((devtools-sql--lookup name made))
+                   ((not (string-search "{{(" (cdr cell))) cell)
+                   ((member-ignore-case name busy)
+                    (user-error "Parameter %s needs its own value, through {{name}} in calls" (car cell)))
+                   (t
+                    (push name busy)
+                    (let* ((references (in-parameter (car cell)
+                                                     (lambda () (devtools-sql--call-references (cdr cell)))))
+                           (arguments (delq nil (mapcar #'make references)))
+                           (value (in-parameter (car cell)
+                                                (lambda ()
+                                                  (devtools-calls-evaluate (cdr cell) arguments "its value"
+                                                                           #'devtools-sql--missing-in-calls)))))
+                      (pop busy)
+                      (car (push (cons (car cell) value) made))))))))
+      (mapc #'make names)
+      (append made values))))
+
 (defun devtools-sql-resolve-query (start end)
   "Return the query between START and END as it is to be run, trimmed.
 Its references to parameters, :name, are replaced by their values,
@@ -312,9 +390,12 @@ from the parameter lines of the file (see
 A value is the rest of the line, used as is: a string needs its quotes,
 --@ name = \\='acme\\='.  :name counts only in the SQL itself, not in
 string literals, quoted names or comments, and not in a `::' cast.
-Signal a `user-error', so that nothing runs, if a
-parameter has no value or an @set line is not NAME = VALUE."
-  (let* ((scan (devtools-sql--scan start end (devtools-sql-query-settings start end)))
+The {{(FN ARG ...)}} calls in the values of the parameters it refers to
+are made, each time, see `devtools-sql-parameter-values'.  Signal a
+`user-error', so that nothing runs, if a parameter has no value, a call
+fails or an @set line is not NAME = VALUE."
+  (let* ((values (devtools-sql-query-settings start end))
+         (scan (devtools-sql--scan start end values))
          (missing (plist-get scan :missing)))
     (when-let* ((bad (plist-get scan :bad)))
       (user-error "Not a parameter line (@set NAME = VALUE): %s" (string-trim (car bad))))
@@ -336,6 +417,9 @@ parameter has no value or an @set line is not NAME = VALUE."
                       (format "bind %s with %s on a line @set %s = value, or set %s in the query's --# ... --! block"
                               (if (cdr missing) "them" "it") run (car missing)
                               (if (cdr missing) "them" "it"))))))
+    (let ((made (devtools-sql-parameter-values (plist-get scan :used) values)))
+      (unless (eq made values)
+        (setq scan (devtools-sql--scan start end made))))
     (string-trim (plist-get scan :sql))))
 
 (provide 'devtools-sql-parameters)

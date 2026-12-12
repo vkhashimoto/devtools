@@ -46,7 +46,8 @@
 ;; {{(FN ARG ...)}}, in a request or a setting's value, calls an Elisp
 ;; function each time the request is sent, see
 ;; `devtools-http-execute': the request is kept as a template, its
-;; parameters replaced and its calls not made yet.  Functions live in
+;; parameters replaced and its calls not made yet (see devtools-calls.el,
+;; which query files use too).  Functions live in
 ;; functions.el, shared by every environment and loaded when it changed
 ;; (`devtools-http-functions-file').  They read the request with
 ;; `devtools-http-parameter', `devtools-http-setting' and
@@ -75,6 +76,7 @@
 (require 'devtools-sql)
 (require 'devtools-http-response)
 (require 'devtools-saved)
+(require 'devtools-calls)
 
 (defcustom devtools-http-request-directory (locate-user-emacs-file "devtools/http/")
   "Directory for request files, one per environment and API."
@@ -363,8 +365,7 @@ See `devtools-http-next-request'."
   "[ \t]*@unset[ \t]+\\([[:alpha:]_][[:alnum:]_-]*\\)[ \t]*$"
   "An @unset NAME line, unbinding a parameter.")
 
-(defconst devtools-http--reference-regexp
-  "{{[ \t]*\\([[:alpha:]_][[:alnum:]_-]*\\)[ \t]*}}"
+(defconst devtools-http--reference-regexp devtools-calls-reference-regexp
   "A {{NAME}} reference to a parameter.")
 
 (defconst devtools-http--settings
@@ -565,21 +566,17 @@ PROFILE/API."
                                                 'utf-8)
                           t))))))
 
-(defvar devtools-http--missing nil
-  "Names of the parameters without a value met while making a template.
-See `devtools-http-request-template'.")
-
 (defun devtools-http--expand (text values)
   "Return TEXT with its {{name}} references replaced by their values.
 VALUES is an alist of (NAME . VALUE), names compared ignoring case.  A
 reference without a value is left as written, as {{$guid}} is, and
-its name noted in `devtools-http--missing'."
+its name noted in `devtools-calls-missing'."
   (replace-regexp-in-string
    devtools-http--reference-regexp
    (lambda (reference)
      (if-let* ((cell (assoc-string (match-string 1 reference) values t)))
          (cdr cell)
-       (push (match-string 1 reference) devtools-http--missing)
+       (push (match-string 1 reference) devtools-calls-missing)
        reference))
    text t t))
 
@@ -592,27 +589,11 @@ its name noted in `devtools-http--missing'."
                 (if (cdr missing) "them" "it")
                 (substitute-command-keys "\\<devtools-http-request-mode-map>\\[devtools-http-send]"))))
 
-(defun devtools-http--print-call (call)
-  "Return the function CALL, (FN ARG ...), written on one line."
-  (let ((print-escape-newlines t)
-        (print-escape-control-characters t)
-        (print-length nil)
-        (print-level nil))
-    (prin1-to-string call)))
-
-(defun devtools-http--call-end (text start end where)
-  "Return where the {{(...)}} call from START in TEXT ends.
-END is where its (FN ARG ...) ends; }} comes next, after spaces maybe.
-WHERE names where it is written: signal a `user-error' if no }} comes."
-  (if (eq (string-match "[ \t]*}}" text end) end)
-      (match-end 0)
-    (user-error "No }} after the call in %s: %s" where (substring text start))))
-
 (defun devtools-http--template-text (text values where &optional bare-calls)
   "Return TEXT with parameters replaced and function calls kept for later.
 Its {{name}} references are replaced by their values in VALUES, see
 `devtools-http--expand'.  Its {{(FN ARG ...)}} calls are read, see
-`devtools-http--read-call', and written back with their arguments as
+`devtools-calls-read', and written back with their arguments as
 values, {{name}} ones as strings: {{(FN \"value\" ...)}}; they are made
 when the request is sent, see `devtools-http--evaluate-text'.  With
 BARE-CALLS, a (FN ARG ...) where a word starts is read and written back
@@ -625,12 +606,12 @@ names where TEXT is written, for errors."
       (let* ((bare (match-beginning 1))
              (start (or bare (match-beginning 0))))
         (push (devtools-http--expand (substring text pos start) values) parts)
-        (pcase-let ((`(,call . ,end) (devtools-http--read-call text (or bare (+ start 2)) values where)))
+        (pcase-let ((`(,call . ,end) (devtools-calls-read text (or bare (+ start 2)) values where)))
           (if bare
-              (setq parts (cons (devtools-http--print-call call) parts)
+              (setq parts (cons (devtools-calls-print call) parts)
                     pos end)
-            (setq parts (cons (concat "{{" (devtools-http--print-call call) "}}") parts)
-                  pos (devtools-http--call-end text start end where))))))
+            (setq parts (cons (concat "{{" (devtools-calls-print call) "}}") parts)
+                  pos (devtools-calls-end text start end where))))))
     (push (devtools-http--expand (substring text pos) values) parts)
     (apply #'concat (nreverse parts))))
 
@@ -660,47 +641,13 @@ for anything else."
         ((member-ignore-case value '("false" "no")) nil)
         (t (user-error "Invalid #@@ %s `%s': use true or false (or yes or no)" name value))))
 
-(defun devtools-http--read-call (text pos values where)
-  "Read the function call (FN ARG ...) starting at POS in TEXT.
-Return (CALL . END), END being where it ends in TEXT.  An argument is
-a string, a number, a symbol, or a {{name}} reference, replaced by its
-value in VALUES as one string, spaces and all (one without a value is
-kept, and noted in `devtools-http--missing').  The call is only read,
-not made.  WHERE names where it is written, for errors: signal a
-`user-error' if the call is unbalanced, or an argument is anything else."
-  (pcase-let* ((`(,call . ,end)
-                (condition-case nil
-                    (read-from-string text pos)
-                  ((end-of-file invalid-read-syntax)
-                   (user-error "Unbalanced or invalid call in %s: %s" where (substring text pos)))))
-               (written (substring text pos end)))
-    (unless (and (proper-list-p call) (car call) (symbolp (car call)))
-      (user-error "Not a function call, (FN ARG ...), in %s: %s" where written))
-    (cons (cons (car call)
-                (mapcar (lambda (arg)
-                          (let ((name (and (symbolp arg) (symbol-name arg))))
-                            (cond ((and name (string-match (concat "\\`" devtools-http--reference-regexp "\\'")
-                                                           name))
-                                   (if-let* ((cell (assoc-string (match-string 1 name) values t)))
-                                       (cdr cell)
-                                     (push (match-string 1 name) devtools-http--missing)
-                                     arg))
-                                  ((and name (string-match-p "{{\\|}}" name))
-                                   (user-error "Write {{name}} without spaces in a call, in %s: %s"
-                                               where written))
-                                  ((or (stringp arg) (numberp arg) (symbolp arg)) arg)
-                                  (t (user-error "Arguments are strings, numbers, symbols or {{name}}, in %s: %s"
-                                                 where written)))))
-                        (cdr call)))
-          end)))
-
 (defun devtools-http--invalidate-on-setting (value)
   "Return what the #@@ invalidate-on VALUE lists.
 VALUE holds statuses (401), status classes (5xx) and function calls
 \((token-expired-p)), mixed, separated by spaces or commas; empty or
 none, nothing.  The result is a list of those: statuses as numbers,
 classes as symbols such as 5xx, calls as lists, see
-`devtools-http--read-call'.  Signal a `user-error' for anything else,
+`devtools-calls-read'.  Signal a `user-error' for anything else,
 or for a call of an unknown function."
   (unless (string-equal-ignore-case value "none")
     (let ((pos 0) items)
@@ -714,8 +661,8 @@ or for a call of an unknown function."
         ;; A call starts where a word would.
         (while (string-match "\\(?:\\`\\|[ \t,]\\)\\((\\)" value pos)
           (let ((open (match-beginning 1)))
-            (pcase-let ((`(,call . ,end) (devtools-http--read-call value open nil "#@@ invalidate-on")))
-              (devtools-http--function (car call) "#@@ invalidate-on")
+            (pcase-let ((`(,call . ,end) (devtools-calls-read value open nil "#@@ invalidate-on")))
+              (devtools-calls-function (car call) "#@@ invalidate-on")
               (words open)
               (push call items)
               (setq pos end))))
@@ -807,7 +754,7 @@ setting is unknown or a call is not one."
          (values (seq-uniq (append (devtools-http--latest lines 'parameter)
                                    devtools-http-parameters-bound)
                            (lambda (a b) (string-equal-ignore-case (car a) (car b)))))
-         (devtools-http--missing nil)
+         (devtools-calls-missing nil)
          (settings (mapcar (pcase-lambda (`(,name . ,value))
                              (cons name (devtools-http--template-text
                                          value values (format "#@@ %s" name)
@@ -829,72 +776,11 @@ setting is unknown or a call is not one."
                                (and (looking-at devtools-http--block-start-regexp)
                                     (not (string-empty-p (match-string 1)))
                                     (match-string-no-properties 1))))))
-    (when devtools-http--missing
-      (devtools-http--missing-parameters (reverse devtools-http--missing)))
+    (when devtools-calls-missing
+      (devtools-http--missing-parameters (reverse devtools-calls-missing)))
     template))
 
 ;;; Functions
-
-(defcustom devtools-http-functions
-  '((authinfo . devtools-http-authinfo)
-    (sops . devtools-sops-secret)
-    (setting . devtools-http--setting-function)
-    (value . devtools-http--value-function)
-    (response . devtools-saved--response-function)
-    (response-header . devtools-saved--response-header-function)
-    (response-status . devtools-saved--response-status-function)
-    (result . devtools-saved--result-function))
-  "Functions {{(NAME ARG ...)}} calls by a short NAME, an alist (NAME . FUNCTION).
-A call looks NAME up here first, then calls the Elisp function NAME."
-  :type '(alist :key-type symbol :value-type function)
-  :group 'devtools)
-
-(defcustom devtools-http-functions-file nil
-  "File of Elisp functions for {{(...)}}, loaded before they are called.
-It is shared by every environment: a function reads what differs per
-environment with `devtools-http-value'.  Nil means functions.el in
-`devtools-http-request-directory'.  It is loaded when a call needs a
-function, the first time and again whenever it changed; a missing file
-is no error.  It runs as any Elisp you load: only use one you trust."
-  :type '(choice (const :tag "functions.el in the request directory" nil) file)
-  :group 'devtools)
-
-(defvar devtools-http--functions-loaded nil
-  "The functions file loaded, as (FILE . MODIFICATION-TIME), or nil.")
-
-(defun devtools-http--functions-file ()
-  "Return the file `devtools-http-functions-file' names."
-  (expand-file-name (or devtools-http-functions-file
-                        (expand-file-name "functions.el" devtools-http-request-directory))))
-
-(defun devtools-http--load-functions ()
-  "Load the functions file if it exists and changed since it was loaded.
-Signal a `user-error' if loading it fails."
-  (let* ((file (devtools-http--functions-file))
-         (time (file-attribute-modification-time (file-attributes file))))
-    (when (and time (not (equal devtools-http--functions-loaded (cons file time))))
-      (condition-case err
-          (load file nil t t)
-        (error (user-error "Loading %s failed: %s" (abbreviate-file-name file)
-                           (error-message-string err))))
-      (setq devtools-http--functions-loaded (cons file time)))))
-
-(defvar devtools-http-context nil
-  "The request whose {{(...)}} calls are being made, for the functions called.
-A plist:
-  :profile     the environment
-  :api         the API plist
-  :method      the method
-  :url         the URL; nil while the settings and the URL are made
-  :parameters  the parameters, (NAME . VALUE): the block's, then the
-               bound ones
-  :settings    the settings after overrides, a plist as
-               `devtools-http-evaluate-request' puts them in the
-               request; nil while they are made
-  :template    the request's template, see `devtools-http-request-template'.
-`devtools-http-parameter', `devtools-http-setting' and
-`devtools-http-value' read parameters, settings and the APIs' :values
-so that `devtools-http-cached' knows what a value depends on.")
 
 (cl-defstruct (devtools-http--state (:constructor devtools-http--make-state)
                                     (:copier nil))
@@ -977,9 +863,17 @@ only while the settings it read so are unchanged."
       (devtools-http--note-read 'setting name value)
       value)))
 
+(defun devtools-http--check-request (function)
+  "Signal a `user-error' unless a request's calls are being made.
+FUNCTION, the short name of the function called, reads the request."
+  (unless devtools-http--state
+    (user-error "{{(%s ...)}} reads the request being sent: it works in request files only"
+                function)))
+
 (defun devtools-http--setting-function (name)
   "Return the setting NAME of the request being made: {{(setting NAME)}}.
 Signal a `user-error' if it has no value."
+  (devtools-http--check-request "setting")
   (or (devtools-http-setting name)
       (user-error "The setting %s has no value for this request" name)))
 
@@ -1030,6 +924,7 @@ unchanged."
 (defun devtools-http--value-function (name &optional api)
   "Return the value NAME of API's :values: {{(value NAME [API])}}.
 See `devtools-http-value'; signal a `user-error' if it has none."
+  (devtools-http--check-request "value")
   (or (devtools-http-value name api)
       (user-error "No %s in the :values of %s/%s"
                   (devtools-http--value-key name) (devtools-http--state-profile devtools-http--state)
@@ -1064,50 +959,11 @@ the API's :auth does: {{(authinfo)}} in a header or the body.  Signal a
                     host (if login (concat " " login) "")
                     host (if port (format " port %d" port) "") (or login "USER")))))
 
-(defun devtools-http--function (name where)
-  "Return the function a call of NAME in WHERE calls.
-That is NAME's in `devtools-http-functions', else the Elisp function
-NAME, the functions file loaded first (see `devtools-http-functions-file');
-signal a `user-error' if there is neither."
-  (devtools-http--load-functions)
-  (or (alist-get name devtools-http-functions)
-      (and (fboundp name) name)
-      (user-error "Unknown function `%s' in %s: not in `devtools-http-functions', nor an Elisp function"
-                  name where)))
-
-(defun devtools-http--call (call where)
-  "Make the function CALL, (FN ARG ...), written in WHERE; return its text.
-A number returned is formatted.  Signal a `user-error' if the function
-is unknown, fails or returns anything else than a string or a number."
-  (pcase-let* ((`(,name . ,args) call)
-               (function (devtools-http--function name where))
-               (value (condition-case err
-                          (apply function args)
-                        (user-error (signal (car err) (cdr err)))
-                        (error (user-error "%s in %s failed: %s"
-                                           (devtools-http--print-call call) where
-                                           (error-message-string err))))))
-    (cond ((stringp value) value)
-          ((numberp value) (number-to-string value))
-          (t (user-error "`%s' returned %S in %s, not a string" name value where)))))
-
 (defun devtools-http--evaluate-text (text where)
   "Return the template TEXT with its {{(FN ARG ...)}} calls made.
-Each call is replaced by what it returns, see `devtools-http--call';
+Each call is replaced by what it returns, see `devtools-calls-make';
 WHERE names where TEXT is written, for errors."
-  (let ((devtools-http--missing nil)
-        (pos 0)
-        parts)
-    (while (string-match "{{(" text pos)
-      (let ((start (match-beginning 0)))
-        (push (substring text pos start) parts)
-        (pcase-let ((`(,call . ,end) (devtools-http--read-call text (+ start 2) nil where)))
-          (when devtools-http--missing
-            (devtools-http--missing-parameters devtools-http--missing))
-          (setq pos (devtools-http--call-end text start end where))
-          (push (devtools-http--call call where) parts))))
-    (push (substring text pos) parts)
-    (apply #'concat (nreverse parts))))
+  (devtools-calls-evaluate text nil where #'devtools-http--missing-parameters))
 
 (defun devtools-http--call-with-state (template api profile function)
   "Call FUNCTION with TEMPLATE as the request being made to API in PROFILE.
@@ -1369,9 +1225,9 @@ and says so."
                   ((pred symbolp) (= (/ status 100) (- (aref (symbol-name item) 0) ?0)))
                   (`(,name . ,args)
                    (condition-case err
-                       (apply (devtools-http--function name "#@@ invalidate-on") response request args)
+                       (apply (devtools-calls-function name "#@@ invalidate-on") response request args)
                      (error (message "#@@ invalidate-on %s failed: %s"
-                                     (devtools-http--print-call item) (error-message-string err))
+                                     (devtools-calls-print item) (error-message-string err))
                             nil)))))
               items)))
 

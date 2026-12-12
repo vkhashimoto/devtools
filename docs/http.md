@@ -307,6 +307,8 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   the minibuffer says why.
 - The calls are made each time the request is sent, so `g` in the response buffer
   makes them again.
+- Query files have them too, in the values of their parameters (`--@ id =
+  {{(result last 0 "id")}}`), see [Postgres](postgres.md#parameters).
 - `devtools-http-functions` gives some functions a short name, looked up first:
   - `{{(authinfo)}}`: the auth-source secret of the host (and port) the request
     goes to, as `:auth` takes it, in a header or the body;
@@ -330,7 +332,7 @@ X-Client-Key: {{(authinfo "keys.internal" {{client}})}}
   value, else the bound one, or nil), `(devtools-http-setting "base-url")`, and
   the variable `devtools-http-context`, a plist with `:profile`, `:api`,
   `:method`, `:url`, `:parameters`, `:settings` and `:template` (the request
-  before its calls).
+  before its calls); in a query file, only `:profile`, and the other two give nil.
 - `devtools-http-fetch` sends a request and waits for it, through devtools-server
   like any request (same TLS, timeouts, redirects): `:method` (POST with a body,
   else GET), `:url` (a relative one is joined to the request's base URL, after

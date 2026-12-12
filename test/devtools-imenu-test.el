@@ -103,10 +103,12 @@
   (devtools-imenu-test--with-query-buffer devtools-imenu-test--sql
     (should (eq imenu-create-index-function #'devtools-sql-imenu-create-index))
     ;; Described queries at their --# line, others by their first SQL
-    ;; line, at their start; parameter and comment lines alone are none.
+    ;; line, at their start, each statement of a paragraph its own;
+    ;; parameter and comment lines alone are none.
     (should (equal (devtools-imenu-test--index)
                    `(("Unpaid invoices" 3)
                      ("select 1;" 6)
+                     ("select 2;" 7)
                      ("Monthly revenue" 12)
                      ("select right_after_the_end;" 19)
                      ("Twice (line 20)" 20)

@@ -195,6 +195,28 @@ A profile no longer in `devtools-profiles' gets `devtools-profile'."
   (let ((name (or profile (devtools-current-profile))))
     (propertize (format " %s " name) 'face (devtools-profile-face name))))
 
+;;; Temporary result and response buffers
+
+(defun devtools-temporary-buffer-name (name)
+  "Return the name of a new temporary buffer for a file whose buffer is NAME.
+NAME is the file's result or response buffer, `*SQL Result: prod/app*'
+say; the temporary one is `*SQL Result: prod/app (temp 1)*', with the
+smallest number from 1 that no live buffer has.  A temporary buffer is
+one a run asked for (\\[universal-argument] \\[universal-argument] in the file): later runs from
+the file never reuse it, so what it shows stays until it is killed."
+  (let* ((starred (string-suffix-p "*" name))
+         (base (if starred (substring name 0 -1) name))
+         (make (lambda (number)
+                 (concat base (format " (temp %d)" number) (if starred "*" ""))))
+         (number 1))
+    (while (get-buffer (funcall make number))
+      (setq number (1+ number)))
+    (funcall make number)))
+
+(defun devtools-temporary-label ()
+  "Return the marker of a temporary buffer in its header line."
+  (propertize "[temp]" 'face 'bold))
+
 (defun devtools--profile-underline-color (profile)
   "Return the colour underlining PROFILE's name in completion, or nil.
 That is the background of its :face (its foreground if it has none),

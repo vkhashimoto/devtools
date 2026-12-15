@@ -9,7 +9,8 @@
 ;; position and its row count (`2/3  12 rows'), or its command tag when
 ;; it returns no rows (`3/3  UPDATE 3'): its table, or nothing more.
 ;; The table keys work on the table at point; point starts in the first
-;; table.
+;; table.  A run may ask for a temporary result buffer of its own
+;; (C-u C-u C-c C-c), which later runs from its file leave alone.
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   M-n/M-p  next/previous result
@@ -21,6 +22,8 @@
 ;;   H    copy column names too  D    choose the delimiter
 ;;   TAB  show or hide the whole query  RET  on the query: go to its file
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
+;;   q    close the window; kill a temporary result buffer, one a
+;;        C-u C-u C-c C-c in the query file opened for its run
 ;;   t    pin the result, kept until deleted (devtools-saved.el)
 ;;   M    fetch more rows: run the query again with a larger row limit
 ;;   k    cancel the query while it runs (k and ? work before the result)
@@ -145,6 +148,13 @@ on another one, :connection) :state :run
 :more (for a run of `devtools-sql-result-fetch-more': where point was).")
 (put 'devtools-sql-result--info 'permanent-local t)
 
+(defvar-local devtools-sql-result--temporary nil
+  "Non-nil in a temporary result buffer, one a run asked for.
+Later runs from the query file never reuse it, see
+`devtools-temporary-buffer-name'; its own \\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] and \\[devtools-sql-result-fetch-more] run in it, and
+\\[devtools-sql-result-quit] kills it.")
+(put 'devtools-sql-result--temporary 'permanent-local t)
+
 (defvar-local devtools-sql-result--query-expanded nil
   "Non-nil when this result buffer shows its whole query.")
 (put 'devtools-sql-result--query-expanded 'permanent-local t)
@@ -175,8 +185,18 @@ NAME is the query file's name, nil for the default file."
   (format "*SQL Result: %s/%s%s*" profile (plist-get connection :name)
           (if name (concat "/" name) "")))
 
+(defun devtools-sql-result-target (connection profile &optional name into)
+  "Return the result buffer a run on CONNECTION in PROFILE goes to, or nil.
+NAME is the query file's name, nil for the default file.  INTO says
+which buffer, as for `devtools-sql-result-start': nil for the file's,
+which may not exist yet (nil then); a live buffer for that one.  A run
+into a new temporary buffer (INTO t, or a buffer killed since) has none
+yet: nil."
+  (cond ((null into) (get-buffer (devtools-sql-result-buffer-name connection profile name)))
+        ((buffer-live-p into) into)))
+
 (defun devtools-sql-result-start (connection profile rerun &optional sql name location
-                                             file-connection)
+                                             file-connection into)
   "Prepare and show the result buffer for a query on CONNECTION in PROFILE.
 RERUN is a function that runs the query again, with an optional row
 limit (see `devtools-sql-result--rerun-function'); SQL is the query, shown
@@ -185,9 +205,23 @@ name, nil for the default file; LOCATION, a plist (:file :line
 :marker), is where the query is in its file, if it came from one.
 FILE-CONNECTION is the query file's own datasource when it is not
 CONNECTION: the result buffer is that file's, and its header line
-says which datasource ran the query.  Return the buffer."
-  (with-current-buffer (get-buffer-create (devtools-sql-result-buffer-name
-                                           (or file-connection connection) profile name))
+says which datasource ran the query.
+
+INTO nil means the file's result buffer, the one every run from the
+file reuses, see `devtools-sql-result-buffer-name'.  INTO t means a new
+temporary result buffer (see `devtools-temporary-buffer-name'), which
+no later run from the file reuses; a temporary buffer as INTO, a run
+again in it.  A temporary buffer killed since counts as t.  Return the
+buffer."
+  (with-current-buffer
+      (let ((file-buffer (devtools-sql-result-buffer-name (or file-connection connection)
+                                                          profile name)))
+        (cond ((null into) (get-buffer-create file-buffer))
+              ((buffer-live-p into) into)
+              (t (with-current-buffer (get-buffer-create
+                                       (devtools-temporary-buffer-name file-buffer))
+                   (setq devtools-sql-result--temporary t)
+                   (current-buffer)))))
     (unless (local-variable-p 'devtools-sql-result--query-expanded)
       (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
     (setq devtools-sql-result--rerun-function rerun
@@ -443,6 +477,9 @@ ELAPSED is in seconds."
      ;; Another datasource than the file's ran it.
      (when (plist-get info :file-connection)
        (concat " → " (plist-get connection :name)))
+     ;; Not the file's result buffer: later runs from the file go there.
+     (when devtools-sql-result--temporary
+       (concat " " (devtools-temporary-label)))
      "  " summary target timeout
      (when (and devtools-sql-result-mode
                 (> (or (cdr devtools-sql-result--table-size) 0) 0))
@@ -1175,6 +1212,17 @@ statement and column for column, as when the query or the data changed."
                      new))
                  shown next))))
 
+(defun devtools-sql-result-quit ()
+  "Close the window of this result buffer; kill a temporary one.
+A temporary result buffer (see `devtools-sql-result--temporary') is
+killed with its window: no later run from the file would show in it."
+  (interactive)
+  (quit-window devtools-sql-result--temporary))
+
+(defun devtools-sql-result--quit-description ()
+  "Menu label of \\<devtools-sql-result-mode-map>\\[devtools-sql-result-quit]: it kills a temporary buffer."
+  (if devtools-sql-result--temporary "Kill this temporary buffer" "Close window"))
+
 (defun devtools-sql-result-cancel ()
   "Cancel the query this result buffer is waiting for.
 It fails with Postgres' error, which the buffer then shows; a session
@@ -1286,7 +1334,7 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-sql-result--not-running-p)
     ("t" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
      :if devtools-sql-result--saved-at-point)
-    ("q" "Close window" quit-window)]])
+    ("q" devtools-sql-result-quit :description devtools-sql-result--quit-description)]])
 
 ;;; Mode
 
@@ -1316,7 +1364,7 @@ Those that would not work now are faded and do nothing."
   "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
   "t" #'devtools-sql-result-toggle-pin
-  "q" #'quit-window)
+  "q" #'devtools-sql-result-quit)
 
 (define-minor-mode devtools-sql-result-mode
   "Move through, mark and copy cells of a SQL result table."

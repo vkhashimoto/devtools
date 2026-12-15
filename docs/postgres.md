@@ -196,6 +196,16 @@ SQL).  Where the values come from:
   uses that value until you change it, `@unset name` (run the same way), unbind
   them all with `C-c C-u`, or close the buffer.
 - **A block's own lines win** over what is bound.
+- **What a run used lights up.**  When a query runs from the file (`C-c C-c`,
+  `C-c C-t`, `C-c C-e`), the lines that gave the values of the parameters it
+  uses are highlighted for a moment, wherever they are in the file: the block's
+  own line (the latest for a name, the one that wins), else the line that bound
+  it.  Parameters used through `{{name}}` in the calls of a value count too.  A
+  binding line edited or deleted since it was run is not highlighted: the run
+  used the value it bound, which the line no longer says.  A region of several
+  queries (see [Several queries in a region](#several-queries-in-a-region))
+  highlights the lines of each.  Runs from the result buffer (`g`, `M`) and the
+  history highlight nothing.
 
 ```sql
 -- C-c C-c on the next line binds customer = 'acme' for this file

@@ -158,6 +158,12 @@ descriptions too; `C-c d o` goes back to the file shown before.  See
   would use after `block:` (`id=42  block: customer=globex`), a bound value it
   sets too left out.  Only the lines before the request line count, as when it
   is sent; `#@@` settings are not shown, nor anything for a `##` without its `#!`.
+- When a request is sent from the file (`C-c C-c`, `C-c C-t`), the lines that gave
+  the values of the parameters it used are highlighted for a moment, wherever they
+  are, as in [query files](postgres.md#parameters): those in its URL, headers,
+  body and settings, as arguments of calls, and those its functions read with
+  `devtools-http-parameter`.  Sending again from the response buffer or the
+  history highlights nothing.
 
 ## Settings
 

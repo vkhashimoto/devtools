@@ -18,6 +18,10 @@
   `sent 14:32:05`; a `format-time-string` format, default `%T`); the date comes
   first for one before today.  It was `devtools-http-response-time-format`,
   which still works.
+- `devtools-parameter-used-duration`: how long the parameter lines a query or
+  request used stay highlighted when it runs from its file (1 second; nil:
+  never), in the face `devtools-parameter-used` (the pulse's colour), see
+  [Parameters](postgres.md#parameters).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /
   `devtools-block-transaction` / `devtools-block-transaction-failed` (the bar

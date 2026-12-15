@@ -1626,7 +1626,9 @@ see `devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
 on the pool with a prefix argument OTHER;
 `devtools-sql-query-files-use-session' swaps the two.  Parameters are
 replaced first, see `devtools-sql-resolve-query'; if one has no value,
-nothing runs.  It stops after the timeout that applies, see
+nothing runs.  The query pulses, and the lines that gave its parameters
+their values are highlighted, see `devtools-sql-highlight-used-parameters'.
+It stops after the timeout that applies, see
 `devtools-sql-query-timeout', or after TIMEOUT if given, in
 milliseconds, 0 meaning no limit.  A --@@ datasource line runs it on
 another datasource, on its pool, see `devtools-sql-query-connection'.
@@ -1673,6 +1675,7 @@ See `devtools-sql--run-query'."
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
+    (devtools-sql-highlight-used-parameters start end)
     (devtools-sql-execute (devtools-sql-query-connection start end) devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
                           (devtools-sql--query-location start end query)
@@ -1833,11 +1836,16 @@ run."
 BOUNDS are (START END) lists, see `devtools-sql--region-units'; OTHER
 and TIMEOUT are as for `devtools-sql-run', nil TIMEOUT meaning each
 query's own.  Each is read and checked first: if one cannot run, none
-does."
+does.  The parameter lines giving them their values are highlighted,
+see `devtools-sql-highlight-used-parameters'."
   (let ((units (mapcar (pcase-lambda (`(,start ,end))
                          (devtools-sql--prepare-unit start end other timeout))
                        bounds)))
     (pulse-momentary-highlight-region (caar bounds) (cadr (car (last bounds))))
+    ;; The lines giving each its values, as for a query run alone.
+    (devtools-parameters-highlight-lines
+     (mapcan (pcase-lambda (`(,start ,end)) (devtools-sql--used-parameter-lines start end))
+             bounds))
     (devtools-sql--start-queries units (current-buffer) devtools-sql-profile
                                  devtools-sql-connection devtools-sql-query-name)))
 

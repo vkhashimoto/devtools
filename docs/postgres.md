@@ -36,7 +36,9 @@ Each datasource (an entry under `:postgres`) has a default query file,
 `<environment>/<datasource>.sql`, and as many named ones as you like,
 `<environment>/<datasource>/<name>.sql`, all under
 `devtools-sql-query-directory`.  Each file has its own session and its own
-result buffer (`*SQL Result: prod/app*`, `*SQL Result: prod/app/cleanup*`).
+result buffer (`*SQL Result: prod/app*`, `*SQL Result: prod/app/cleanup*`),
+which every run from the file reuses; `C-u C-u C-c C-c` runs into a new one
+instead (see [Temporary result buffers](#temporary-result-buffers)).
 
 A file's **description** is its first line when that is a comment.  A new named
 file (`C-c d p n`) asks for one and writes it there (`-- Monthly revenue by customer`); edit
@@ -445,9 +447,10 @@ In a query file (`devtools-sql-query-mode`):
 |-------------|--------------------------------------------------------------|
 | `C-c C-c`   | Run the query at point (the statement between blank lines, or `--#`…`--!`, see above), or the region, on the file's session; a region with a whole `--#` block and another query runs each on its own (see [Several queries in a region](#several-queries-in-a-region)); on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
-| `C-c C-s`   | Run only the statement at point, split at its `;` even in a `--#`…`--!` query (see [The query at point](#the-query-at-point)); with a region, as `C-c C-c`; never binds a parameter line; `C-u` for the pool |
+| `C-u C-u C-c C-c` | The same as `C-c C-c` (on the session), into a new result buffer of its own, which later runs leave alone (see [Temporary result buffers](#temporary-result-buffers)) |
+| `C-c C-s`   | Run only the statement at point, split at its `;` even in a `--#`…`--!` query (see [The query at point](#the-query-at-point)); with a region, as `C-c C-c`; never binds a parameter line; `C-u` for the pool, `C-u C-u` into a new result buffer |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
-| `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
+| `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool, `C-u C-u` into a new result buffer |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-b`   | Begin a transaction on the file's session; `COMMIT` or `ROLLBACK` ends it (see [Transactions](#transactions)) |
 | `C-c C-z`   | psql REPL for this file's connection                         |
@@ -531,7 +534,8 @@ statement's result is shown, in order (see the result buffer below).
   run only, and a transaction left open is rolled back.
 
 Set `devtools-sql-query-files-use-session` to nil to run on the pool by
-default; `C-u` then picks the session.  The result buffer's header line says
+default; `C-u` then picks the session, and `C-u C-u` runs on the pool, as
+`C-c C-c` does.  The result buffer's header line says
 which one ran the query.
 
 `C-c C-k` in a query file, or `k` in its result buffer, cancels a running query:
@@ -860,12 +864,43 @@ In a result buffer (`devtools-sql-result-mode`):
 | `v t`     | Show or hide the tables of each query, in this buffer         |
 | `v c`     | Show or hide the conditions of each query, in this buffer     |
 | `C-c C-r` | Go back to the query file, point where you left it (its window if it shows; the file visited again if it was closed) |
-| `q`       | Close the window                                              |
+| `q`       | Close the window; in a temporary result buffer, kill it too    |
 | `?`       | Menu with all of the above (like magit's `?`); what can't work now is faded, such as the table commands while the query runs or after an error |
 
 NULL shows as `[NULL]`, an empty string as an empty cell.  Org tables cannot
 hold `|` or newlines, so those show (and copy) as `¦` and `↵`.  Errors show the
 failing line with a caret, plus Postgres' detail and hint.
+
+## Temporary result buffers
+
+`C-u C-u C-c C-c` runs the query at point (or the region) as `C-c C-c` does,
+on the session (on the pool with `devtools-sql-query-files-use-session` nil),
+but shows the rows in a new result buffer of its own, to keep them in view
+while you go on running queries from the file: `*SQL Result: prod/app (temp
+1)*`, then `(temp 2)` and so on, the smallest number free.  Its header line
+says `[temp]` after the file's name:
+
+```
+ prod  app [temp]  3 rows  #12  0.02s  ran 14:32:05  session
+```
+
+`C-u C-u C-c C-s` does the same for the statement at point, and
+`C-u C-u C-c C-t` with a timeout you type; on a region of several `--#`
+blocks (see [Several queries in a region](#several-queries-in-a-region)),
+they all show in the new buffer, and `g` runs them again there.
+
+- Later runs from the file (`C-c C-c`, `C-u C-c C-c`) go to the file's result
+  buffer as before, and never to a temporary one; a temporary run leaves the
+  file's result buffer as it was.
+- Everything works in it as in the file's: `g` and `M` run the query again
+  **in that buffer**, and `k`, `e`, `t`, `RET`, `?` and the table keys work
+  the same.  Its result sets are kept and numbered like any other (see
+  Result numbers above).
+- `q` kills it, its window closed too; killing it while the query runs does
+  not cancel the query.  `C-c C-r` goes back to the file; from the file,
+  `C-c C-r` goes to the file's result buffer, not to a temporary one.
+- `C-c C-k` in the file cancels its runs, those in temporary buffers too.
+- `C-u C-u C-c C-t` does the same with a timeout you type.
 
 ## Exporting results
 

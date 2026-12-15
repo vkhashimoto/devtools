@@ -18,14 +18,16 @@ files.
   and reload them.
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
-  result buffer to move around, mark, copy and export; on a region of several
-  `--#` blocks, it runs each on its own, one after the other.  Each result shows
-  its statement, the tables it uses and its conditions.  Parameters, timeouts,
+  result buffer to move around, mark, copy and export (`C-u C-u C-c C-c`: in a
+  new one of its own, to keep them in view); on a region of several `--#`
+  blocks, it runs each on its own, one after the other.  Each result shows its
+  statement, the tables it uses and its conditions.  Parameters, timeouts,
   queries on another datasource of the environment, cancelling, completion of
   tables and columns, describing a table, finding files and queries by their
   descriptions, and queries from Elisp.  See [Postgres](docs/postgres.md).
 - **HTTP.**  Request files per environment and API: `C-c C-c` sends the request
-  at point and shows the response.  Parameters, settings that override the
+  at point and shows the response (`C-u C-u C-c C-c`: in a new buffer of its
+  own).  Parameters, settings that override the
   API's, bearer and basic auth, and Elisp functions for tokens, values from the
   database and the like, with caching and invalidation; earlier responses and
   query results, by number, in later requests.  See [HTTP](docs/http.md).

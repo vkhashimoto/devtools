@@ -59,7 +59,9 @@ A request file's `#@@` settings override these keys, see [Settings](#settings).
 `C-c d h n` a named one, `<environment>/<api>/<name>.http` (asking for a
 description, its first line `# …`, when new), under
 `devtools-http-request-directory`.  Each file has its own response buffer
-(`*HTTP Response: staging/api*`, `*HTTP Response: staging/api/orders*`).
+(`*HTTP Response: staging/api*`, `*HTTP Response: staging/api/orders*`), which
+every send from the file reuses; `C-u C-u C-c C-c` sends into a new one instead
+(see [Temporary response buffers](#temporary-response-buffers)).
 
 ## Requests
 
@@ -206,7 +208,8 @@ GET /health
 | Key       | Action                                                          |
 |-----------|-----------------------------------------------------------------|
 | `C-c C-c` | Send the request of the block at point; outside blocks, on a parameter line (or a region of them), bind or unbind those parameters |
-| `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
+| `C-u C-u C-c C-c` | Send it into a new response buffer of its own, which later sends leave alone (see [Temporary response buffers](#temporary-response-buffers)); `C-u` alone changes nothing |
+| `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit); `C-u C-u` into a new response buffer |
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
 | `C-c C-r` | Go to this file's response buffer (its window if it shows, else shown as a send shows it); `C-c C-r` there comes back |
@@ -295,7 +298,7 @@ In a response buffer (`devtools-http-response-mode`):
 | `w`   | Copy the JSON value at point (see below), else the body, as shown (JSON indented); the region instead, if active; after an error, the error message |
 | `W`   | Copy the whole response: status line, every header (shown or not), a blank line and the body |
 | `t`   | Pin or unpin the response, kept until deleted (see [Saved responses](#saved-responses)) |
-| `q`   | Quit                                                                |
+| `q`   | Quit; in a temporary response buffer, kill it too                   |
 
 `RET` follows the block through the edits made since while its file stays open;
 otherwise it goes to the line the block was on, or finds it by its text, saying
@@ -324,6 +327,26 @@ Copied data.items.0.name (string, 12 chars)
   segment quoted: `Copied "data" "a.b" 0 (number)`.
 - A cut body is read as far as it goes: a value running into the cut says
   `(truncated body)`.
+
+## Temporary response buffers
+
+`C-u C-u C-c C-c` sends the request at point as `C-c C-c` does, but shows the
+response in a new response buffer of its own, to keep it in view while you go
+on sending from the file: `*HTTP Response: staging/api (temp 1)*`, then
+`(temp 2)` and so on, the smallest number free.  Its header line says `[temp]`
+after the file's name (` staging  api [temp]  GET https://…  200 OK …`).
+
+- Later sends from the file go to the file's response buffer as before, and
+  never to a temporary one; a temporary send leaves the file's response buffer
+  as it was.
+- Everything works in it as in the file's: `g` sends the request again **into
+  that buffer** (so does a resend after `invalidate-on`), and `k`, `h`, `w`,
+  `W`, `t`, `RET` and `?` work the same.  Its responses are kept and numbered
+  like any other (see [Saved responses](#saved-responses)).
+- `q` kills it, its window closed too; killing it while the request runs does
+  not cancel the request.
+- `C-c C-k` in the file cancels its sends, those into temporary buffers too.
+- `C-u C-u C-c C-t` does the same with a timeout you type.
 
 ## Functions
 

@@ -10,6 +10,11 @@
 ;; the seconds since, counting.  g sends the same request again, its
 ;; function calls made anew, k cancels it while it runs.
 ;;
+;; C-u C-u C-c C-c in a request file sends into a new, temporary
+;; response buffer instead, *HTTP Response: ENV/API (temp 1)*, which
+;; later sends from the file leave alone: g sends again into it, and q
+;; kills it.
+;;
 ;; RET goes to the request's block in its file.  w copies the JSON
 ;; value at point, in a JSON body, else the body (the region, if
 ;; active), W the whole response: status line, headers, a blank line
@@ -75,6 +80,13 @@
   :error     the error plist, once `error'
   :elapsed   seconds the request took, as Emacs saw it.")
 
+(defvar-local devtools-http-response--temporary nil
+  "Non-nil in a temporary response buffer, one a send asked for.
+Later sends from the request file never reuse it, see
+`devtools-temporary-buffer-name'; its own \\<devtools-http-response-mode-map>\\[devtools-http-response-rerun] sends again into
+it, and \\[devtools-http-response-quit] kills it.")
+(put 'devtools-http-response--temporary 'permanent-local t)
+
 (defvar-local devtools-http-response--cancel-function nil
   "Function cancelling the request running, or nil.")
 
@@ -117,6 +129,9 @@ NAME is the request file's name, nil for the API's default file."
     (concat (devtools-profile-label (plist-get info :profile))
             " " (plist-get (plist-get info :api) :name)
             (when-let* ((name (plist-get info :name))) (concat "/" name))
+            ;; Not the file's response buffer: later sends go there.
+            (when devtools-http-response--temporary
+              (concat " " (devtools-temporary-label)))
             "  " (propertize (plist-get request :method) 'face 'font-lock-keyword-face)
             " " (plist-get request :url)
             (pcase (plist-get info :state)
@@ -290,17 +305,30 @@ Return the timer."
   (devtools-header-time-start-timer 'devtools-http-response--timer
                                     #'devtools-http-response--running-p))
 
-(defun devtools-http-response-start (api profile request name rerun &optional location started)
+(defun devtools-http-response-start (api profile request name rerun &optional location started
+                                          into)
   "Show REQUEST to API in PROFILE as being sent; return its response buffer.
 NAME is the request file's name, nil for the default file.  RERUN is
 called with no argument to send it again.  LOCATION, a plist (:file
 :line :marker :text), is where the request's block is in its file, if
 it came from one; :marker is optional, see `devtools-http-execute'.
 STARTED, a float time (default now), is when it was sent: the header
-line shows it, and the seconds since while it runs."
-  (with-current-buffer (get-buffer-create (devtools-http-response-buffer-name api profile name))
+line shows it, and the seconds since while it runs.
+
+INTO nil means the file's response buffer, the one every send from the
+file reuses, see `devtools-http-response-buffer-name'.  INTO t means a
+new temporary response buffer (see `devtools-temporary-buffer-name'),
+which no later send from the file reuses; a temporary buffer as INTO,
+a send again in it.  A temporary buffer killed since counts as t."
+  (with-current-buffer
+      (let ((file-buffer (devtools-http-response-buffer-name api profile name)))
+        (cond ((null into) (get-buffer-create file-buffer))
+              ((buffer-live-p into) into)
+              (t (get-buffer-create (devtools-temporary-buffer-name file-buffer)))))
     (unless (derived-mode-p 'devtools-http-response-mode)
-      (devtools-http-response-mode))
+      (devtools-http-response-mode)
+      ;; After the mode, which clears the local variables.
+      (setq devtools-http-response--temporary (and into t)))
     (setq devtools-http-response--info
           (list :profile profile :api api :name name :request request :rerun rerun
                 :location location :started (or started (float-time)) :state 'running)
@@ -352,6 +380,18 @@ ELAPSED is how many seconds passed before it failed."
                (funcall devtools-http-response--cancel-function))
     (user-error "No request running"))
   (message "Cancelling the request..."))
+
+(defun devtools-http-response-quit ()
+  "Close the window of this response buffer; kill a temporary one.
+A temporary response buffer (see `devtools-http-response--temporary')
+is killed with its window: no later send from the file would show in
+it."
+  (interactive)
+  (quit-window devtools-http-response--temporary))
+
+(defun devtools-http-response--quit-description ()
+  "Menu label of \\<devtools-http-response-mode-map>\\[devtools-http-response-quit]: it kills a temporary buffer."
+  (if devtools-http-response--temporary "Kill this temporary buffer" "Close window"))
 
 (defun devtools-http-response-toggle-headers ()
   "Show or hide the response headers."
@@ -721,7 +761,7 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-http-response--no-response-p)
     ("t" "Pin or unpin it, kept until deleted" devtools-http-response-toggle-pin
      :if devtools-http-response--saved-p)
-    ("q" "Close window" quit-window)]])
+    ("q" devtools-http-response-quit :description devtools-http-response--quit-description)]])
 
 ;;; Mode
 
@@ -734,7 +774,8 @@ Those that would not work now are faded and do nothing."
   "w" #'devtools-http-response-copy
   "W" #'devtools-http-response-copy-all
   "t" #'devtools-http-response-toggle-pin
-  "C-c C-r" #'devtools-http-response-switch-to-file)
+  "C-c C-r" #'devtools-http-response-switch-to-file
+  "q" #'devtools-http-response-quit)
 
 (define-derived-mode devtools-http-response-mode special-mode "HTTP-Response"
   "The response to an HTTP request of a devtools request file.

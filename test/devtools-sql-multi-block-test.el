@@ -275,6 +275,47 @@ all, for fetching more."
           (should (eq (current-buffer) source))
           (should (= (point) 5)))))))
 
+(ert-deftest devtools-sql-multi-block-test-temporary ()
+  ;; C-u C-u on a region of several queries: all of them in a new
+  ;; temporary result buffer, g there runs them again in it, the file's
+  ;; result buffer untouched; C-c C-r goes back to the file.
+  (devtools-sql-multi-block-test--with-file (local "app")
+    (insert devtools-sql-multi-block-test--file)
+    (devtools-sql-multi-block-test--stubbed
+      (let ((source (current-buffer))
+            (temporary nil))
+        (unwind-protect
+            (progn
+              (save-window-excursion
+                (set-mark (point-min))
+                (goto-char (point-max))
+                (activate-mark)
+                (let ((current-prefix-arg '(16)))
+                  (unwind-protect (call-interactively #'devtools-sql-run)
+                    (deactivate-mark))))
+              (setq temporary (get-buffer "*SQL Result: local/app (temp 1)*"))
+              (should temporary)
+              (devtools-test--wait-for-result temporary)
+              (should-not (get-buffer "*SQL Result: local/app*"))
+              ;; On the session, as without prefix.
+              (should (equal (mapcar #'caddr sent) (list source source source source nil)))
+              (with-current-buffer temporary
+                (should devtools-sql-result--temporary)
+                (should (length= (plist-get devtools-sql-result--info :units) 5))
+                (devtools-sql-result--track-point)
+                (should (string-match-p "\\` local  app \\[temp\\]  query 1/5: "
+                                        (substring-no-properties (devtools-sql-result--header-line))))
+                (setq sent nil)
+                (save-window-excursion (devtools-sql-result-rerun))
+                (devtools-test--wait-for-result temporary)
+                (should (length= sent 5))
+                (should-not (get-buffer "*SQL Result: local/app*"))
+                (should (eq (current-buffer) temporary))
+                (save-window-excursion
+                  (call-interactively (keymap-lookup devtools-sql-result-mode-map "C-c C-r"))
+                  (should (eq (current-buffer) source)))))
+          (when (buffer-live-p temporary) (kill-buffer temporary)))))))
+
 (ert-deftest devtools-sql-multi-block-test-stops-at-first-error ()
   (devtools-sql-multi-block-test--with-file (local "app")
     (insert "--# Good\nselect 1;\n--!\n\n--# Bad\nselect nope;\n--!\n\n--# Never\nselect 3;\n--!\n")

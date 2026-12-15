@@ -27,7 +27,8 @@
 ;;
 ;; C-c C-c sends the request of the block at point through devtools-server
 ;; and shows the response in a response buffer, see
-;; `devtools-http-response-mode'; C-c C-k cancels it.  M-n and M-p move
+;; `devtools-http-response-mode' (C-u C-u C-c C-c: in a new, temporary
+;; one of its own); C-c C-k cancels it.  M-n and M-p move
 ;; to the next and previous request; C-S-o goes to a request of the file,
 ;; by its ## description, see `devtools-imenu'.  C-c C-o goes to another
 ;; open file of the environment, see devtools-find-open.el.  C-c C-v
@@ -1472,7 +1473,7 @@ written, and only the request's own headers."
             (when-let* ((description (plist-get template :description)))
               (list :description description)))))
 
-(defun devtools-http-execute (api profile template &optional source location)
+(defun devtools-http-execute (api profile template &optional source location into)
   "Send the request TEMPLATE to API in PROFILE and show the response.
 TEMPLATE is made by `devtools-http-request-template'; its function
 calls are made now, see `devtools-http-evaluate-request', so a failing
@@ -1488,22 +1489,30 @@ again, its calls made anew, with the same LOCATION.
 
 If the response matches the request's #@@ invalidate-on, the cached
 values its calls used are dropped (see `devtools-http-cached'); with
-#@@ resend = true, TEMPLATE is then sent once more."
+#@@ resend = true, TEMPLATE is then sent once more.
+
+INTO t shows the response in a new temporary response buffer instead
+of the file's, see `devtools-http-response-start'; sending it again
+from there (INTO that buffer) sends it into that buffer, and the
+file's response buffer is left as it is."
   ;; Fail before making calls if the server cannot start.
   (devtools-server)
   (let ((api (devtools-http--current-api api profile)))
     (devtools-http--send api profile (devtools-http-evaluate-request template api profile)
-                         (and (buffer-live-p source) source) location)))
+                         (and (buffer-live-p source) source) location nil into)))
 
 (defun devtools-http--resend (api profile template source location buffer reply elapsed)
   "Send TEMPLATE to API in PROFILE again, after REPLY dropped its cached values.
 Its calls are made anew.  SOURCE is its request file, or nil, LOCATION
 where it is there; BUFFER its response buffer, showing why it could not
-be sent, ELAPSED seconds after the first send."
+be sent, ELAPSED seconds after the first send.  The response goes to
+BUFFER again, a temporary one too."
   (let ((status (plist-get reply :status)))
     (condition-case err
         (devtools-http--send api profile (devtools-http-evaluate-request template api profile)
-                             (and (buffer-live-p source) source) location status)
+                             (and (buffer-live-p source) source) location status
+                             (and (buffer-local-value 'devtools-http-response--temporary buffer)
+                                  buffer))
       (error
        (with-current-buffer buffer
          (setq devtools-http-response--info (plist-put devtools-http-response--info :resent status)))
@@ -1524,67 +1533,71 @@ Its number goes in the response BUFFER's header line; see
                         :url (devtools-http--template-url template api)
                         :description (plist-get template :description)))))))
 
-(defun devtools-http--send (api profile request source location &optional resent)
+(defun devtools-http--send (api profile request source location &optional resent into)
   "Send REQUEST to API in PROFILE and show the response; return its buffer.
 REQUEST is made by `devtools-http-evaluate-request'.  SOURCE is the
 request file it comes from, or nil, LOCATION where it is there.  RESENT
 is the status of the response it is sent again after, see
-`devtools-http-execute'."
+`devtools-http-execute'.  INTO is the response buffer it goes to, see
+`devtools-http-response-start'."
   (let* ((name (and source (buffer-local-value 'devtools-http-request-name source)))
          (template (plist-get request :template))
          ;; After its calls: the response buffer, its history entry and
          ;; the time it took all start here.
          (started (float-time))
-         (buffer (devtools-http-response-start
+         (buffer nil))
+    (setq buffer (devtools-http-response-start
                   api profile request name
-                  (lambda () (devtools-http-execute api profile template source location))
-                  location started))
-         (run (list 'run))
-         (run-id (format "h%d" (cl-incf devtools-http--run-count))))
-    (with-current-buffer buffer
-      (setq devtools-http-response--info (thread-first devtools-http-response--info
-                                                       (plist-put :run run)
-                                                       (plist-put :source source)
-                                                       (plist-put :resent resent))
-            devtools-http-response--cancel-function (lambda () (devtools-http--cancel-run run-id))))
-    (puthash run-id (or source t) devtools-http--runs)
-    (devtools-server-request
-     "http/send"
-     (list :runId run-id
-           :method (plist-get request :method)
-           :url (plist-get request :url)
-           :headers (vconcat (mapcar (pcase-lambda (`(,name . ,value)) (vector name value))
-                                     (plist-get request :headers)))
-           :body (or (plist-get request :body) "")
-           :timeoutMs (or (plist-get request :timeout) 0)
-           :insecure (if (plist-get request :insecure) t :json-false)
-           :maxBodyBytes devtools-http-max-body-size
-           ;; The headers have the User-Agent to send, if any.
-           :userAgent "")
-     (lambda (response error)
-       (remhash run-id devtools-http--runs)
-       (let ((dropped (and response (devtools-http--invalidate request response)))
-             (elapsed (- (float-time) started)))
-         ;; A request sent again in the meantime is stale.
-         (when (and (buffer-live-p buffer)
-                    (eq run (plist-get (buffer-local-value 'devtools-http-response--info buffer) :run)))
-           (cond
-            (error (devtools-http-response-show-error buffer error elapsed))
-            ((and dropped (> dropped 0) (plist-get request :resend) (not resent))
-             (devtools-http--resend api profile template source location buffer response elapsed))
-            (t
-             (when (and dropped (> dropped 0))
-               (with-current-buffer buffer
-                 (setq devtools-http-response--info
-                       (plist-put devtools-http-response--info :dropped dropped))))
-             (devtools-http--save-response api profile request buffer response)
-             (devtools-http-response-show buffer response elapsed))))
-         (run-hook-with-args 'devtools-http-send-functions
-                             (devtools-http-send-entry
-                              api profile name location request started
-                              :status (plist-get response :status) :size (plist-get response :size)
-                              :error (plist-get error :message) :resent resent)))))
-    buffer))
+                  ;; A temporary buffer's `g' sends again into it.
+                  (lambda () (devtools-http-execute api profile template source location
+                                                    (and into buffer)))
+                  location started into))
+    (let ((run (list 'run))
+          (run-id (format "h%d" (cl-incf devtools-http--run-count))))
+      (with-current-buffer buffer
+        (setq devtools-http-response--info (thread-first devtools-http-response--info
+                                                         (plist-put :run run)
+                                                         (plist-put :source source)
+                                                         (plist-put :resent resent))
+              devtools-http-response--cancel-function (lambda () (devtools-http--cancel-run run-id))))
+      (puthash run-id (or source t) devtools-http--runs)
+      (devtools-server-request
+       "http/send"
+       (list :runId run-id
+             :method (plist-get request :method)
+             :url (plist-get request :url)
+             :headers (vconcat (mapcar (pcase-lambda (`(,name . ,value)) (vector name value))
+                                       (plist-get request :headers)))
+             :body (or (plist-get request :body) "")
+             :timeoutMs (or (plist-get request :timeout) 0)
+             :insecure (if (plist-get request :insecure) t :json-false)
+             :maxBodyBytes devtools-http-max-body-size
+             ;; The headers have the User-Agent to send, if any.
+             :userAgent "")
+       (lambda (response error)
+         (remhash run-id devtools-http--runs)
+         (let ((dropped (and response (devtools-http--invalidate request response)))
+               (elapsed (- (float-time) started)))
+           ;; A request sent again in the meantime is stale.
+           (when (and (buffer-live-p buffer)
+                      (eq run (plist-get (buffer-local-value 'devtools-http-response--info buffer) :run)))
+             (cond
+              (error (devtools-http-response-show-error buffer error elapsed))
+              ((and dropped (> dropped 0) (plist-get request :resend) (not resent))
+               (devtools-http--resend api profile template source location buffer response elapsed))
+              (t
+               (when (and dropped (> dropped 0))
+                 (with-current-buffer buffer
+                   (setq devtools-http-response--info
+                         (plist-put devtools-http-response--info :dropped dropped))))
+               (devtools-http--save-response api profile request buffer response)
+               (devtools-http-response-show buffer response elapsed))))
+           (run-hook-with-args 'devtools-http-send-functions
+                               (devtools-http-send-entry
+                                api profile name location request started
+                                :status (plist-get response :status) :size (plist-get response :size)
+                                :error (plist-get error :message) :resent resent)))))
+      buffer)))
 
 (defun devtools-http--request-location (start end)
   "Return where the block from START to END is in this buffer's file, or nil.
@@ -1623,18 +1636,21 @@ value.  Parameters without such a line have none."
                          devtools-http--parameters-bound-lines #'devtools-http--parameter-line)))
                   (seq-uniq names #'string-equal-ignore-case)))))
 
-(defun devtools-http--send-block (start end &optional timeout)
+(defun devtools-http--send-block (start end &optional timeout temporary)
   "Send the request of the block from START to END.
 TIMEOUT, in milliseconds, replaces the one that applies; 0 means none.
-The block pulses, and the parameter lines whose values it used are
-highlighted, wherever they are, see `devtools-http--used-parameter-lines'."
+TEMPORARY non-nil shows the response in a new temporary response
+buffer, see `devtools-http-response-start'.  The block pulses, and the
+parameter lines whose values it used are highlighted, wherever they
+are, see `devtools-http--used-parameter-lines'."
   (let* ((devtools-http--parameters-used (list nil))
          (buffer (current-buffer))
          (template (devtools-http-request-template start end)))
     (when timeout
       (setq template (plist-put template :typed-timeout timeout)))
     (prog1 (devtools-http-execute devtools-http-api devtools-http-profile template buffer
-                                  (devtools-http--request-location start end))
+                                  (devtools-http--request-location start end)
+                                  (and temporary t))
       (with-current-buffer buffer
         (pulse-momentary-highlight-region start end)
         (devtools-parameters-highlight-lines
@@ -1659,7 +1675,12 @@ it.  \\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file
                    (substitute-command-keys
                     "\\<devtools-http-request-mode-map>\\[devtools-http-send]")))))
 
-(defun devtools-http-send ()
+(defun devtools-http--prefix-temporary-p (arg)
+  "Return non-nil if the prefix argument ARG asks for a temporary response buffer.
+That is \\[universal-argument] \\[universal-argument], (16), as for queries; other prefixes change nothing."
+  (equal arg '(16)))
+
+(defun devtools-http-send (&optional temporary)
   "Send the request of the ## ... #! block at point and show the response.
 Parameters are replaced first and function calls made, see
 `devtools-http-request-template'; if a parameter has no value, or a
@@ -1669,21 +1690,27 @@ its parameters their values are highlighted, see
 \(#@ or @ NAME = VALUE, or @unset NAME), or with a region holding only
 such lines, it binds (or unbinds) those parameters for this file
 instead, see `devtools-http-parameters-bound'.  There is no request
-outside a block, nor in a ## block without its #! line."
-  (interactive)
+outside a block, nor in a ## block without its #! line.
+
+With TEMPORARY, interactively \\[universal-argument] \\[universal-argument], the response shows in a new
+response buffer of its own, which later sends from this file leave
+alone, see `devtools-http-response-start'."
+  (interactive (list (devtools-http--prefix-temporary-p current-prefix-arg)))
   (devtools-http--check-linked)
   (if (use-region-p)
       (unless (devtools-http-parameters-run-set (region-beginning) (region-end))
         (user-error "A region binds parameter lines only; a request is sent from its ## ... #! block"))
     (unless (and (null (devtools-http--block-at (point)))
                  (devtools-http-parameters-run-set (line-beginning-position) (line-end-position)))
-      (apply #'devtools-http--send-block (devtools-http--block-bounds)))))
+      (apply #'devtools-http--send-block
+             (append (devtools-http--block-bounds) (list nil temporary))))))
 
-(defun devtools-http-send-with-timeout (timeout)
+(defun devtools-http-send-with-timeout (timeout &optional temporary)
   "Send the request of the block at point once, stopping it after TIMEOUT.
 TIMEOUT is in milliseconds; nil or 0 means no limit.  Interactively, it
 asks for the timeout, offering the one that would apply; 0 or none
-means no limit for this request."
+means no limit for this request.  TEMPORARY, interactively \\[universal-argument] \\[universal-argument],
+shows the response in a new response buffer, as for `devtools-http-send'."
   (interactive
    (progn
      (devtools-http--check-linked)
@@ -1693,8 +1720,10 @@ means no limit for this request."
        (list (devtools-sql--read-timeout
               (devtools-http--call-with-state
                template devtools-http-api devtools-http-profile
-               (lambda () (cadr (devtools-http--setting-entry "timeout")))))))))
-  (apply #'devtools-http--send-block (append (devtools-http--block-bounds) (list (or timeout 0)))))
+               (lambda () (cadr (devtools-http--setting-entry "timeout")))))
+             (devtools-http--prefix-temporary-p current-prefix-arg)))))
+  (apply #'devtools-http--send-block
+         (append (devtools-http--block-bounds) (list (or timeout 0) temporary))))
 
 (defun devtools-http-cancel ()
   "Cancel the requests this request file is waiting for."

@@ -18,7 +18,9 @@
 ;; `devtools-sql-connect' opens a psql REPL.  `devtools-sql-query' opens
 ;; a saved .sql file per environment/connection; in it, C-c C-c runs the
 ;; query at point (or the region) through devtools-server and shows the
-;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-e
+;; rows in a result buffer, see `devtools-sql-result-mode'; C-c C-s
+;; runs only the statement at point, even in a --# ... --! query, see
+;; `devtools-sql-run-statement'; C-c C-e
 ;; exports all of its rows to a file, see devtools-sql-export.el;
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
@@ -1462,6 +1464,86 @@ a --# line is one query, never split."
         (list start end)
       (devtools-sql--statement-bounds start end pos))))
 
+(defun devtools-sql--parameter-line-p ()
+  "Return non-nil if the line at point is a parameter or setting line.
+That is an @set, --@ or --@@ NAME = VALUE line, an @set that is not
+one, or an @unset NAME line: none of them is SQL."
+  (save-excursion
+    (forward-line 0)
+    (let ((case-fold-search t))
+      (or (looking-at devtools-sql--setting-line-regexp)
+          (looking-at devtools-sql--unset-line-regexp)
+          (looking-at devtools-sql--set-command-regexp)))))
+
+(defun devtools-sql--statement-in-query (start end pos)
+  "Return (START END) of the statement at POS in the --# query START to END.
+The query's statements are split at their ;, as those outside such
+queries are (see `devtools-sql--statement-bounds'), in its lines
+between the --# line and the --! line, if it has one.  The parameter
+and setting lines, and the blank lines, at either end of the statement
+are left out of it: they are the query's, whichever statement runs.
+POS may be on none of the statement's lines, on the --# line say: then
+it is the first statement."
+  (save-excursion
+    (goto-char start)
+    (skip-chars-forward " \t\n" end)
+    (let ((from (min (line-beginning-position 2) end))
+          (to (if (devtools-sql--marked-query-at pos)
+                  (progn (goto-char end) (line-beginning-position))
+                end)))
+      (pcase-let ((`(,start ,end) (devtools-sql--statement-bounds from (max from to) pos)))
+        (goto-char start)
+        (while (and (< (point) end)
+                    (or (looking-at "[ \t]*$") (devtools-sql--parameter-line-p)))
+          (forward-line 1))
+        (setq start (min (point) end))
+        (goto-char end)
+        (skip-chars-backward " \t\n" start)
+        (while (and (> (point) start) (devtools-sql--parameter-line-p))
+          (forward-line 0)
+          (skip-chars-backward " \t\n" start))
+        (list start (max (point) start))))))
+
+(defun devtools-sql--statement-bounds-at (pos)
+  "Return (START END) of the SQL statement at POS, even in a --# query.
+In a query starting with a --# line, which `devtools-sql--query-bounds-at'
+never splits, the statement at POS in it, see
+`devtools-sql--statement-in-query'.  Elsewhere the query at POS, as
+`devtools-sql--query-bounds-at' says, statements next to each other
+being split already.
+
+Signal a `user-error' if POS is on a parameter line, which
+\\<devtools-sql-query-mode-map>\\[devtools-sql-run] binds instead, or not on the lines of a statement
+holding SQL: on blank lines, the --# or --! line, comments only."
+  (save-excursion
+    (goto-char pos)
+    (when (devtools-sql--set-lines (line-beginning-position) (line-end-position))
+      (user-error "No statement at point: %s on this parameter line binds it"
+                  (substitute-command-keys "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]")))
+    (pcase-let* ((`(,start ,end) (devtools-sql--block-bounds-at pos))
+                 (`(,start ,end)
+                  (if (progn (goto-char start)
+                             (skip-chars-forward " \t\n" end)
+                             (forward-line 0)
+                             (looking-at devtools-sql--query-marker-regexp))
+                      (devtools-sql--statement-in-query start end pos)
+                    (devtools-sql--query-bounds-at pos))))
+      (unless (and
+               ;; On its lines, not on blank ones around it.
+               (<= (progn (goto-char start)
+                          (skip-chars-forward " \t\n" end)
+                          (line-beginning-position))
+                   pos
+                   (progn (goto-char end)
+                          (skip-chars-backward " \t\n" start)
+                          (line-end-position)))
+               ;; Some SQL, not comments only.
+               (progn (goto-char start)
+                      (forward-comment (buffer-size))
+                      (< (point) end)))
+        (user-error "No statement at point"))
+      (list start end))))
+
 ;;; Moving between queries
 
 (defun devtools-sql--section-start (section-function pos forward)
@@ -1562,6 +1644,29 @@ unbinds) those parameters for this file instead, see
                    (devtools-sql-parameters-run-set start end)
                  (devtools-sql-parameters-run-set (line-beginning-position) (line-end-position))))
     (devtools-sql--run-query start end other timeout query)))
+
+(defun devtools-sql-run-statement (start end &optional other)
+  "Run the SQL statement between START and END and show its rows.
+Interactively, the statement at point, even in a query from a --# line
+to a --! line, which \\<devtools-sql-query-mode-map>\\[devtools-sql-run] runs whole: its statements are split at
+their ;, as those outside such queries are, see
+`devtools-sql--statement-bounds-at'.  Outside them, the statement
+\\[devtools-sql-run] runs.  The query's parameter lines and --@@ settings apply to
+the statement as they do when the query runs whole.  On a parameter
+line, or with no statement at point, nothing runs: \\[devtools-sql-run] binds a
+parameter.  With an active region, it runs the region, or binds its
+parameter lines, as \\[devtools-sql-run] does.  OTHER, the prefix argument, runs it
+on the pool, see `devtools-sql-run'."
+  (interactive (append (if (use-region-p)
+                           (list (region-beginning) (region-end))
+                         (devtools-sql--statement-bounds-at (point)))
+                       (list current-prefix-arg)))
+  (unless devtools-sql-connection
+    (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (unless (and (called-interactively-p 'any)
+               (use-region-p)
+               (devtools-sql-parameters-run-set start end))
+    (devtools-sql--run-query start end other)))
 
 (defun devtools-sql--run-query (start end other &optional timeout query)
   "Run the query between START and END, as `devtools-sql-run' does.
@@ -2125,6 +2230,7 @@ one are not listed."
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
+  "C-c C-s" #'devtools-sql-run-statement
   "C-c C-e" #'devtools-sql-export-query
   "C-c C-k" #'devtools-sql-cancel
   "C-c C-d" #'devtools-sql-describe-table

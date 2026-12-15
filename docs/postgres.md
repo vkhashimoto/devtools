@@ -393,8 +393,10 @@ The lines that mean something to devtools stay as they are: `--#`, `--!`, `--@`,
 with its description and its parameters.  On its `--#` or `--!` line, or a
 parameter, setting or blank line of it, `C-c C-S-c` comments out or brings back
 all its SQL at once; on one of its statements, that one only.  A statement sharing its line with another isn't commented out
-(that would comment out both): mark the line instead.  It is undone in one
-step.  Terminals can't send `C-S-c`: bind `devtools-sql-comment-statement` to
+(that would comment out both): mark the line instead.  Point then goes to the
+line after the last one changed, as with `C-x C-;`, so pressing it again
+goes on with the next statement; on the last line of the file, it stays.  It
+is undone in one step.  Terminals can't send `C-S-c`: bind `devtools-sql-comment-statement` to
 another key in `devtools-sql-query-mode-map` there.
 
 ## Copying a query to another file

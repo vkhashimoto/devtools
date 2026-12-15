@@ -35,12 +35,16 @@ The buffer is linked to local/app, without its file; undo is on."
 
 (defun devtools-sql-comment-test--round-trip (text commented &optional looking-at)
   "Check that C-c C-S-c at TEXT's `|' gives COMMENTED, then TEXT again.
-LOOKING-AT, if given, is the text point is before each time."
+The second time from the same text as the first, point having moved to
+the next line.  LOOKING-AT, if given, is the text point is before after
+each, at the start of the next line's text."
   (devtools-sql-comment-test--in text
-    (let ((original (buffer-string)))
+    (let ((original (buffer-string))
+          (at (copy-marker (point) t)))
       (should (equal (devtools-sql-comment-test--toggle) commented))
       (when looking-at
         (should (looking-at (regexp-quote looking-at))))
+      (goto-char at)
       (should (equal (devtools-sql-comment-test--toggle) original))
       (when looking-at
         (should (looking-at (regexp-quote looking-at)))))))
@@ -53,14 +57,14 @@ LOOKING-AT, if given, is the text point is before each time."
 
 (ert-deftest devtools-sql-comment-test-statements ()
   ;; Among statements split at their ;, only the one at point; point
-  ;; stays on the same text.
+  ;; goes to the next line.
   (devtools-sql-comment-test--round-trip
    "select 1;\nsel|ect 2;\nselect 3;\n"
    "select 1;\n-- select 2;\nselect 3;\n"
-   "ect 2;")
+   "select 3;")
   ;; At the start of its line too, and on its own ; or after it.
   (devtools-sql-comment-test--round-trip
-   "select 1;\n|select 2;\nselect 3;\n" "select 1;\n-- select 2;\nselect 3;\n" "select 2;")
+   "select 1;\n|select 2;\nselect 3;\n" "select 1;\n-- select 2;\nselect 3;\n" "select 3;")
   (devtools-sql-comment-test--round-trip
    "select 1;\nselect 2;|  -- the second\nselect 3;\n"
    "select 1;\n-- select 2;  -- the second\nselect 3;\n")
@@ -73,7 +77,29 @@ LOOKING-AT, if given, is the text point is before each time."
   (devtools-sql-comment-test--round-trip
    "select 0;\n  select *\n    fr|om t\n   where x = 1;\nselect 9;\n"
    "select 0;\n  -- select *\n  --   from t\n  --  where x = 1;\nselect 9;\n"
-   "om t"))
+   "select 9;"))
+
+(ert-deftest devtools-sql-comment-test-next-line ()
+  ;; Point goes to the line after the last one changed, at its
+  ;; indentation, so that pressing again goes down statement by statement.
+  (devtools-sql-comment-test--in "sel|ect 1;\n  select 2;\nselect 3;\n"
+    (should (equal (devtools-sql-comment-test--toggle) "-- select 1;\n  select 2;\nselect 3;\n"))
+    (should (looking-at "select 2;"))
+    (should (equal (devtools-sql-comment-test--toggle) "-- select 1;\n  -- select 2;\nselect 3;\n"))
+    (should (looking-at "select 3;"))
+    ;; The last line, with or without a newline after it: point stays.
+    (forward-char 3)
+    (should (equal (devtools-sql-comment-test--toggle) "-- select 1;\n  -- select 2;\n-- select 3;\n"))
+    (should (looking-at "ect 3;"))
+    (should (equal (devtools-sql-comment-test--toggle) "-- select 1;\n  -- select 2;\nselect 3;\n"))
+    (should (looking-at "ect 3;")))
+  (devtools-sql-comment-test--in "select 1;\nsel|ect 2;"
+    (should (equal (devtools-sql-comment-test--toggle) "select 1;\n-- select 2;"))
+    (should (looking-at "ect 2;")))
+  ;; In a --# query, to the --! line after its last statement.
+  (devtools-sql-comment-test--in "--# Q\nselect 1;\nsel|ect 2;\n--!\nselect 3;\n"
+    (devtools-sql-comment-test--toggle)
+    (should (looking-at "--!"))))
 
 (ert-deftest devtools-sql-comment-test-paragraph ()
   ;; A statement alone in its paragraph: the blank lines bound it.
@@ -106,13 +132,11 @@ LOOKING-AT, if given, is the text point is before each time."
   ;; Statements commented out one by one are uncommented one by one.
   (devtools-sql-comment-test--in "select 1;\nselect 2;\nselect 3;\n"
     (devtools-sql-comment-test--toggle)
-    (forward-line 1)
     (should (equal (devtools-sql-comment-test--toggle)
                    "-- select 1;\n-- select 2;\nselect 3;\n"))
     (goto-char (point-min))
     (should (equal (devtools-sql-comment-test--toggle)
                    "select 1;\n-- select 2;\nselect 3;\n"))
-    (forward-line 1)
     (should (equal (devtools-sql-comment-test--toggle)
                    "select 1;\nselect 2;\nselect 3;\n")))
   ;; A statement of several lines commented out comes back whole, from
@@ -138,7 +162,7 @@ LOOKING-AT, if given, is the text point is before each time."
     (should (equal (devtools-sql-comment-test--toggle)
                    "-- select 1;\n@set x = 1\n-- select :x;\nselect 3;\n"))
     (should-not (region-active-p))
-    (should (looking-at "lect :x"))
+    (should (looking-at "select 3;"))
     ;; The region over them again: all comments, so uncommented.
     (set-mark (point-min))
     (activate-mark)
@@ -169,15 +193,14 @@ LOOKING-AT, if given, is the text point is before each time."
     ;; On one of its statements, that one only, its comment lines with it.
     (devtools-sql-comment-test--round-trip
      (string-replace "select :x" "sel|ect :x" text)
-     (string-replace "-- the first\nselect :x;" "-- -- the first\n-- select :x;" text)
-     "ect :x")
+     (string-replace "-- the first\nselect :x;" "-- -- the first\n-- select :x;" text))
     (devtools-sql-comment-test--round-trip
      (string-replace "-- the first" "-- the| first" text)
      (string-replace "-- the first\nselect :x;" "-- -- the first\n-- select :x;" text))
     (devtools-sql-comment-test--round-trip
      (string-replace "select :y" "select :|y" text)
      (string-replace "select :y;" "-- select :y;" text)
-     "y;")
+     "--!")
     ;; Both commented out one by one, then the whole block brought back
     ;; from its --# line.
     (devtools-sql-comment-test--in (string-replace "select :y" "select :|y" text)
@@ -192,7 +215,8 @@ LOOKING-AT, if given, is the text point is before each time."
       (search-forward ":x;\n")
       (should (equal (devtools-sql-comment-test--toggle) commented))
       ;; Still one query, with its parameters.
-      (forward-line 1)
+      (goto-char (point-min))
+      (search-forward ":x;\n\n")
       (should (equal (apply #'buffer-substring-no-properties (devtools-sql--query-bounds))
                      (substring commented 11 -12)))
       (let ((values (devtools-sql-query-settings (point) (point))))
@@ -207,7 +231,7 @@ LOOKING-AT, if given, is the text point is before each time."
     (devtools-sql-comment-test--round-trip
      (concat "--# ID = 9\nselect *\nfrom or|ders where id = 2;\nselect * from orders where id = 2;\n" end)
      (concat "--# ID = 9\n-- select *\n-- from orders where id = 2;\nselect * from orders where id = 2;\n" end)
-     "ders where"))
+     "select * from orders where id = 2;"))
   ;; A --# heading alone has nothing to comment out.
   (devtools-sql-comment-test--in "--# Heading|\n\nselect 1;\n"
     (should-error (devtools-sql-comment-test--toggle) :type 'user-error)))
@@ -253,7 +277,7 @@ LOOKING-AT, if given, is the text point is before each time."
     (let (sent)
       (cl-letf (((symbol-function 'devtools-sql-execute)
                  (lambda (_conn _profile query &rest _) (push query sent))))
-        (forward-line 1)
+        ;; Point is on the next statement already.
         (call-interactively #'devtools-sql-run)
         (should (equal sent '("-- select :missing;\nselect 3;")))
         (goto-char (point-min))

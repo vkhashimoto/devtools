@@ -218,8 +218,11 @@ below, and it is commented out with them.  A description ending with a
 ; is taken for a statement.  With a region, or a whole --# query, its
 lines are commented out if any is SQL, else uncommented.
 
-Point stays where it was in the text; the mark is deactivated.  It is
-undone in one step.  Terminals cannot send C-S-c: bind this command to
+Point then goes to the line after the last one changed, at its
+indentation, as with \\[comment-line], so that pressing it again acts
+on the next statement; with no line after that one, point stays where
+it was in the text.  The mark is deactivated.  It is undone in one
+step.  Terminals cannot send C-S-c: bind this command to
 another key there."
   (interactive "*")
   (pcase-let* ((`(,action . ,lines) (devtools-sql--comment-target))
@@ -229,7 +232,9 @@ another key there."
                                                                    (current-indentation)))
                                                  lines))))
                ;; Inserting -- at point moves point after it, on the same text.
-               (here (copy-marker (point) t)))
+               (here (copy-marker (point) t))
+               ;; At its line's start: what is inserted there goes after it.
+               (last-line (copy-marker (car (last lines)))))
     (with-undo-amalgamate
       ;; From the last line up, so that the starts of the others hold.
       (save-excursion
@@ -241,8 +246,13 @@ another key there."
             (skip-chars-forward " \t")
             (when (looking-at "-- ?")
               (delete-region (match-beginning 0) (match-end 0)))))))
-    (goto-char here)
+    (goto-char last-line)
+    (if (and (zerop (forward-line 1)) (not (eobp)))
+        (back-to-indentation)
+      ;; The last line: stay where it was.
+      (goto-char here))
     (set-marker here nil)
+    (set-marker last-line nil)
     (deactivate-mark)))
 
 (provide 'devtools-sql-comment)

@@ -26,6 +26,8 @@
 ;; move to the next and previous query; C-S-o goes to a query of the
 ;; file, by its --# description, see `devtools-imenu'.  M-f, M-b, M-d
 ;; and M-DEL take a run of * as a word, see `devtools-sql-forward-word'.
+;; C-c C-S-c comments out the query at point, or uncomments it, see
+;; devtools-sql-comment.el.
 ;; C-c C-o goes to another open file of the environment, see
 ;; devtools-find-open.el.  C-c C-b begins a transaction on the file's
 ;; session, see `devtools-sql-begin'.
@@ -2122,6 +2124,7 @@ one are not listed."
 (autoload 'devtools-sql-describe-table "devtools-sql-table" nil t)
 (autoload 'devtools-find-open-environment "devtools-find-open" nil t)
 (autoload 'devtools-show-value "devtools-show-value" nil t)
+(autoload 'devtools-sql-comment-statement "devtools-sql-comment" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
@@ -2134,6 +2137,7 @@ one are not listed."
   "C-c C-w" #'devtools-sql-copy-query
   "C-c C-v" #'devtools-show-value
   "C-c C-y" #'devtools-saved-insert-number
+  "C-c C-S-c" #'devtools-sql-comment-statement
   "<remap> <forward-word>" #'devtools-sql-forward-word
   "<remap> <backward-word>" #'devtools-sql-backward-word
   "<remap> <kill-word>" #'devtools-sql-kill-word

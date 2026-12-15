@@ -345,6 +345,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-v`   | Show the query at point as it would run, parameters replaced and their calls made; on a parameter line, its value; on a `{{(…)}}` call, what it returns (see [Parameters](#parameters)) |
 | `C-c C-y`   | Insert the number of a result set or response kept, picked by its alias (`last`, `previous`…) or what it was (see [Parameters](#parameters)) |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
+| `C-c C-S-c` | Comment out the query at point, or the region's lines; on one commented out, uncomment it (see [Commenting out a query](#commenting-out-a-query)) |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
 | `C-S-o`     | Go to a `--#` description of this file (`consult-imenu`, else `imenu`) |
 | `C-c C-o`   | Go to another open file of the environment; `C-u` for the open query files of every environment (see [Open files](environments.md#open-files)) |
@@ -352,6 +353,37 @@ In a query file (`devtools-sql-query-mode`):
 | `M-f` `M-b` `M-d` `M-DEL` | Move or kill by words, a run of `*` in the SQL being one: in `select * from`, `M-f` after `select` stops after the `*` (`M-d` kills ` *`); so in `count(*)`, `t.*`, `a*b`, not in strings, comments or `/* */` |
 | `C-M-i`     | Complete table and column names, and on `--@@` lines setting and datasource names (corfu, company, etc.) |
 | `M-x devtools-sql-refresh-schema` | Reload the names offered for completion |
+
+## Commenting out a query
+
+`C-c C-S-c` (`devtools-sql-comment-statement`) comments out the query at point,
+what `C-c C-c` would run there, by putting `-- ` before each of its lines; on a
+query commented out, it uncomments it.  Among statements split at their `;`,
+only the one at point; with a region, the lines of the region.  The comment
+lines right above a statement go with it and get one `--` more, so the second
+`C-c C-S-c` gives back exactly what was there:
+
+```sql
+select 1;               select 1;
+-- the second     →     -- -- the second
+select 2;               -- select 2;
+select 3;               select 3;
+```
+
+On comment lines above a statement, it uncomments them when, one `--` off,
+they end with a `;`: they are a statement commented out, and only that one
+comes back, up to its `;`.  Otherwise they describe the statement below, and
+it is commented out with them (a description ending with a `;` is taken for a
+statement).  A statement commented out doesn't run with its neighbours: on the
+next statement, `C-c C-c` sends it along only as a comment.
+
+The lines that mean something to devtools stay as they are: `--#`, `--!`, `--@`,
+`--@@`, `@set` and `@unset`.  A `--#` query commented out is still a query,
+with its description and its parameters, and `C-c C-S-c` anywhere in it brings
+its SQL back.  A statement sharing its line with another isn't commented out
+(that would comment out both): mark the line instead.  It is undone in one
+step.  Terminals can't send `C-S-c`: bind `devtools-sql-comment-statement` to
+another key in `devtools-sql-query-mode-map` there.
 
 ## Copying a query to another file
 

@@ -17,7 +17,8 @@
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /
   `devtools-block-transaction` / `devtools-block-transaction-failed` (the bar
   while a query file's session is in a transaction, or a failed one) /
-  `devtools-http-status-*`.
+  `devtools-parameters-block` (the parameters of the block at point, in the
+  header line of query and request files) / `devtools-http-status-*`.
 - Menu entries: `transient-append-suffix`, `transient-suffix-put`, etc.
 
 ## Postgres

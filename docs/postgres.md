@@ -152,6 +152,16 @@ select * from invoices where customer = :customer and issued >= now() - interval
 --!
 ```
 
+**The header line shows the values that apply at point.**  Outside blocks, and
+in a block without parameter lines, the bound ones (`ida=1 customer='acme'`).
+With the cursor in a `--#`…`--!` block that has parameter lines, the values that
+block would use come after `block:`, in their own face
+(`devtools-parameters-block`): `ida=1  block: customer='globex'`.  A bound value
+the block sets too is left out there, since the block's wins; it shows again
+once the cursor leaves the block.  The block's values are shown as written, the
+latest line of a name winning, `{{(…)}}` calls not made, and nothing is bound
+by showing them.  `--@@` settings are not shown.
+
 - **The value is pasted as written**, the rest of the line after `=`: a string
   needs its quotes (`'acme'`), and an expression works too.  A trailing
   `-- comment` would be part of the value.  Names ignore case.

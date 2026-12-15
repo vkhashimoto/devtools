@@ -38,7 +38,8 @@
 ;; devtools-sql-parameters.el): #@ name = value or @name = value lines
 ;; give them values, inside a block for that request, outside blocks once
 ;; run on their own (C-c C-c on them), which binds them for the file.
-;; #@@ lines are settings, overriding the API's keys (parameters never
+;; The header line shows the bound ones, and those of the block at
+;; point, which win over them there.  #@@ lines are settings, overriding the API's keys (parameters never
 ;; do): base-url, timeout, auth (bearer, basic or none), auth-login (the
 ;; login of the auth-source entry to use), insecure (true or false),
 ;; invalidate-on and resend; inside a block for it,
@@ -116,7 +117,8 @@ sends no User-Agent at all."
   "Parameters bound in this request file, an alist of (NAME . VALUE).
 Running a #@ or @ NAME = VALUE line outside blocks on its own
 \(\\[devtools-http-send] on it, or on a region of such lines) binds it until
-@unset, the end of the buffer or \\[devtools-http-parameters-clear].")
+@unset, the end of the buffer or \\[devtools-http-parameters-clear].  The header
+line shows them, except those the block at point sets too.")
 (put 'devtools-http-parameters-bound 'permanent-local t)
 
 ;;; APIs and environments
@@ -250,12 +252,11 @@ Like `devtools-http-request' with a prefix argument."
               (when devtools-http-request-name (concat "/" devtools-http-request-name))
               (when-let* ((base (plist-get api :base-url)))
                 (concat "  " (propertize base 'face 'shadow)))
-              ;; Bound parameters, so their values are never a surprise.
-              (when devtools-http-parameters-bound
-                (propertize (concat "  " (mapconcat (pcase-lambda (`(,name . ,value))
-                                                      (format "%s=%s" name value))
-                                                    (reverse devtools-http-parameters-bound) " "))
-                            'face 'font-lock-constant-face))))))
+              ;; The parameters that apply at point, bound ones and the
+              ;; block's, so their values are never a surprise.
+              (devtools-sql-parameters-format
+               devtools-http-parameters-bound
+               (devtools-http--block-parameters (devtools-sql--header-point)))))))
 
 (defun devtools-http--link-request-buffer (api profile &optional name)
   "Make the current buffer send its requests to API in PROFILE.
@@ -446,6 +447,40 @@ there, blank ones aside, and return non-nil; else return nil."
                                (if value (format "Bound %s = %s" name value) (format "Unbound %s" name)))
                              lines "; "))
     t))
+
+(defun devtools-http--preamble-parameters (start end)
+  "Return the parameters the block from START, its ## line, to END gives.
+That is the values of its #@ and @ lines, as written, calls not made:
+\(NAME . VALUE), the latest line of a name winning, latest first.  They
+come before its request line, among blank and # comment lines; the
+first other line ends them, as in `devtools-http--parse-block', which,
+unlike this, also stops at what is not valid."
+  (save-excursion
+    (goto-char start)
+    (forward-line 1)
+    (let ((limit (save-excursion (goto-char end) (line-beginning-position)))
+          lines done)
+      (while (and (not done) (< (point) limit))
+        (let ((line (devtools-http--variable-line)))
+          (cond (line (push line lines))
+                ((looking-at "[ \t]*\\(?:#.*\\)?$"))
+                (t (setq done t))))
+        (forward-line 1))
+      (devtools-http--latest (nreverse lines) 'parameter))))
+
+(defun devtools-http--block-parameters (pos)
+  "Return the parameters the ## ... #! block at POS gives, or nil.
+See `devtools-http--preamble-parameters'; nil outside blocks and in a
+## block without its #!, which is not sent.  These win over the bound
+ones when the request is sent, see `devtools-http-request-template'.
+Read once per change of the buffer, see
+`devtools-sql-block-parameters-cached'."
+  (devtools-sql-block-parameters-cached
+   pos
+   (lambda (pos)
+     (pcase (devtools-http--block-at pos)
+       (`(,start ,end) (list start end))))
+   #'devtools-http--preamble-parameters))
 
 (defun devtools-http-parameters-clear ()
   "Unbind every parameter bound in this request file."
@@ -1653,7 +1688,9 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
 \\{devtools-http-request-mode-map}"
   :lighter " DevHTTP"
   :keymap devtools-http-request-mode-map
-  (devtools-imenu--setup #'devtools-http-imenu-create-index devtools-http-request-mode))
+  (devtools-imenu--setup #'devtools-http-imenu-create-index devtools-http-request-mode)
+  ;; The header line shows the parameters of the block at point.
+  (devtools-sql-block-parameters-setup (and devtools-http-request-mode #'devtools-http--block-parameters)))
 
 (provide 'devtools-http)
 ;;; devtools-http.el ends here

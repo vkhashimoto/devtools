@@ -248,7 +248,8 @@ redrawn and `devtools-sql-transaction-changed-hook' runs."
             (pcase devtools-sql--tx-status
               ("transaction" (propertize "  in transaction" 'face 'warning))
               ("failed" (propertize "  transaction failed" 'face 'error)))
-            ;; Bound parameters, so their values are never a surprise.
+            ;; The parameters that apply at point, bound ones and the
+            ;; block's, so their values are never a surprise.
             (devtools-sql-parameters-header))))
 
 (defun devtools-sql--mark-buffer (conn profile)
@@ -2160,7 +2161,9 @@ The lighter says when the file's session is in a transaction.
 \\{devtools-sql-query-mode-map}"
   :lighter (:eval (devtools-sql--lighter))
   :keymap devtools-sql-query-mode-map
-  (devtools-imenu--setup #'devtools-sql-imenu-create-index devtools-sql-query-mode))
+  (devtools-imenu--setup #'devtools-sql-imenu-create-index devtools-sql-query-mode)
+  ;; The header line shows the parameters of the block at point.
+  (devtools-sql-block-parameters-setup (and devtools-sql-query-mode #'devtools-sql-block-parameters)))
 
 (provide 'devtools-sql)
 ;;; devtools-sql.el ends here

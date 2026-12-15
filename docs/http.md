@@ -152,6 +152,12 @@ descriptions too; `C-c d o` goes back to the file shown before.  See
   Unlike REST Client, `@id = 42` at the top of the file is not used until you run it.
 - A block's own lines win over what is bound; a parameter without a value stops
   the request, naming it.  `{{$guid}}` and other non-names are sent as written.
+- **The header line shows the values that apply at point**, as in query files
+  (see [Parameters](postgres.md#parameters)): the bound ones, and, with the
+  cursor in a `##`…`#!` block that has parameter lines, the values that block
+  would use after `block:` (`id=42  block: customer=globex`), a bound value it
+  sets too left out.  Only the lines before the request line count, as when it
+  is sent; `#@@` settings are not shown, nor anything for a `##` without its `#!`.
 
 ## Settings
 

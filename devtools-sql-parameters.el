@@ -30,6 +30,11 @@
 ;;   or the buffer goes.  Every query referring to it uses that value.
 ;; - A block's own lines win over what is bound.
 ;;
+;; The header line shows what applies at point: the bound values, and,
+;; while point is in a block with parameter lines, after `block:', the
+;; values that block would use, bound ones it overrides left out.  See
+;; `devtools-sql-parameters-header'.
+;;
 ;; A value may hold {{(FN ARG ...)}} calls, as request files do (see
 ;; devtools-calls.el), made each time a query using it runs, in the
 ;; environment of the file; what a call returns is plain text, unless
@@ -226,7 +231,9 @@ Those of --# ... --! blocks are left out: they belong to their block."
   "Parameters bound in this query file, an alist of (NAME . VALUE).
 Running an @set line on its own (\\[devtools-sql-run] on it, or on a
 region of such lines) binds its parameter until @unset, the end of the
-buffer or \\[devtools-sql-parameters-clear].  The header line shows them.")
+buffer or \\[devtools-sql-parameters-clear].  The header line shows them,
+except those the block at point sets too, see
+`devtools-sql-parameters-header'.")
 
 (defun devtools-sql--latest-values (lines kinds)
   "Return the values of LINES of KINDS, latest first, one per name."
@@ -310,12 +317,124 @@ lines there, blank ones aside, and return non-nil; else return nil."
   (force-mode-line-update)
   (message "No parameters bound"))
 
+;;; The header line
+
+;; The header line shows the parameters that apply at point: those
+;; bound, and, while point is in a block with parameter lines, that
+;; block's values, which win over the bound ones when it runs.  Nothing
+;; is bound by being shown.  Request files show theirs the same way,
+;; see `devtools-http--header-line'.
+
+(defface devtools-parameters-block
+  '((t :inherit font-lock-variable-name-face))
+  "Face of the parameters of the block at point, in the header line.
+In query and request files, after `block:'; the bound ones are in
+`font-lock-constant-face'."
+  :group 'devtools)
+
+(defvar-local devtools-sql--block-parameters-cache nil
+  "The parameters of the block last looked at: (TICK START END VALUES).
+TICK is the `buffer-chars-modified-tick' they were read at, START and
+END the bounds of the block, or both the position looked at when it
+was in no block.  See `devtools-sql-block-parameters-cached'.")
+
+(defvar-local devtools-sql--block-parameters-function nil
+  "Function of a position returning the parameters of the block there.
+Set by `devtools-sql-block-parameters-setup', for the post-command hook.")
+
+(defvar-local devtools-sql--block-parameters-shown nil
+  "The parameters of the block at point after the last command.
+To redraw the header line only when they change.")
+
+(defun devtools-sql-block-parameters-cached (pos block-at values-of)
+  "Return the parameter values of the block at POS, read once per change.
+BLOCK-AT, given a position, returns (START END) of the block there, or
+nil; VALUES-OF, given START and END, returns the values of the block's
+parameter lines, (NAME . VALUE) as written, latest first, one per name.
+Nil if POS is in no block.
+
+The header line asks at every redisplay: the values are kept until the
+buffer changes, for any position in the same block, so that moving
+around in it reads nothing again.  Outside blocks, only finding there
+is none is done again, for each new position."
+  (let ((cache devtools-sql--block-parameters-cache)
+        (tick (buffer-chars-modified-tick)))
+    (if (and cache (eql (car cache) tick) (<= (nth 1 cache) pos (nth 2 cache)))
+        (nth 3 cache)
+      (let* ((block (funcall block-at pos))
+             (values (and block (apply values-of block))))
+        (setq devtools-sql--block-parameters-cache
+              (if block
+                  (list tick (car block) (cadr block) values)
+                (list tick pos pos nil)))
+        values))))
+
+(defun devtools-sql-block-parameters (pos)
+  "Return the parameters the --# ... --! block at POS gives, or nil.
+That is the values of its --@ and @set lines, as written, calls not
+made: (NAME . VALUE), the latest line of a name winning, latest first.
+These win over the bound ones when the block runs, see
+`devtools-sql-query-settings'.  Nil outside blocks."
+  (devtools-sql-block-parameters-cached
+   pos #'devtools-sql--marked-query-at
+   (lambda (start end)
+     (seq-uniq (devtools-sql--latest-values (plist-get (devtools-sql--scan start end) :lines)
+                                            '(parameter set))
+               (lambda (a b) (string-equal-ignore-case (car a) (car b)))))))
+
+(defun devtools-sql--header-point ()
+  "Return point in the window whose header line is being drawn.
+While a header line is evaluated, that window is the selected one; a
+buffer shown in two windows has a point in each.  Point itself when
+the selected window shows another buffer."
+  (if (eq (window-buffer) (current-buffer)) (window-point) (point)))
+
+(defun devtools-sql-parameters-format (bound block)
+  "Return the parameters BOUND and BLOCK as shown in the header line, or nil.
+BOUND are those bound in the file, BLOCK those of the block at point
+\(see `devtools-sql-block-parameters'), both alists of (NAME . VALUE),
+latest first.  Bound ones come first, in `font-lock-constant-face',
+then `block:' and the block's, in `devtools-parameters-block'.  A
+bound parameter the block sets too is left out: it does not apply
+there."
+  (let ((bound (seq-remove (lambda (cell) (devtools-sql--lookup (car cell) block)) bound))
+        (show (lambda (values)
+                (mapconcat (pcase-lambda (`(,name . ,value)) (format "%s=%s" name value))
+                           (reverse values) " "))))
+    (when (or bound block)
+      (concat (when bound
+                (propertize (concat "  " (funcall show bound)) 'face 'font-lock-constant-face))
+              (when block
+                (concat (propertize "  block: " 'face 'shadow)
+                        (propertize (funcall show block) 'face 'devtools-parameters-block)))))))
+
 (defun devtools-sql-parameters-header ()
-  "Return the bound parameters as shown in the header line, or nil."
-  (when devtools-sql-parameters-bound
-    (propertize (concat "  " (mapconcat (pcase-lambda (`(,name . ,value)) (format "%s=%s" name value))
-                                        (reverse devtools-sql-parameters-bound) " "))
-                'face 'font-lock-constant-face)))
+  "Return the parameters that apply at point as shown in the header line.
+That is those bound, and those of the --# ... --! block at point, see
+`devtools-sql-parameters-format'.  Nil if there are none."
+  (devtools-sql-parameters-format devtools-sql-parameters-bound
+                                  (devtools-sql-block-parameters (devtools-sql--header-point))))
+
+(defun devtools-sql--block-parameters-update ()
+  "Redraw the header line if the parameters of the block at point changed.
+Moving point does not redraw it by itself.  For `post-command-hook'."
+  (when devtools-sql--block-parameters-function
+    (let ((values (funcall devtools-sql--block-parameters-function (point))))
+      (unless (equal values devtools-sql--block-parameters-shown)
+        (setq devtools-sql--block-parameters-shown values)
+        (force-mode-line-update)))))
+
+(defun devtools-sql-block-parameters-setup (function)
+  "Have the header line follow the block at point, with FUNCTION.
+FUNCTION, given a position, returns the parameters of the block there,
+see `devtools-sql-block-parameters'.  Nil stops following, as when
+the mode of a query or request file is turned off."
+  (setq devtools-sql--block-parameters-function function
+        devtools-sql--block-parameters-shown nil
+        devtools-sql--block-parameters-cache nil)
+  (if function
+      (add-hook 'post-command-hook #'devtools-sql--block-parameters-update nil t)
+    (remove-hook 'post-command-hook #'devtools-sql--block-parameters-update t)))
 
 ;;; Calls in values
 

@@ -1544,6 +1544,7 @@ is the status of the response it is sent again after, see
     (with-current-buffer buffer
       (setq devtools-http-response--info (thread-first devtools-http-response--info
                                                        (plist-put :run run)
+                                                       (plist-put :source source)
                                                        (plist-put :resent resent))
             devtools-http-response--cancel-function (lambda () (devtools-http--cancel-run run-id))))
     (puthash run-id (or source t) devtools-http--runs)
@@ -1643,6 +1644,20 @@ highlighted, wherever they are, see `devtools-http--used-parameter-lines'."
   "Signal a `user-error' unless the current buffer is a request file."
   (unless devtools-http-api
     (user-error "Buffer is not linked to an API; open it with `devtools-http-request'")))
+
+(defun devtools-http-switch-to-response ()
+  "Go to the response buffer of this request file.
+That is the one \\<devtools-http-request-mode-map>\\[devtools-http-send] shows its responses in.  Its window is
+selected if it shows in this frame, else it is shown as a send shows
+it.  \\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file] there comes back."
+  (interactive)
+  (devtools-http--check-linked)
+  (devtools-switch-to-buffer
+   (or (get-buffer (devtools-http-response-buffer-name
+                    devtools-http-api devtools-http-profile devtools-http-request-name))
+       (user-error "No response buffer for this file yet; send a request with %s"
+                   (substitute-command-keys
+                    "\\<devtools-http-request-mode-map>\\[devtools-http-send]")))))
 
 (defun devtools-http-send ()
   "Send the request of the ## ... #! block at point and show the response.
@@ -1755,6 +1770,7 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-u" #'devtools-http-parameters-clear
   "C-c C-v" #'devtools-show-value
   "C-c C-y" #'devtools-saved-insert-number
+  "C-c C-r" #'devtools-http-switch-to-response
   "M-n" #'devtools-http-next-request
   "M-p" #'devtools-http-previous-request
   "C-S-o" #'devtools-imenu

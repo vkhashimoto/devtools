@@ -209,6 +209,7 @@ GET /health
 | `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit)  |
 | `C-c C-k` | Cancel what this file is sending                                |
 | `C-c C-u` | Unbind every parameter bound in this file                       |
+| `C-c C-r` | Go to this file's response buffer (its window if it shows, else shown as a send shows it); `C-c C-r` there comes back |
 | `C-c C-v` | Show the request at point as it would be sent, without sending it; on a parameter or setting line, its value; on a `{{(…)}}` call, what it returns (see [Seeing a value](#seeing-a-value)) |
 | `C-c C-y` | Insert the number of a response or result set kept, picked by its alias (`last`, `previous`…) or what it was (see [Saved responses](#saved-responses)) |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
@@ -287,6 +288,7 @@ In a response buffer (`devtools-http-response-mode`):
 |-------|---------------------------------------------------------------------|
 | `?`   | Menu of these commands; those that would not work now are faded     |
 | `RET` | Go to the request's block in its file (its `##` line)               |
+| `C-c C-r` | Go back to the request file, point where you left it (its window if it shows; the file visited again if it was closed) |
 | `g`   | Send the same request again, with the same parameter values, its function calls made again |
 | `k`   | Cancel it while it runs                                             |
 | `h`   | Show or hide the headers                                            |

@@ -259,6 +259,22 @@ all, for fetching more."
                                     (substring-no-properties
                                      (devtools-sql-result--header-line))))))))))
 
+(ert-deftest devtools-sql-multi-block-test-switch-to-file ()
+  ;; C-c C-r goes from the file to the result of a run of several
+  ;; queries, and back, point where it was in the file.
+  (devtools-sql-multi-block-test--with-file (local "app")
+    (insert devtools-sql-multi-block-test--file)
+    (devtools-sql-multi-block-test--stubbed
+      (let ((source (current-buffer))
+            (result (devtools-sql-multi-block-test--run)))
+        (goto-char 5)
+        (save-window-excursion
+          (call-interactively (keymap-lookup devtools-sql-query-mode-map "C-c C-r"))
+          (should (eq (current-buffer) result))
+          (call-interactively (keymap-lookup devtools-sql-result-mode-map "C-c C-r"))
+          (should (eq (current-buffer) source))
+          (should (= (point) 5)))))))
+
 (ert-deftest devtools-sql-multi-block-test-stops-at-first-error ()
   (devtools-sql-multi-block-test--with-file (local "app")
     (insert "--# Good\nselect 1;\n--!\n\n--# Bad\nselect nope;\n--!\n\n--# Never\nselect 3;\n--!\n")

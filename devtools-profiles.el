@@ -236,5 +236,34 @@ See `devtools--profile-underline-color'; with none, the name is plain."
   (run-hooks 'devtools-profile-changed-hook)
   (message "Devtools environment:%s" (devtools-profile-label profile)))
 
+;;; Going between a file and its result
+
+(defun devtools-switch-to-buffer (buffer)
+  "Select the window showing BUFFER in this frame, else show it there.
+A buffer not shown goes through `pop-to-buffer', so a result or
+response buffer gets the window `devtools-display-rules' give it, as
+when it was first shown.  Point in BUFFER stays where it was."
+  (if-let* ((window (get-buffer-window buffer)))
+      (select-window window)
+    (pop-to-buffer buffer)))
+
+(defun devtools-source-buffer (source location none)
+  "Return the buffer of the file a result or response came from.
+SOURCE is the buffer it was run or sent from, LOCATION a plist (:file
+:line :marker) of where it is in its file, either nil.  That is SOURCE
+while it is live, else the buffer of LOCATION's :marker, else the one
+visiting :file, else :file visited anew: it was closed since.  Signal
+a `user-error' with the message NONE when there is neither, or saying
+so when the file no longer exists."
+  (let ((marker (plist-get location :marker))
+        (file (plist-get location :file)))
+    (cond
+     ((buffer-live-p source) source)
+     ((and (markerp marker) (marker-buffer marker)))
+     ((null file) (user-error "%s" none))
+     ((find-buffer-visiting file))
+     ((file-exists-p file) (find-file-noselect file))
+     (t (user-error "%s no longer exists" file)))))
+
 (provide 'devtools-profiles)
 ;;; devtools-profiles.el ends here

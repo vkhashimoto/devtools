@@ -7,7 +7,8 @@
 ;; putting -- before each of their lines; on a query commented out so,
 ;; it uncomments it.  The query is the one C-c C-c would run there (see
 ;; `devtools-sql--query-bounds-at'): the statement at point, or a whole
-;; --# ... --! query.
+;; --# ... --! query; but on an SQL or comment line of a --# query,
+;; only the statement at point in it, split at its ;s as elsewhere.
 ;;
 ;; The lines that mean something to devtools are never touched: --#
 ;; descriptions, --! ends, --@ parameters and --@@ settings, @set and
@@ -136,6 +137,30 @@ without a ;, and uncommented."
             (cons 'comment (devtools-sql--comment-lines-of '(sql comment) rest))
           (devtools-sql--comment-toggle rest))))))
 
+(defun devtools-sql--comment-query-bounds (pos)
+  "Return (START END) of what commenting at POS acts on, the region aside.
+That is the query at POS, see `devtools-sql--query-bounds-at', but in
+a --# query, on one of its SQL or comment lines, only the statement at
+POS: its lines between the --# line and the --! line (or its end) are
+split at their ;s as outside --# queries, see
+`devtools-sql--statement-bounds'.  On its other lines (the --# and --!
+ones, parameter and setting lines, blank lines), the whole --# query."
+  (pcase-let ((`(,start ,end) (devtools-sql--query-bounds-at pos)))
+    (save-excursion
+      (goto-char start)
+      (skip-chars-forward " \t\n" end)
+      (forward-line 0)
+      (if (and (looking-at devtools-sql--query-marker-regexp)
+               (memq (devtools-sql--comment-line-kind pos) '(sql comment)))
+          (let ((body-start (line-beginning-position 2))
+                (body-end (progn (goto-char end)
+                                 (forward-line 0)
+                                 (if (looking-at devtools-sql--query-end-regexp)
+                                     (point)
+                                   end))))
+            (devtools-sql--statement-bounds body-start (max body-start body-end) pos))
+        (list start end)))))
+
 (defun devtools-sql--comment-target ()
   "Return what `devtools-sql-comment-statement' does at point.
 That is (ACTION . LINES), ACTION being `comment' or `uncomment', LINES
@@ -143,7 +168,9 @@ the starts of the lines it changes, in order.
 
 With an active region, its lines as a whole: commented out if any of
 them is SQL, else uncommented.  So too a query starting with a --#
-line.  Otherwise the statement at point, see
+line, on its --# and --! lines, parameter and setting lines and blank
+lines.  Otherwise the statement at point, in a --# query too, see
+`devtools-sql--comment-query-bounds' and
 `devtools-sql--comment-statement-target'.  Signal a `user-error' on a
 blank line, unless in a --# ... --! query, and for a statement that
 shares a line with another: commenting a line would comment out both."
@@ -156,7 +183,7 @@ shares a line with another: commenting a line would comment out both."
     (user-error "No query at point"))
    (t
     (pcase-let ((pos (point))
-                (`(,start ,end) (devtools-sql--query-bounds-at (point))))
+                (`(,start ,end) (devtools-sql--comment-query-bounds (point))))
       (save-excursion
         (goto-char start)
         (skip-chars-forward " \t\n" end)
@@ -171,8 +198,9 @@ shares a line with another: commenting a line would comment out both."
 
 (defun devtools-sql-comment-statement ()
   "Comment out the query at point, or uncomment it.
-The query is what \\<devtools-sql-query-mode-map>\\[devtools-sql-run] runs there:
-the statement at point, or from a --# line to a --! line; or the lines
+The query is the statement at point, split at its ;s, in a --# ...
+--! query too; on the --# or --! line of such a query, or on one of
+its parameter, setting or blank lines, the whole query; or the lines
 of the region if active.  Each of its lines gets a -- in front, at the
 column of the least indented one, comment lines too: \"-- note\"
 becomes \"-- -- note\".  On a statement commented out so, each line
@@ -187,7 +215,7 @@ On comment lines right above a statement, uncommented with a ; ending
 one of them, they are a statement commented out, and uncommented: the
 one at point, up to its ;.  Otherwise they describe the statement
 below, and it is commented out with them.  A description ending with a
-; is taken for a statement.  With a region, or in a --# query, its
+; is taken for a statement.  With a region, or a whole --# query, its
 lines are commented out if any is SQL, else uncommented.
 
 Point stays where it was in the text; the mark is deactivated.  It is

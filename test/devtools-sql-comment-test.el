@@ -163,9 +163,30 @@ LOOKING-AT, if given, is the text point is before each time."
         (commented (concat "select 0;\n\n"
                            "--# Two\n--@ x = 1\n--@@ timeout = 5s\n@set y = 2\n"
                            "-- -- the first\n-- select :x;\n\n-- select :y;\n--!\n\nselect 9;\n")))
-    (dolist (at '("--# T|wo" "--@ x| = 1" "select| :x" "select| :y" "--|!"))
+    (dolist (at '("--# T|wo" "--@ x| = 1" "@set| y" "--|!"))
       (devtools-sql-comment-test--round-trip
        (string-replace (string-replace "|" "" at) at text) commented))
+    ;; On one of its statements, that one only, its comment lines with it.
+    (devtools-sql-comment-test--round-trip
+     (string-replace "select :x" "sel|ect :x" text)
+     (string-replace "-- the first\nselect :x;" "-- -- the first\n-- select :x;" text)
+     "ect :x")
+    (devtools-sql-comment-test--round-trip
+     (string-replace "-- the first" "-- the| first" text)
+     (string-replace "-- the first\nselect :x;" "-- -- the first\n-- select :x;" text))
+    (devtools-sql-comment-test--round-trip
+     (string-replace "select :y" "select :|y" text)
+     (string-replace "select :y;" "-- select :y;" text)
+     "y;")
+    ;; Both commented out one by one, then the whole block brought back
+    ;; from its --# line.
+    (devtools-sql-comment-test--in (string-replace "select :y" "select :|y" text)
+      (devtools-sql-comment-test--toggle)
+      (search-backward "select :x")
+      (should (equal (devtools-sql-comment-test--toggle) commented))
+      (goto-char (point-min))
+      (search-forward "--# T")
+      (should (equal (devtools-sql-comment-test--toggle) text)))
     ;; From the blank line inside it.
     (devtools-sql-comment-test--in text
       (search-forward ":x;\n")
@@ -177,7 +198,16 @@ LOOKING-AT, if given, is the text point is before each time."
       (let ((values (devtools-sql-query-settings (point) (point))))
         (should (equal (cdr (assoc "x" values)) "1"))
         (should (equal (cdr (assoc "y" values)) "2")))
+      ;; Back on the blank line: the whole block again.
+      (forward-line -1)
       (should (equal (devtools-sql-comment-test--toggle) text))))
+  ;; A statement over two lines in a block, the cursor on its second
+  ;; line, with or without the --!: only that statement.
+  (dolist (end '("--!\n" ""))
+    (devtools-sql-comment-test--round-trip
+     (concat "--# ID = 9\nselect *\nfrom or|ders where id = 2;\nselect * from orders where id = 2;\n" end)
+     (concat "--# ID = 9\n-- select *\n-- from orders where id = 2;\nselect * from orders where id = 2;\n" end)
+     "ders where"))
   ;; A --# heading alone has nothing to comment out.
   (devtools-sql-comment-test--in "--# Heading|\n\nselect 1;\n"
     (should-error (devtools-sql-comment-test--toggle) :type 'user-error)))

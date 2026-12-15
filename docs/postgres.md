@@ -369,7 +369,8 @@ In a query file (`devtools-sql-query-mode`):
 `C-c C-S-c` (`devtools-sql-comment-statement`) comments out the query at point,
 what `C-c C-c` would run there, by putting `-- ` before each of its lines; on a
 query commented out, it uncomments it.  Among statements split at their `;`,
-only the one at point; with a region, the lines of the region.  The comment
+only the one at point, in a `--#`…`--!` query too (where `C-c C-c` runs them
+all); with a region, the lines of the region.  The comment
 lines right above a statement go with it and get one `--` more, so the second
 `C-c C-S-c` gives back exactly what was there:
 
@@ -389,8 +390,9 @@ next statement, `C-c C-c` sends it along only as a comment.
 
 The lines that mean something to devtools stay as they are: `--#`, `--!`, `--@`,
 `--@@`, `@set` and `@unset`.  A `--#` query commented out is still a query,
-with its description and its parameters, and `C-c C-S-c` anywhere in it brings
-its SQL back.  A statement sharing its line with another isn't commented out
+with its description and its parameters.  On its `--#` or `--!` line, or a
+parameter, setting or blank line of it, `C-c C-S-c` comments out or brings back
+all its SQL at once; on one of its statements, that one only.  A statement sharing its line with another isn't commented out
 (that would comment out both): mark the line instead.  It is undone in one
 step.  Terminals can't send `C-S-c`: bind `devtools-sql-comment-statement` to
 another key in `devtools-sql-query-mode-map` there.

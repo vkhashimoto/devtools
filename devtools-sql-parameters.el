@@ -65,6 +65,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'pulse)
+(require 'color)
 (require 'devtools-calls)
 (require 'sql)
 
@@ -242,43 +243,97 @@ Those of --# ... --! blocks are left out: they belong to their block."
 (defface devtools-parameter-used
   '((t :inherit pulse-highlight-start-face :extend t))
   "Face of the parameter lines whose values a query or request used.
-They are highlighted for `devtools-parameter-used-duration' seconds
-when it runs from its file, beside the pulse of the query or request
-itself."
+They are highlighted when it runs from its file, beside the pulse of
+the query or request itself, see `devtools-parameter-used-duration'.
+Fading, they start from its background."
   :group 'devtools)
 
-(defcustom devtools-parameter-used-duration 1.0
-  "Seconds the parameter lines a query or request used stay highlighted.
+(defface devtools-parameter-used-fading
+  '((t :extend t))
+  "Face of the parameter lines a query or request used, while they fade.
+Its background goes from that of `devtools-parameter-used' to the
+default one, as the pulse's does; set that face rather than this one."
+  :group 'devtools)
+
+(defcustom devtools-parameter-used-duration 'pulse
+  "How long the parameter lines a query or request used stay highlighted.
 When a query runs, or a request is sent, from its file, the lines that
 gave the values of the parameters it used, wherever they are in the
-file, are highlighted in `devtools-parameter-used'.  Nil: never."
-  :type '(choice (number :tag "Seconds") (const :tag "Never" nil))
+file, are highlighted in `devtools-parameter-used':
+
+- `pulse' (the default): as long as the pulse of the query or request
+  itself, fading with it (`pulse-iterations' times `pulse-delay', 0.3
+  seconds by default).  Where Emacs does not pulse (`pulse-flag' nil, or
+  a display without colors), until the next command, as the query's
+  highlight does then; with `pulse-flag' `never', not at all.
+- a number: that many seconds, without fading.
+- nil: never."
+  :type '(choice (const :tag "As long as the query's pulse" pulse)
+                 (number :tag "Seconds")
+                 (const :tag "Never" nil))
   :group 'devtools)
 
-(defvar-local devtools-parameters--used-overlays nil
+(defvar devtools-parameters--used-overlays nil
   "The overlays of `devtools-parameters-highlight-lines' still shown.")
+
+(defvar devtools-parameters--used-timer nil
+  "The timer fading or removing `devtools-parameters--used-overlays', or nil.")
+
+(defun devtools-parameters--clear-used ()
+  "Remove the parameter lines highlighted, and stop what would remove them."
+  (when devtools-parameters--used-timer
+    (cancel-timer devtools-parameters--used-timer)
+    (setq devtools-parameters--used-timer nil))
+  (remove-hook 'pre-command-hook #'devtools-parameters--clear-used)
+  (mapc #'delete-overlay devtools-parameters--used-overlays)
+  (setq devtools-parameters--used-overlays nil))
+
+(defun devtools-parameters--fade-used ()
+  "Fade the parameter lines highlighted as the pulse fades, then remove them.
+Over the same time and in as many steps as `pulse-momentary-highlight-overlay',
+which starts at the same moment, so that both end together."
+  (let* ((start (color-name-to-rgb (face-background 'devtools-parameter-used nil 'default)))
+         (stop (color-name-to-rgb (face-background 'default)))
+         (colors (and start stop
+                      (mapcar (apply-partially #'apply #'color-rgb-to-hex)
+                              (color-gradient start stop pulse-iterations))))
+         (end (time-add nil (* pulse-delay pulse-iterations))))
+    (set-face-background 'devtools-parameter-used-fading
+                         (face-background 'devtools-parameter-used nil 'default))
+    (setq devtools-parameters--used-timer
+          (run-with-timer 0 pulse-delay
+                          (lambda ()
+                            (if (and colors (time-less-p nil end))
+                                (set-face-background 'devtools-parameter-used-fading (pop colors))
+                              (devtools-parameters--clear-used)))))))
 
 (defun devtools-parameters-highlight-lines (positions)
   "Highlight the lines starting at POSITIONS for a moment.
-In `devtools-parameter-used', for `devtools-parameter-used-duration'
-seconds; those highlighted before in this buffer go first.  Unlike
-`pulse-momentary-highlight-region', which shows one region at a time,
-any number of lines at once, and the pulse of a query or request is
-left alone: these lie over it."
-  (mapc #'delete-overlay devtools-parameters--used-overlays)
-  (setq devtools-parameters--used-overlays nil)
-  (when (and positions devtools-parameter-used-duration)
-    (save-excursion
-      (dolist (position (seq-uniq positions))
-        (goto-char position)
-        (let ((overlay (make-overlay (line-beginning-position) (line-beginning-position 2))))
-          (overlay-put overlay 'face 'devtools-parameter-used)
-          ;; Over the pulse, whose priority is 1.
-          (overlay-put overlay 'priority 2)
-          (push overlay devtools-parameters--used-overlays))))
-    (let ((overlays devtools-parameters--used-overlays))
-      (run-at-time devtools-parameter-used-duration nil
-                   (lambda () (mapc #'delete-overlay overlays))))))
+In `devtools-parameter-used', for as long as
+`devtools-parameter-used-duration' says: by default, fading with the
+pulse of the query or request that runs.  Those highlighted before go
+first.  Unlike `pulse-momentary-highlight-region', which shows one
+region at a time, any number of lines at once, and the pulse of a
+query or request is left alone: these lie over it."
+  (devtools-parameters--clear-used)
+  (let* ((duration devtools-parameter-used-duration)
+         (pulse (eq duration 'pulse))
+         (fade (and pulse pulse-flag (not (eq pulse-flag 'never)) (pulse-available-p))))
+    (when (and positions duration (not (and pulse (eq pulse-flag 'never))))
+      (save-excursion
+        (dolist (position (seq-uniq positions))
+          (goto-char position)
+          (let ((overlay (make-overlay (line-beginning-position) (line-beginning-position 2))))
+            (overlay-put overlay 'face (if fade 'devtools-parameter-used-fading 'devtools-parameter-used))
+            (overlay-put overlay 'devtools-parameter-used t)
+            ;; Over the pulse, whose priority is 1.
+            (overlay-put overlay 'priority 2)
+            (push overlay devtools-parameters--used-overlays))))
+      (cond (fade (devtools-parameters--fade-used))
+            ;; No pulse: until the next command, as the query's highlight.
+            (pulse (add-hook 'pre-command-hook #'devtools-parameters--clear-used))
+            (t (setq devtools-parameters--used-timer
+                     (run-at-time duration nil #'devtools-parameters--clear-used)))))))
 
 (defun devtools-parameters--line-marker (position)
   "Return a marker at the line starting at POSITION, kept at its start.

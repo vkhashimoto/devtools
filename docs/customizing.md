@@ -19,8 +19,10 @@
   first for one before today.  It was `devtools-http-response-time-format`,
   which still works.
 - `devtools-parameter-used-duration`: how long the parameter lines a query or
-  request used stay highlighted when it runs from its file (1 second; nil:
-  never), in the face `devtools-parameter-used` (the pulse's colour), see
+  request used stay highlighted when it runs from its file: `pulse` (the
+  default), as long as the query's or request's own pulse, fading with it; a
+  number of seconds, without fading; nil, never.  In the face
+  `devtools-parameter-used` (the pulse's colour), see
   [Parameters](postgres.md#parameters).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /

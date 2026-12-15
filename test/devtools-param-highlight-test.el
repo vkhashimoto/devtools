@@ -14,7 +14,7 @@
             (buffer-substring-no-properties
              (overlay-start overlay)
              (save-excursion (goto-char (overlay-start overlay)) (line-end-position))))
-          (sort (seq-filter (lambda (overlay) (eq (overlay-get overlay 'face) 'devtools-parameter-used))
+          (sort (seq-filter (lambda (overlay) (overlay-get overlay 'devtools-parameter-used))
                             (overlays-in (point-min) (point-max)))
                 (lambda (a b) (< (overlay-start a) (overlay-start b))))))
 
@@ -202,6 +202,58 @@ select * from orders where id = :id and customer = :name;
     (let ((devtools-parameter-used-duration nil))
       (devtools-param-highlight-test--run "where id = :id;")
       (should-not (devtools-param-highlight-test--lines)))))
+
+(ert-deftest devtools-param-highlight-test-as-long-as-the-pulse ()
+  (devtools-param-highlight-test--in-query-buffer devtools-param-highlight-test--queries
+    (devtools-param-highlight-test--run "@set id")
+    (let ((devtools-parameter-used-duration 'pulse))
+      ;; Pulsing: they fade with the query's pulse, from the face's
+      ;; background, and go when it ends.
+      (let ((faded nil))
+       (cl-letf (((symbol-function 'pulse-available-p) #'always)
+                ((symbol-function 'face-background)
+                 (lambda (face &rest _)
+                   (pcase face ('default "#000000") (_ "#ffffff"))))
+                ((symbol-function 'set-face-background)
+                 (lambda (face color &rest _) (push (cons face color) faded))))
+        (let ((pulse-flag t) (pulse-iterations 4) (pulse-delay 0.01))
+          (devtools-param-highlight-test--run "where id = :id;")
+          (should (equal (devtools-param-highlight-test--lines) '("@set id = 2")))
+          (should (eq (overlay-get (car devtools-parameters--used-overlays) 'face)
+                      'devtools-parameter-used-fading))
+          (let ((until (+ (float-time) 2)))
+            (while (and (devtools-param-highlight-test--lines) (< (float-time) until))
+              (accept-process-output nil 0.01)))
+          (should-not (devtools-param-highlight-test--lines))
+          (should-not devtools-parameters--used-timer)
+          ;; From white towards black, darker at each step, as the
+          ;; query's pulse, colour for colour.
+          (cl-flet ((colors (face) (mapcar #'cdr (seq-filter (lambda (set) (eq (car set) face))
+                                                             (reverse faded)))))
+            (let ((colors (colors 'devtools-parameter-used-fading)))
+              (should (equal (car colors) "#ffffff"))
+              (should (cdr colors))
+              (should (equal colors (sort (copy-sequence colors) #'string>)))
+              ;; The pulse may be reset to its first colour more than once.
+              (should (equal colors
+                             (seq-take (seq-reduce (lambda (seen color)
+                                                     (if (equal (car (last seen)) color)
+                                                         seen
+                                                       (append seen (list color))))
+                                                   (colors 'pulse-highlight-face) nil)
+                                       (length colors)))))))))
+      ;; No pulse: until the next command.
+      (cl-letf (((symbol-function 'pulse-available-p) #'ignore))
+        (devtools-param-highlight-test--run "where id = :id;")
+        (should (equal (devtools-param-highlight-test--lines) '("@set id = 2")))
+        (should (eq (overlay-get (car devtools-parameters--used-overlays) 'face)
+                    'devtools-parameter-used))
+        (run-hooks 'pre-command-hook)
+        (should-not (devtools-param-highlight-test--lines)))
+      ;; pulse-flag never: no highlight, as no pulse.
+      (let ((pulse-flag 'never))
+        (devtools-param-highlight-test--run "where id = :id;")
+        (should-not (devtools-param-highlight-test--lines))))))
 
 ;; A region over several queries runs each on its own (see
 ;; test/devtools-sql-multi-block-test.el): the lines of each light up.

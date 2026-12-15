@@ -1430,14 +1430,15 @@
 (ert-deftest devtools-test-result-query-collapsed-and-expanded ()
   (devtools-test--with-query-result
       "select id, customer\nfrom orders\norder by id" '(:file "/q/local/app/report.sql" :line 12)
+    ;; Under it, the tables it uses (see devtools-sql-parse.el).
     (should (equal (devtools-test--query-text)
-                   "▸ select id, customer…   report.sql:12\n"))
+                   "▸ select id, customer…   report.sql:12\n  tables: orders\n"))
     ;; Point starts on the first row, so the table keys work at once.
     (should (equal (devtools-sql-result--cell) '(2 . 1)))
     (devtools-sql-result-mark-whole-column)
     (devtools-sql-result-toggle-query)
     (should (equal (devtools-test--query-text)
-                   "▾ report.sql:12\n  select id, customer\n  from orders\n  order by id\n"))
+                   "▾ report.sql:12\n  select id, customer\n  from orders\n  order by id\n  tables: orders\n"))
     ;; The table and its marks are untouched.
     (should (equal (devtools-test--body) "| id | customer |\n|----+----------|\n|  1 | acme     |\n|  2 | globex   |\n"))
     (should (equal devtools-sql-result--table-size '(2 . 2)))

@@ -122,6 +122,63 @@ count, so a function stays whole.  A query starting with a `--#` line is never
 split, nor a region: to run several statements at once, mark them so.  `@set`
 and `@unset` lines don't count either, and `C-c C-c` on one still binds it.
 
+## Several queries in a region
+
+A region holding at least one whole `--#`…`--!` block and another query (a
+second block, or a statement outside blocks) runs **each query on its own**,
+one after the other, in order, as `C-c C-c` on it would:
+
+```sql
+--# Latest order
+select id from orders order by id desc limit 1;
+--!
+
+--# Its lines, on the reporting datasource
+--@@ ds = reporting
+--@ id = {{(result last 0 "id")}}
+select * from order_lines where order_id = :id;
+--!
+
+select count(*) from customers;
+```
+
+- Each block is one query; between blocks, the text splits as the query at
+  point does (paragraphs, then `;` statements), each statement a query of its
+  own.  A block the region cuts is the part of it inside the region.
+- Each query has its own parameters (its block's `@set`/`--@` lines, then
+  those bound for the file) and its own settings (`--@@ datasource`,
+  `--@@ timeout`, its block's or the file's, as for `C-c C-c`).  Parameter
+  lines outside blocks are neither run nor bound: bind them first with `C-c C-c`
+  on them, as usual.
+- The calls in a query's parameters, `{{(…)}}`, are made right before it runs,
+  so `{{(result last …)}}` sees the result of the query before it.  Missing
+  parameters, unknown datasources and other mistakes found by reading the file
+  stop the run before anything runs, and the message gives the query's line.
+- Each runs on the file's session, or on the pool with `C-u C-c C-c`, like
+  `C-c C-c`; one on another datasource runs on that datasource's pool.
+- On production, the writes among them are confirmed once, before anything
+  runs: `Run 2 writes on prod/app: delete …; update …?`.
+- They stop at the first error: the results so far stay, the error shows under
+  the failing query, and the rest show `Not run: query 2 failed`.  `k` in the
+  result buffer cancels the query running, and the rest do not run.
+
+The result buffer shows every query, collapsed to its first line with where it
+is in its file (`→ reporting` when another datasource ran it), each followed by
+its results, as soon as it ends; the header line is about the query at point
+(its datasource, its results, number and time, session or pool, timeout), and
+`M-n`/`M-p` go through the results of all of them.  `TAB` on a query shows it
+whole, `RET` goes to it in its file.  `g` runs them all again, each with the
+SQL it ran (its parameters' values as they were), on what it ran on; `M`
+fetches more rows of the query at point only, running it alone; `e` exports
+the result at point, running its query again on its datasource when it needs
+all rows.  Each query is one entry in the history, and each result set gets its
+own number.  `C-c C-t` on such a region asks for one timeout for all of them;
+left empty, each keeps its own.  `C-c C-e` exports what the region runs as one
+text, as before.
+
+A region with no whole block, or with a single block and nothing else, runs as
+one text, as it always did.
+
 ## Parameters
 
 **Parameters**: a query refers to them as `:name`, and they are replaced before it
@@ -333,7 +390,7 @@ In a query file (`devtools-sql-query-mode`):
 
 | Key         | Action                                                       |
 |-------------|--------------------------------------------------------------|
-| `C-c C-c`   | Run the query at point (the statement between blank lines, or `--#`…`--!`, see above), or the region, on the file's session; on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
+| `C-c C-c`   | Run the query at point (the statement between blank lines, or `--#`…`--!`, see above), or the region, on the file's session; a region with a whole `--#` block and another query runs each on its own (see [Several queries in a region](#several-queries-in-a-region)); on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
@@ -615,6 +672,33 @@ result), its heading says how many show:
 ...
 ```
 
+Each statement shows above its result too, collapsed like the query on top
+(`TAB` and `RET` work on it), so a long run reads without scrolling back up.
+Under each query or statement, two lines say which tables it uses and with which
+conditions:
+
+```
+1/2  3 rows  #6
+▸ select o.id, c.name from orders o join customers c on c.id = o.customer_id…   report.sql:14
+  tables: orders, customers
+  conditions: on c.id = o.customer_id  ·  where o.total > 100
+| id | name  |
+...
+```
+
+The tables are those after `FROM`, `JOIN`, `UPDATE`, `INSERT INTO`, `DELETE
+FROM` and `MERGE`, subqueries included, each once: a schema stays, an alias
+goes, a CTE's name is no table.  The conditions are the `WHERE` and `HAVING`
+clauses and the `ON` of joins, on one line.  They are read by a light tokenizer
+(strings, quoted names, comments and `$$` bodies are skipped), not a SQL parser:
+odd SQL may show fewer of them, never an error; a line with nothing to show is
+left out.  `v q`, `v t` and `v c` show or hide, in that buffer, the statements,
+the tables and the conditions; `devtools-sql-result-show-queries`,
+`devtools-sql-result-show-tables` and `devtools-sql-result-show-conditions` say
+what new result buffers show.  The statements are told apart in Emacs, as
+`C-c C-c` splits them: should Postgres read them otherwise (a `BEGIN ATOMIC`
+body), the results don't match them in number, and none shows.
+
 `M-n` and `M-p` move between them.  The table keys (moving, marking, copying) work
 on the table at point; point starts on the first row of the first table, so the
 results read from the top.  Marks belong to their table: `w` copies the marked
@@ -649,7 +733,7 @@ In a result buffer (`devtools-sql-result-mode`):
 |-----------|---------------------------------------------------------------|
 | `n` / `p` | Down / up one row, same column                                |
 | `f` / `b` | Right / left one column                                       |
-| `M-n` / `M-p` | Next / previous result, with several statements: its first row, or its heading if it has no rows |
+| `M-n` / `M-p` | Next / previous result, with several statements or queries: its first row, or its heading if it has no rows |
 | `m`       | Toggle the mark on the cell; with a region, mark the block    |
 | `C`       | Mark the column (header excluded)                             |
 | `U`       | Clear all marks, in every table                               |
@@ -663,8 +747,11 @@ In a result buffer (`devtools-sql-result-mode`):
 | `M`       | Fetch more rows: run the query again showing `devtools-sql-result-max-rows` more rows of each result (N batches with a prefix argument) |
 | `k`       | Cancel the query while it runs (`k` and `?` work before the result arrives) |
 | `t`       | Pin or unpin the result at point, kept until deleted (see Result numbers above) |
-| `TAB`     | Show or hide the whole query                                  |
-| `RET`     | On the query: go to it in its file                            |
+| `TAB`     | Show or hide the whole query at point (the one on top, a statement above its result, or a query of several) |
+| `RET`     | On a query: go to it in its file                              |
+| `v q`     | Show or hide the statement above each result, in this buffer  |
+| `v t`     | Show or hide the tables of each query, in this buffer         |
+| `v c`     | Show or hide the conditions of each query, in this buffer     |
 | `q`       | Close the window                                              |
 | `?`       | Menu with all of the above (like magit's `?`); what can't work now is faded, such as the table commands while the query runs or after an error |
 

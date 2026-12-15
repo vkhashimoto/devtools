@@ -13,6 +13,11 @@
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-block-indicator`: where the bar beside the query, or the request,
   at point is drawn (`margin`, `fringe` or nil).
+- `devtools-header-time-format`: when a query ran or a request was sent, in the
+  header lines of result and response buffers (`ran 14:32:05`,
+  `sent 14:32:05`; a `format-time-string` format, default `%T`); the date comes
+  first for one before today.  It was `devtools-http-response-time-format`,
+  which still works.
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /
   `devtools-block-transaction` / `devtools-block-transaction-failed` (the bar
@@ -50,9 +55,6 @@
   their API's `:headers` (default `devtools/VERSION`; nil: none).
 - `devtools-http-response-show-headers`: show response headers at first (default: hidden).
 - `devtools-http-response-format-max-size`: largest JSON body indented and highlighted (1 MB).
-- `devtools-http-response-time-format`: when a request was sent, in the response
-  buffer's header line (a `format-time-string` format, default `%T`); the date
-  comes first for a request sent before today.
 - `devtools-http-functions-file`: the functions file for `{{(…)}}` (default
   `functions.el` in `devtools-http-request-directory`); `C-c d F` opens it.
 - `devtools-http-functions`: short names of functions for `{{(…)}}` calls, in request

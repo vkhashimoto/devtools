@@ -9,7 +9,9 @@
 ;; position and its row count (`2/3  12 rows'), or its command tag when
 ;; it returns no rows (`3/3  UPDATE 3'): its table, or nothing more.
 ;; The table keys work on the table at point; point starts in the first
-;; table.
+;; table.  The header line has the rows, the time taken and when the
+;; query ran (`ran 14:32:05'); while it runs, the seconds since,
+;; counting (`running... 3s').
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   M-n/M-p  next/previous result
@@ -44,6 +46,7 @@
 (require 'transient)
 (require 'devtools-profiles)
 (require 'devtools-saved)
+(require 'devtools-header-time)
 
 (defcustom devtools-sql-result-max-rows 1000
   "Maximum number of rows shown for each result in a result buffer.
@@ -136,6 +139,9 @@ It returns nil if the query has ended.")
 :file-connection (the query file's own datasource, when the query ran
 on another one, :connection) :state :run
 :target (`session' or `pool') :source (the query buffer) :tx :elapsed
+:started (when the query was sent to devtools-server, a float time,
+  after its parameters and calls were resolved: what the history
+  records, and where :elapsed starts)
 :max-rows (the most rows of each result the run asked for)
 :timeout (the run's timeout in milliseconds, nil for none)
 :statements :shown-rows :total-rows (of the last result)
@@ -148,6 +154,12 @@ on another one, :connection) :state :run
 (defvar-local devtools-sql-result--query-expanded nil
   "Non-nil when this result buffer shows its whole query.")
 (put 'devtools-sql-result--query-expanded 'permanent-local t)
+
+(defvar-local devtools-sql-result--timer nil
+  "Timer refreshing the header line each second while the query runs, or nil.")
+;; Each run starts `org-mode' anew, which would lose the timer of the
+;; run before, still ticking.
+(put 'devtools-sql-result--timer 'permanent-local t)
 
 (defvar-local devtools-sql-result--marks nil
   "Marked cells of the result tables, as (RESULT ROW . COLUMN).
@@ -175,8 +187,16 @@ NAME is the query file's name, nil for the default file."
   (format "*SQL Result: %s/%s%s*" profile (plist-get connection :name)
           (if name (concat "/" name) "")))
 
+(defun devtools-sql-result--running-p ()
+  "Return non-nil while the query of this result buffer runs."
+  (eq (plist-get devtools-sql-result--info :state) 'running))
+
+(defun devtools-sql-result--stop-timer ()
+  "Stop refreshing the header line of this buffer each second."
+  (devtools-header-time-stop-timer 'devtools-sql-result--timer))
+
 (defun devtools-sql-result-start (connection profile rerun &optional sql name location
-                                             file-connection)
+                                             file-connection started)
   "Prepare and show the result buffer for a query on CONNECTION in PROFILE.
 RERUN is a function that runs the query again, with an optional row
 limit (see `devtools-sql-result--rerun-function'); SQL is the query, shown
@@ -185,7 +205,9 @@ name, nil for the default file; LOCATION, a plist (:file :line
 :marker), is where the query is in its file, if it came from one.
 FILE-CONNECTION is the query file's own datasource when it is not
 CONNECTION: the result buffer is that file's, and its header line
-says which datasource ran the query.  Return the buffer."
+says which datasource ran the query.  STARTED, a float time (default
+now), is when the query was sent: the header line shows it, and the
+seconds since while it runs.  Return the buffer."
   (with-current-buffer (get-buffer-create (devtools-sql-result-buffer-name
                                            (or file-connection connection) profile name))
     (unless (local-variable-p 'devtools-sql-result--query-expanded)
@@ -194,6 +216,7 @@ says which datasource ran the query.  Return the buffer."
           devtools-sql-result--cancel-function nil
           devtools-sql-result--info (append (list :connection connection :profile profile
                                                   :name name :sql sql :location location
+                                                  :started (or started (float-time))
                                                   :state 'running)
                                             (and file-connection
                                                  (list :file-connection file-connection))))
@@ -202,6 +225,10 @@ says which datasource ran the query.  Return the buffer."
       (devtools-sql-result--clear-overlays)
       (erase-buffer)
       (org-mode)
+      ;; After `org-mode', which drops the buffer's local hooks.
+      (add-hook 'kill-buffer-hook #'devtools-sql-result--stop-timer nil t)
+      (devtools-header-time-start-timer 'devtools-sql-result--timer
+                                        #'devtools-sql-result--running-p)
       (devtools-sql-result-running-mode 1)
       (devtools-sql-result--insert-query)
       (insert (propertize "Running..." 'font-lock-face 'shadow)))
@@ -250,6 +277,7 @@ After `devtools-sql-result-fetch-more', point goes back where it was."
                             (plist-put :total-rows (cdr rows))
                             (plist-put :more nil)))
         (set-buffer-modified-p nil)
+        (devtools-sql-result--stop-timer)
         (devtools-sql-result-running-mode -1)
         (devtools-sql-result-mode 1)
         (when (and more (eq state 'done))
@@ -397,11 +425,18 @@ ELAPSED is in seconds."
   "Return the text of the result buffer's header line."
   (let* ((info devtools-sql-result--info)
          (connection (plist-get info :connection))
+         (started (plist-get info :started))
+         (now (float-time))
          (on (lambda (text) (propertize text 'face 'devtools-sql-result-null)))
          (off (lambda (text) (propertize text 'face 'shadow)))
          (summary
           (pcase (plist-get info :state)
-            ('running (funcall off "running..."))
+            ;; Counting the seconds, refreshed by `devtools-sql-result--timer'.
+            ('running
+             (funcall off (concat "running..."
+                                  (when-let* ((started)
+                                              (running (devtools-header-time-running-text started now)))
+                                    (concat " " running)))))
             ('failed (propertize "failed" 'face 'error))
             (_ (let ((statements (or (plist-get info :statements) 0))
                      (current devtools-sql-result--current))
@@ -426,6 +461,10 @@ ELAPSED is in seconds."
                               (number (plist-get set :saved)))
                     (concat "  " (devtools-saved-number-text 'result (plist-get info :profile) number)))
                   (format "  %.2fs" (or (plist-get info :elapsed) 0)))))))
+         ;; When it ran, running or not, as response buffers say when
+         ;; their request was sent.
+         (ran (when started
+                (funcall off (concat "  ran " (devtools-header-time-text started now)))))
          (target
           (pcase (plist-get info :target)
             ('pool (funcall off "  pool"))
@@ -443,7 +482,7 @@ ELAPSED is in seconds."
      ;; Another datasource than the file's ran it.
      (when (plist-get info :file-connection)
        (concat " → " (plist-get connection :name)))
-     "  " summary target timeout
+     "  " summary ran target timeout
      (when (and devtools-sql-result-mode
                 (> (or (cdr devtools-sql-result--table-size) 0) 0))
        (let* ((marks (devtools-sql-result--table-marks devtools-sql-result--current))

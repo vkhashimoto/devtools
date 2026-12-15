@@ -640,6 +640,20 @@ highlighting) or hides it again, and `RET` on it goes to the query in its file:
 |  1 | acme     | 120.50 |
 ```
 
+Its header line has the environment and the datasource, how many rows the
+result has, its number (see Result numbers below), the time taken, when the
+query ran, the session or the pool, and the timeout
+(`local app  3 rows  #5  0.12s  ran 14:32:05  session`); while it runs, the
+seconds since, counting (`running... 3s  ran 14:32:05  session`), and after an
+error, `failed  ran 14:32:05`.
+
+**Ran** is when the query went to devtools-server, after its parameters and
+calls were replaced, the time the history of queries records: the time taken
+and the count start there.  `g` and `M` run it anew, so change it.  The format
+is `devtools-header-time-format` (`%T`), shared with the response buffers of
+HTTP requests; a query run before today shows its date first
+(`2026-12-10 14:32:05`).
+
 With several statements, every result follows, in order, each under a heading
 with its position and how many rows it has; one without rows (an `UPDATE`, a
 `CREATE`) has its command tag instead, and is its heading alone.  When a result

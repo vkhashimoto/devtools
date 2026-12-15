@@ -1246,17 +1246,20 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
       (with-current-buffer source
         (setq devtools-sql-connection conn)))
     (devtools-sql--refresh-connection conn profile)
-    (let ((result (devtools-sql-result-start
-                   conn profile
-                   ;; Without a LIMIT, a re-run (`g') keeps this run's.
-                   (lambda (&optional limit skip)
-                     (devtools-sql-execute conn profile query source use-session location
-                                           (or limit max-rows) skip timeout))
-                   query name location file-conn))
-          (target (if session-buffer 'session 'pool))
-          (started (float-time))
-          (run (list 'run))
-          (run-id (devtools-sql-new-run-id source)))
+    (let* (;; After its parameters and calls: the result buffer's
+           ;; header line, its history entry and the time it took all
+           ;; start here.
+           (started (float-time))
+           (result (devtools-sql-result-start
+                    conn profile
+                    ;; Without a LIMIT, a re-run (`g') keeps this run's.
+                    (lambda (&optional limit skip)
+                      (devtools-sql-execute conn profile query source use-session location
+                                            (or limit max-rows) skip timeout))
+                    query name location file-conn started))
+           (target (if session-buffer 'session 'pool))
+           (run (list 'run))
+           (run-id (devtools-sql-new-run-id source)))
       (with-current-buffer result
         (setq devtools-sql-result--info
               (thread-first devtools-sql-result--info

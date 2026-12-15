@@ -26,6 +26,7 @@
 (require 'devtools-profiles)
 (require 'devtools-http-json)
 (require 'devtools-saved)
+(require 'devtools-header-time)
 
 (declare-function js-json-mode "js")
 (declare-function devtools-sql-format-timeout "devtools-sql" (ms))
@@ -40,13 +41,6 @@
 (defcustom devtools-http-response-format-max-size (* 1024 1024)
   "Largest JSON body, in bytes, indented and highlighted; larger ones show as sent."
   :type 'natnum
-  :group 'devtools)
-
-(defcustom devtools-http-response-time-format "%T"
-  "How the header line of response buffers shows when a request was sent.
-A `format-time-string' format; for a request sent before today, the
-date comes first, as \"%F \"."
-  :type 'string
   :group 'devtools)
 
 (defface devtools-http-status-success '((t :inherit success :weight bold))
@@ -111,22 +105,6 @@ NAME is the request file's name, nil for the API's default file."
   "Return BYTES as a size: 512 B, 1.2 kB."
   (file-size-human-readable bytes 'si " " "B"))
 
-(defun devtools-http-response--running-text (started now)
-  "Return how long a request sent at STARTED has run at NOW: 3s, 2min 05s.
-Nil before a second has passed.  Both are float times."
-  (let ((seconds (floor (- now started))))
-    (cond ((< seconds 1) nil)
-          ((< seconds 60) (format "%ds" seconds))
-          (t (format "%dmin %02ds" (/ seconds 60) (% seconds 60))))))
-
-(defun devtools-http-response--sent-text (started now)
-  "Return when a request was sent, STARTED, as of NOW, both float times.
-See `devtools-http-response-time-format'."
-  (format-time-string (if (equal (format-time-string "%F" started) (format-time-string "%F" now))
-                          devtools-http-response-time-format
-                        (concat "%F " devtools-http-response-time-format))
-                      started))
-
 (defun devtools-http-response--header-line ()
   "Header line of a response buffer: environment, request and outcome."
   (let* ((info devtools-http-response--info)
@@ -143,7 +121,7 @@ See `devtools-http-response-time-format'."
             (pcase (plist-get info :state)
               ('running
                (propertize (concat "  sending…"
-                                   (when-let* ((running (devtools-http-response--running-text started now)))
+                                   (when-let* ((running (devtools-header-time-running-text started now)))
                                      (concat " " running)))
                            'face 'shadow))
               ('error (propertize "  failed" 'face 'devtools-http-status-error))
@@ -158,7 +136,7 @@ See `devtools-http-response-time-format'."
                                      'face 'shadow)))))
             (when-let* ((number (plist-get info :saved)))
               (concat "  " (devtools-saved-number-text 'response (plist-get info :profile) number)))
-            (propertize (concat "  sent " (devtools-http-response--sent-text started now)) 'face 'shadow)
+            (propertize (concat "  sent " (devtools-header-time-text started now)) 'face 'shadow)
             (when-let* ((status (plist-get info :resent)))
               (propertize (format "  resent after %d" status) 'face 'warning))
             (when-let* ((dropped (plist-get info :dropped)))
@@ -299,32 +277,17 @@ show as they came."
 
 (defun devtools-http-response--stop-timer ()
   "Stop refreshing the header line of this buffer each second."
-  (when devtools-http-response--timer
-    (cancel-timer devtools-http-response--timer)
-    (setq devtools-http-response--timer nil)))
+  (devtools-header-time-stop-timer 'devtools-http-response--timer))
 
-(defun devtools-http-response--tick (buffer timer)
-  "Refresh the header line of the response BUFFER, if shown, while it waits.
-Once BUFFER is gone or no longer waits, cancel TIMER, the one calling
-this."
-  (if (and (buffer-live-p buffer)
-           (eq (plist-get (buffer-local-value 'devtools-http-response--info buffer) :state) 'running))
-      ;; Hidden, its header line is made anew when it shows.
-      (when (get-buffer-window buffer 'visible)
-        (with-current-buffer buffer (force-mode-line-update)))
-    (cancel-timer timer)
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (when (eq devtools-http-response--timer timer)
-          (setq devtools-http-response--timer nil))))))
+(defun devtools-http-response--running-p ()
+  "Return non-nil while the request of this response buffer runs."
+  (eq (plist-get devtools-http-response--info :state) 'running))
 
 (defun devtools-http-response--start-timer ()
-  "Refresh the header line of this buffer each second while its request runs."
-  (devtools-http-response--stop-timer)
-  (let ((buffer (current-buffer))
-        (timer nil))
-    (setq timer (run-at-time 1 1 (lambda () (devtools-http-response--tick buffer timer)))
-          devtools-http-response--timer timer)))
+  "Refresh the header line of this buffer each second while its request runs.
+Return the timer."
+  (devtools-header-time-start-timer 'devtools-http-response--timer
+                                    #'devtools-http-response--running-p))
 
 (defun devtools-http-response-start (api profile request name rerun &optional location started)
   "Show REQUEST to API in PROFILE as being sent; return its response buffer.

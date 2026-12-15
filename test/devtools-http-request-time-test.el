@@ -46,19 +46,8 @@
 
 ;;; The header line
 
-(ert-deftest devtools-http-request-time-test-texts ()
-  (let ((sent devtools-http-request-time-test--sent))
-    (pcase-dolist (`(,seconds . ,text)
-                   '((0 . nil) (0.9 . nil) (1 . "1s") (3.4 . "3s") (59.9 . "59s")
-                     (60 . "1min 00s") (125 . "2min 05s") (3725 . "62min 05s")))
-      (should (equal (cons seconds (devtools-http-response--running-text sent (+ sent seconds)))
-                     (cons seconds text))))
-    (should (equal (devtools-http-response--sent-text sent (+ sent 3600)) "14:32:05"))
-    ;; Sent before today: the date first.
-    (should (equal (devtools-http-response--sent-text sent (+ sent 86400)) "2026-03-04 14:32:05"))
-    (let ((devtools-http-response-time-format "%H:%M"))
-      (should (equal (devtools-http-response--sent-text sent sent) "14:32"))
-      (should (equal (devtools-http-response--sent-text sent (+ sent (* 3 86400))) "2026-03-04 14:32")))))
+;; The texts, shared with result buffers, are tested in
+;; test/devtools-sql-result-time-test.el.
 
 (ert-deftest devtools-http-request-time-test-header-line ()
   (devtools-http-request-time-test--with-buffer

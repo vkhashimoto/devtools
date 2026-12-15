@@ -2,7 +2,7 @@
 
 ;; The `?' menu of a result buffer fades the commands that would not
 ;; work: the table ones without a table, cancelling with nothing
-;; running.  After an error, `w' copies the error message.
+;; running, going back to a query file when it ran from none.  After an error, `w' copies the error message.
 
 ;;; Code:
 
@@ -22,14 +22,14 @@
     (should-not (devtools-sql-result--no-table-p))
     (should-not (devtools-sql-result--nothing-to-copy-p))
     ;; Only cancelling, with nothing running.
-    (should (equal (devtools-menu-inapt-test--inapt-keys) '("M" "M-n" "M-p" "k")))))
+    (should (equal (devtools-menu-inapt-test--inapt-keys) '("C-c C-r" "M" "M-n" "M-p" "k")))))
 
 (ert-deftest devtools-menu-inapt-test-several-results ()
   ;; With several results, ] and [ move between them.
   (devtools-test--with-result
       (devtools-test--response (devtools-test--table '("n") '(("1")))
                                (devtools-test--table '("m") '(("2"))))
-    (should (equal (devtools-menu-inapt-test--inapt-keys) '("M" "k")))))
+    (should (equal (devtools-menu-inapt-test--inapt-keys) '("C-c C-r" "M" "k")))))
 
 (ert-deftest devtools-menu-inapt-test-more-rows ()
   ;; A result showing only its first rows: M fetches more.
@@ -46,7 +46,7 @@
             (should (devtools-sql-result--no-table-p))
             (should-not (devtools-sql-result--not-running-p))
             (should (equal (devtools-menu-inapt-test--inapt-keys)
-                           '("C" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "m" "n" "p" "w")))))
+                           '("C" "C-c C-r" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "m" "n" "p" "w")))))
       (kill-buffer buffer))))
 
 (ert-deftest devtools-menu-inapt-test-command-tag ()
@@ -54,7 +54,7 @@
       (devtools-test--response (list :totalRows 0 :command "UPDATE 3"))
     (should (devtools-sql-result--no-table-p))
     (should (equal (devtools-menu-inapt-test--inapt-keys)
-                   '("C" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "k" "m" "n" "p" "w")))))
+                   '("C" "C-c C-r" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "k" "m" "n" "p" "w")))))
 
 (ert-deftest devtools-menu-inapt-test-error ()
   (let ((buffer (save-window-excursion
@@ -70,7 +70,7 @@
              0.1)
             ;; Copying stays: it copies the error, as shown.
             (should (equal (devtools-menu-inapt-test--inapt-keys)
-                           '("C" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "k" "m" "n" "p")))
+                           '("C" "C-c C-r" "M" "M-n" "M-p" "U" "W" "b" "e" "f" "k" "m" "n" "p")))
             (devtools-sql-result-copy)
             (should (equal (car kill-ring)
                            (concat "ERROR:  column \"nope\" does not exist\n"

@@ -577,6 +577,17 @@ start, or to the top of the buffer."
      (t (user-error "This query was not run from a file")))
     (pulse-momentary-highlight-one-line (point))))
 
+(defun devtools-sql-result-switch-to-file ()
+  "Go back to the query file this result came from, point where it was.
+That is the buffer the query ran from while it is live, else its file,
+visited again if it was closed; its window is selected if it shows in
+this frame.  RET on the query goes to the query itself instead."
+  (interactive)
+  (devtools-switch-to-buffer
+   (devtools-source-buffer (plist-get devtools-sql-result--info :source)
+                           (plist-get devtools-sql-result--info :location)
+                           "This query was not run from a file")))
+
 ;;; Cells
 
 (defun devtools-sql-result--cell ()
@@ -1220,6 +1231,12 @@ After an error it copies the error message."
   (and (devtools-sql-result--no-table-p)
        (not (eq (plist-get devtools-sql-result--info :state) 'failed))))
 
+(defun devtools-sql-result--no-file-p ()
+  "Return non-nil if this result came from no query file to go back to.
+See `devtools-sql-result-switch-to-file'."
+  (not (or (buffer-live-p (plist-get devtools-sql-result--info :source))
+           (plist-get devtools-sql-result--info :location))))
+
 (defun devtools-sql-result--not-running-p ()
   "Return non-nil if this result's query is not running, so nothing to cancel."
   (not (eq (plist-get devtools-sql-result--info :state) 'running)))
@@ -1277,6 +1294,8 @@ Those that would not work now are faded and do nothing."
    ["Query"
     ("TAB" "Show or hide the query" devtools-sql-result-toggle-query)
     ("RET" "Go to the query in its file" devtools-sql-result-visit-query)
+    ("C-c C-r" "Go back to the query file" devtools-sql-result-switch-to-file
+     :inapt-if devtools-sql-result--no-file-p)
     ("g" "Run again" devtools-sql-result-rerun
      :if (lambda () devtools-sql-result-allow-rerun))
     ("M" "Fetch more rows (runs again)" devtools-sql-result-fetch-more
@@ -1316,6 +1335,7 @@ Those that would not work now are faded and do nothing."
   "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
   "t" #'devtools-sql-result-toggle-pin
+  "C-c C-r" #'devtools-sql-result-switch-to-file
   "q" #'quit-window)
 
 (define-minor-mode devtools-sql-result-mode
@@ -1337,7 +1357,8 @@ Those that would not work now are faded and do nothing."
 
 (defvar-keymap devtools-sql-result-running-mode-map
   "?" #'devtools-sql-result-dispatch
-  "k" #'devtools-sql-result-cancel)
+  "k" #'devtools-sql-result-cancel
+  "C-c C-r" #'devtools-sql-result-switch-to-file)
 
 ;; `devtools-sql-result-mode' is off until the result arrives, as its
 ;; keys need the table.

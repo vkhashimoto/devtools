@@ -69,6 +69,7 @@ date comes first, as \"%F \"."
   :request   the request as sent, see `devtools-http-evaluate-request'
   :location  where its block is in its file, nil if it came from none,
              see `devtools-http--request-location'
+  :source    the request file's buffer it was sent from, nil if none
   :rerun     function sending it again, its function calls made anew
   :resent    the status it was sent again after, its cached values dropped
   :dropped   how many cached values the response dropped, if any
@@ -454,6 +455,17 @@ when sent.  If it changed since, or is elsewhere, say so."
       (`(,start ,end) (pulse-momentary-highlight-region start end))
       (_ (pulse-momentary-highlight-one-line (point))))))
 
+(defun devtools-http-response-switch-to-file ()
+  "Go back to the request file this response came from, point where it was.
+That is the buffer the request was sent from while it is live, else its
+file, visited again if it was closed; its window is selected if it
+shows in this frame.  \\<devtools-http-response-mode-map>\\[devtools-http-response-visit-request] goes to the request itself instead."
+  (interactive)
+  (devtools-switch-to-buffer
+   (devtools-source-buffer (plist-get devtools-http-response--info :source)
+                           (plist-get devtools-http-response--info :location)
+                           "This request was not sent from a file")))
+
 ;;; The JSON value at point
 
 (defun devtools-http-response--json-body-p ()
@@ -691,6 +703,12 @@ out."
   "Return non-nil if this response's request came from no file."
   (not (plist-get devtools-http-response--info :location)))
 
+(defun devtools-http-response--no-file-p ()
+  "Return non-nil if this response came from no request file to go back to.
+See `devtools-http-response-switch-to-file'."
+  (not (or (buffer-live-p (plist-get devtools-http-response--info :source))
+           (plist-get devtools-http-response--info :location))))
+
 (defun devtools-http-response--no-rerun-p ()
   "Return non-nil if there is no request to send again."
   (not (plist-get devtools-http-response--info :rerun)))
@@ -725,6 +743,8 @@ Those that would not work now are faded and do nothing."
   [["Request"
     ("RET" "Go to the request in its file" devtools-http-response-visit-request
      :inapt-if devtools-http-response--no-location-p)
+    ("C-c C-r" "Go back to the request file" devtools-http-response-switch-to-file
+     :inapt-if devtools-http-response--no-file-p)
     ("g" "Send again" devtools-http-response-rerun
      :inapt-if devtools-http-response--no-rerun-p)
     ("k" "Cancel the running request" devtools-http-response-cancel
@@ -750,7 +770,8 @@ Those that would not work now are faded and do nothing."
   "k" #'devtools-http-response-cancel
   "w" #'devtools-http-response-copy
   "W" #'devtools-http-response-copy-all
-  "t" #'devtools-http-response-toggle-pin)
+  "t" #'devtools-http-response-toggle-pin
+  "C-c C-r" #'devtools-http-response-switch-to-file)
 
 (define-derived-mode devtools-http-response-mode special-mode "HTTP-Response"
   "The response to an HTTP request of a devtools request file.

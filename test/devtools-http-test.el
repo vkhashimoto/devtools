@@ -694,9 +694,9 @@ See `devtools-http-test--serve'; `response' is the response buffer."
 (ert-deftest devtools-http-test-response-inapt ()
   ;; Sending, from no file: nothing to copy, no file to go to.
   (devtools-http-test--response-with-buffer nil
-    (should (equal (devtools-http-test--response-inapt-keys) '("RET" "W" "h" "w")))
+    (should (equal (devtools-http-test--response-inapt-keys) '("C-c C-r" "RET" "W" "h" "w")))
     (devtools-http-test--response-show devtools-http-test--response-json)
-    (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k"))))
+    (should (equal (devtools-http-test--response-inapt-keys) '("C-c C-r" "RET" "k"))))
   (devtools-http-test--response-with-buffer '(:file "/tmp/api.http" :line 1 :text "## A\nGET /x\n#!")
     (devtools-http-test--response-show devtools-http-test--response-json)
     (should (equal (devtools-http-test--response-inapt-keys) '("k")))
@@ -708,12 +708,12 @@ See `devtools-http-test--serve'; `response' is the response buffer."
                           (append '(:body "" :size 0) devtools-http-test--response-json)))
     (devtools-http-test--response-with-buffer nil
       (devtools-http-test--response-show response)
-      (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k" "w")))
+      (should (equal (devtools-http-test--response-inapt-keys) '("C-c C-r" "RET" "k" "w")))
       (transient-mark-mode 1)
       (set-mark (point-min))
       (goto-char (line-end-position))
       (activate-mark)
-      (should (equal (devtools-http-test--response-inapt-keys) '("RET" "k")))
+      (should (equal (devtools-http-test--response-inapt-keys) '("C-c C-r" "RET" "k")))
       (deactivate-mark))))
 
 (ert-deftest devtools-http-test-response-keys ()

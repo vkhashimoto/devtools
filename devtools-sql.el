@@ -1692,6 +1692,22 @@ it.  On a read-only connection, the transaction is read-only too."
     (user-error "Buffer is not linked to a connection"))
   (pop-to-buffer (devtools-sql--start devtools-sql-connection devtools-sql-profile)))
 
+(defun devtools-sql-switch-to-result ()
+  "Go to the result buffer of this query file.
+That is the one \\<devtools-sql-query-mode-map>\\[devtools-sql-run] shows its rows in, whichever datasource ran
+the query (see `devtools-sql-execute').  Its window is selected if it
+shows in this frame, else it is shown as a run shows it.
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-switch-to-file] there comes back."
+  (interactive)
+  (unless devtools-sql-connection
+    (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
+  (devtools-switch-to-buffer
+   (or (get-buffer (devtools-sql-result-buffer-name
+                    devtools-sql-connection devtools-sql-profile devtools-sql-query-name))
+       (user-error "No result buffer for this file yet; run a query with %s"
+                   (substitute-command-keys
+                    "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]")))))
+
 ;;; Queries from Elisp
 
 (defun devtools-sql--fetch-profile ()
@@ -2131,6 +2147,7 @@ one are not listed."
   "C-c C-u" #'devtools-sql-parameters-clear
   "C-c C-t" #'devtools-sql-run-with-timeout
   "C-c C-z" #'devtools-sql-repl-for-buffer
+  "C-c C-r" #'devtools-sql-switch-to-result
   "C-c C-w" #'devtools-sql-copy-query
   "C-c C-v" #'devtools-show-value
   "C-c C-y" #'devtools-saved-insert-number

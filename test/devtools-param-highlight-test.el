@@ -274,6 +274,18 @@ select * from orders where id = :id and customer = :name;
     (should (equal (devtools-param-highlight-test--lines)
                    '("@set id = 2" "--@ name = 'acme'")))))
 
+;; C-c C-s runs one statement of a block: the block's line still lights
+;; up, though outside the statement.
+(ert-deftest devtools-param-highlight-test-sql-statement-of-a-block ()
+  (devtools-param-highlight-test--in-query-buffer
+      (concat "--# ID = 2\n--@ ids = 1\n--@ unused = 3\n\n"
+              "-- select *\n-- from orders where id = 2;\n\n"
+              "select 1;\nselect * from orders where id = :ids;\n\n--!\n")
+    (devtools-param-highlight-test--goto "where id = :ids")
+    (call-interactively #'devtools-sql-run-statement)
+    (should (equal (nth 2 (car calls)) "select * from orders where id = 1;"))
+    (should (equal (devtools-param-highlight-test--lines) '("--@ ids = 1")))))
+
 ;;; Request files
 
 (defmacro devtools-param-highlight-test--in-request-file (text &rest body)

@@ -119,8 +119,40 @@ select 1; select 2;   -- on one line, by column
 
 A `;` in a string, a `"quoted"` name, a comment or a `$$`…`$$` body doesn't
 count, so a function stays whole.  A query starting with a `--#` line is never
-split, nor a region: to run several statements at once, mark them so.  `@set`
-and `@unset` lines don't count either, and `C-c C-c` on one still binds it.
+split (but see `C-c C-s` below), nor a region: to run several statements at
+once, mark them so.  `@set` and `@unset` lines don't count either, and `C-c C-c`
+on one still binds it.
+
+**One statement of a `--#` query.**  `C-c C-s` runs only the statement at
+point, even in a query starting with a `--#` line, which `C-c C-c` runs whole:
+between its `--#` line and its `--!` line, the statements are split at their
+`;` as above.  The query's parameter lines, its `--@@ timeout` and `--@@
+datasource`, and the parameters bound in the file apply to the statement as
+they do when the whole query runs:
+
+```sql
+--# Orders of a customer
+--@ customer = 'acme'
+--@@ ds = reporting
+select * from customers where name = :customer;
+
+-- C-c C-s on this line or the next two runs only this one, on reporting
+select * from orders
+ where customer = :customer;
+--!
+```
+
+- Only the statement is highlighted, and the result buffer and the history
+  have it at its own line: `RET` there goes to it.
+- The comment lines right above the statement go with it, as above.  The
+  query's `--#` and `--!` lines, its parameter and `--@@` lines and its blank
+  lines belong to no statement: there, or on comments only, `C-c C-s` says
+  there is no statement at point.  On a parameter line it binds nothing, inside
+  a query or not: that is `C-c C-c`.
+- Outside `--#` queries, it runs the statement `C-c C-c` runs; with a region,
+  the region, as `C-c C-c` does.  `C-u C-c C-s` runs on the pool, as `C-u C-c
+  C-c`.
+- The bar still marks what `C-c C-c` runs.
 
 ## Several queries in a region
 
@@ -413,6 +445,7 @@ In a query file (`devtools-sql-query-mode`):
 |-------------|--------------------------------------------------------------|
 | `C-c C-c`   | Run the query at point (the statement between blank lines, or `--#`…`--!`, see above), or the region, on the file's session; a region with a whole `--#` block and another query runs each on its own (see [Several queries in a region](#several-queries-in-a-region)); on an `@set`/`--@`/`@unset` line (or a region of them), bind or unbind those parameters instead |
 | `C-u C-c C-c` | The same, on the connection pool                           |
+| `C-c C-s`   | Run only the statement at point, split at its `;` even in a `--#`…`--!` query (see [The query at point](#the-query-at-point)); with a region, as `C-c C-c`; never binds a parameter line; `C-u` for the pool |
 | `C-c C-e`   | Run the query at point, or the region, and export all its rows to a file (see [Exporting](#exporting-results)); `C-u` for the pool |
 | `C-c C-t`   | Run the query at point, or the region, once with a timeout you type (see Timeouts above; `0` or `none`: no limit); `C-u` for the pool |
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |

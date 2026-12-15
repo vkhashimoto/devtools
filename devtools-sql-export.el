@@ -330,6 +330,7 @@ for.  CONFIRMED non-nil means it was."
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
+    (devtools-sql-highlight-used-parameters start end)
     (let ((devtools-sql--write-confirmed confirmed))
       (devtools-sql-export--run conn devtools-sql-profile query target
                                 (current-buffer) (devtools-sql--use-session-p other)

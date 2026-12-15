@@ -41,6 +41,12 @@
 ;; A value is bound as written, its calls made at each run, so that
 ;; `last' is the newest one then.  See `devtools-sql-parameter-values'.
 ;;
+;; When a query runs from the file (C-c C-c, C-c C-t, C-c C-e), the
+;; lines that gave the values of the parameters it uses are highlighted
+;; for a moment, wherever they are: the block's own, or the one that
+;; bound a parameter, see `devtools-sql-highlight-used-parameters'.
+;; Request files do the same, see devtools-http.el.
+;;
 ;; `--@@ NAME = VALUE' lines are settings rather than parameters, kept
 ;; apart so that a setting and a parameter can share a name; they apply
 ;; from outside blocks too.  `devtools-sql-query-settings' returns
@@ -53,6 +59,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'pulse)
 (require 'devtools-calls)
 
 (declare-function devtools-sql--marked-query-at "devtools-sql" (pos))
@@ -222,6 +229,88 @@ Those of --# ... --! blocks are left out: they belong to their block."
       (cl-delete-duplicates (seq-filter (lambda (line) (< (car line) limit)) lines)
                             :key #'car :from-end t))))
 
+;;; The lines a run used
+
+;; Shared with request files, see devtools-http.el.
+
+(defface devtools-parameter-used
+  '((t :inherit pulse-highlight-start-face :extend t))
+  "Face of the parameter lines whose values a query or request used.
+They are highlighted for `devtools-parameter-used-duration' seconds
+when it runs from its file, beside the pulse of the query or request
+itself."
+  :group 'devtools)
+
+(defcustom devtools-parameter-used-duration 1.0
+  "Seconds the parameter lines a query or request used stay highlighted.
+When a query runs, or a request is sent, from its file, the lines that
+gave the values of the parameters it used, wherever they are in the
+file, are highlighted in `devtools-parameter-used'.  Nil: never."
+  :type '(choice (number :tag "Seconds") (const :tag "Never" nil))
+  :group 'devtools)
+
+(defvar-local devtools-parameters--used-overlays nil
+  "The overlays of `devtools-parameters-highlight-lines' still shown.")
+
+(defun devtools-parameters-highlight-lines (positions)
+  "Highlight the lines starting at POSITIONS for a moment.
+In `devtools-parameter-used', for `devtools-parameter-used-duration'
+seconds; those highlighted before in this buffer go first.  Unlike
+`pulse-momentary-highlight-region', which shows one region at a time,
+any number of lines at once, and the pulse of a query or request is
+left alone: these lie over it."
+  (mapc #'delete-overlay devtools-parameters--used-overlays)
+  (setq devtools-parameters--used-overlays nil)
+  (when (and positions devtools-parameter-used-duration)
+    (save-excursion
+      (dolist (position (seq-uniq positions))
+        (goto-char position)
+        (let ((overlay (make-overlay (line-beginning-position) (line-beginning-position 2))))
+          (overlay-put overlay 'face 'devtools-parameter-used)
+          ;; Over the pulse, whose priority is 1.
+          (overlay-put overlay 'priority 2)
+          (push overlay devtools-parameters--used-overlays))))
+    (let ((overlays devtools-parameters--used-overlays))
+      (run-at-time devtools-parameter-used-duration nil
+                   (lambda () (mapc #'delete-overlay overlays))))))
+
+(defun devtools-parameters--line-marker (position)
+  "Return a marker at the line starting at POSITION, kept at its start.
+A line inserted before it pushes it down, and the marker with it."
+  (copy-marker position t))
+
+(defun devtools-parameters--unbind (name alist)
+  "Return ALIST, (NAME . VALUE) pairs, without NAME's, ignoring case.
+A value that is a marker is made to point nowhere."
+  (seq-remove (lambda (cell)
+                (when (string-equal-ignore-case (car cell) name)
+                  (when (markerp (cdr cell))
+                    (set-marker (cdr cell) nil))
+                  t))
+              alist))
+
+(defun devtools-parameters--forget-lines (lines)
+  "Make the markers of LINES, (NAME . MARKER) pairs, point nowhere."
+  (dolist (cell lines)
+    (set-marker (cdr cell) nil)))
+
+(defun devtools-parameters--bound-line (name value lines line-function)
+  "Return where the line that bound NAME to VALUE starts, or nil.
+LINES is the alist (NAME . MARKER) of where the parameters were bound.
+LINE-FUNCTION, called at the start of a line, returns its (NAME VALUE)
+if it is a parameter line, else nil.  Nil unless that line still binds
+NAME to VALUE: edited, or deleted, it gave no value to this run."
+  (when-let* ((marker (cdr (assoc-string name lines t)))
+              (position (marker-position marker)))
+    (save-excursion
+      (goto-char position)
+      (forward-line 0)
+      (pcase (funcall line-function)
+        (`(,line-name ,line-value)
+         (and (string-equal-ignore-case line-name name)
+              (equal line-value value)
+              (point)))))))
+
 (defvar-local devtools-sql-parameters-bound nil
   "Parameters bound in this query file, an alist of (NAME . VALUE).
 Running an @set line on its own (\\[devtools-sql-run] on it, or on a
@@ -267,8 +356,9 @@ of (NAME . VALUE), one per name (compared ignoring case)."
 (defun devtools-sql--set-lines (start end)
   "Return the parameter lines between START and END, in order.
 That is @set and --@ NAME = VALUE lines, and @unset NAME ones.  Each
-is (NAME . VALUE), VALUE nil for @unset.  Nil if there is any other
-line there than those and blank ones."
+is (NAME VALUE POSITION), VALUE nil for @unset, POSITION where the
+line starts.  Nil if there is any other line there than those and
+blank ones."
   (save-excursion
     (goto-char start)
     (forward-line 0)
@@ -279,26 +369,37 @@ line there than those and blank ones."
         (cond ((looking-at "[ \t]*$"))
               ((and (looking-at devtools-sql--setting-line-regexp)
                     (not (equal (match-string 1) "--@@")))
-               (push (cons (match-string-no-properties 2) (match-string-no-properties 3)) lines))
+               (push (list (match-string-no-properties 2) (match-string-no-properties 3) (point))
+                     lines))
               ((looking-at devtools-sql--unset-line-regexp)
-               (push (cons (match-string-no-properties 1) nil) lines))
+               (push (list (match-string-no-properties 1) nil (point)) lines))
               (t (setq ok nil)))
         (forward-line 1))
       (and ok (nreverse lines)))))
 
+(defvar-local devtools-sql--parameters-bound-lines nil
+  "Where the parameters of `devtools-sql-parameters-bound' were bound.
+An alist of (NAME . MARKER), MARKER at the start of the line that bound
+NAME, for `devtools-sql-highlight-used-parameters'.  Kept apart from
+the values, whose alist stays (NAME . VALUE).")
+
 (defun devtools-sql-parameters-run-set (start end)
   "Bind the parameters of the @set and --@ lines between START and END.
 @unset NAME lines unbind theirs.  Do it only if those are the only
-lines there, blank ones aside, and return non-nil; else return nil."
+lines there, blank ones aside, and return non-nil; else return nil.
+Where each was bound is kept, see `devtools-sql--parameters-bound-lines'."
   (when-let* ((lines (devtools-sql--set-lines start end)))
-    (pcase-dolist (`(,name . ,value) lines)
+    (pcase-dolist (`(,name ,value ,position) lines)
       (setq devtools-sql-parameters-bound
-            (seq-remove (lambda (bound) (string-equal-ignore-case (car bound) name))
-                        devtools-sql-parameters-bound))
+            (devtools-parameters--unbind name devtools-sql-parameters-bound)
+            devtools-sql--parameters-bound-lines
+            (devtools-parameters--unbind name devtools-sql--parameters-bound-lines))
       (when value
-        (push (cons name value) devtools-sql-parameters-bound)))
+        (push (cons name value) devtools-sql-parameters-bound)
+        (push (cons name (devtools-parameters--line-marker position))
+              devtools-sql--parameters-bound-lines)))
     (force-mode-line-update)
-    (message "%s" (mapconcat (pcase-lambda (`(,name . ,value))
+    (message "%s" (mapconcat (pcase-lambda (`(,name ,value))
                                (if value (format "Bound %s = %s" name value) (format "Unbound %s" name)))
                              lines "; "))
     t))
@@ -306,7 +407,9 @@ lines there, blank ones aside, and return non-nil; else return nil."
 (defun devtools-sql-parameters-clear ()
   "Unbind every parameter bound in this query file."
   (interactive)
-  (setq devtools-sql-parameters-bound nil)
+  (devtools-parameters--forget-lines devtools-sql--parameters-bound-lines)
+  (setq devtools-sql-parameters-bound nil
+        devtools-sql--parameters-bound-lines nil)
   (force-mode-line-update)
   (message "No parameters bound"))
 
@@ -428,6 +531,61 @@ fails or an @set line is not NAME = VALUE."
       (unless (eq made values)
         (setq scan (devtools-sql--scan start end made))))
     (string-trim (plist-get scan :sql))))
+
+;;; The lines a run used
+
+(defun devtools-sql--parameter-line ()
+  "Return (NAME VALUE) of the --@ or @set line at point, or nil."
+  (let ((case-fold-search t))
+    (and (looking-at devtools-sql--setting-line-regexp)
+         (not (equal (match-string 1) "--@@"))
+         (list (match-string-no-properties 2) (match-string-no-properties 3)))))
+
+(defun devtools-sql--names-used (names values)
+  "Return NAMES and the parameters the calls of their values refer to.
+VALUES is an alist (NAME . VALUE), see `devtools-sql-query-settings':
+a {{name}} argument of a call in a value counts, see
+`devtools-sql-parameter-values', and so on in its own value.  Only
+names VALUES has, each once."
+  (let (used)
+    (cl-labels ((visit (name)
+                  (when-let* ((cell (devtools-sql--lookup name values))
+                              ((not (member-ignore-case (car cell) used))))
+                    (push (car cell) used)
+                    (when (string-search "{{(" (cdr cell))
+                      (mapc #'visit (ignore-error user-error
+                                      (devtools-sql--call-references (cdr cell))))))))
+      (mapc #'visit names))
+    (nreverse used)))
+
+(defun devtools-sql--used-parameter-lines (start end)
+  "Return where the lines giving the query between START and END its values start.
+That is, for each parameter it uses (see `devtools-sql--names-used'),
+the latest line for it in the --# ... --! block START is in, if any,
+the one that wins; else the line that bound it (see
+`devtools-sql-parameters-run-set'), if it still binds it to that
+value.  Parameters without such a line have none."
+  (let* ((values (devtools-sql-query-settings start end))
+         (block (devtools-sql--marked-query-at start))
+         (block-lines (and block (plist-get (apply #'devtools-sql--scan block) :lines))))
+    (delq nil
+          (mapcar (lambda (name)
+                    (or (car (seq-find (pcase-lambda (`(,_ ,kind ,line-name))
+                                         (and (memq kind '(parameter set))
+                                              (string-equal-ignore-case line-name name)))
+                                       (reverse block-lines)))
+                        (devtools-parameters--bound-line
+                         name (cdr (devtools-sql--lookup name devtools-sql-parameters-bound))
+                         devtools-sql--parameters-bound-lines #'devtools-sql--parameter-line)))
+                  (devtools-sql--names-used (plist-get (devtools-sql--scan start end) :used) values)))))
+
+(defun devtools-sql-highlight-used-parameters (start end)
+  "Highlight the parameter lines the query between START and END uses.
+Those that gave it its values, wherever they are in the file, see
+`devtools-sql--used-parameter-lines' and
+`devtools-parameters-highlight-lines'.  For runs from the file: one
+from a result buffer reuses the values it had."
+  (devtools-parameters-highlight-lines (devtools-sql--used-parameter-lines start end)))
 
 (provide 'devtools-sql-parameters)
 ;;; devtools-sql-parameters.el ends here

@@ -119,6 +119,12 @@ Running a #@ or @ NAME = VALUE line outside blocks on its own
 @unset, the end of the buffer or \\[devtools-http-parameters-clear].")
 (put 'devtools-http-parameters-bound 'permanent-local t)
 
+(defvar-local devtools-http--parameters-bound-lines nil
+  "Where the parameters of `devtools-http-parameters-bound' were bound.
+An alist of (NAME . MARKER), MARKER at the start of the line that bound
+NAME, for `devtools-http--highlight-used-parameters'.")
+(put 'devtools-http--parameters-bound-lines 'permanent-local t)
+
 ;;; APIs and environments
 
 (defun devtools-http--apis (&optional profile)
@@ -411,8 +417,9 @@ LINES are (KIND NAME VALUE), in the order of the file."
 (defun devtools-http--set-lines (start end)
   "Return the parameter lines between START and END, in order.
 That is #@ and @ NAME = VALUE lines, and @unset NAME ones.  Each is
-\(NAME . VALUE), VALUE nil for @unset.  Nil if there is any other line
-there than those and blank ones."
+\(NAME VALUE POSITION), VALUE nil for @unset, POSITION where the line
+starts.  Nil if there is any other line there than those and blank
+ones."
   (save-excursion
     (goto-char start)
     (forward-line 0)
@@ -423,9 +430,9 @@ there than those and blank ones."
         (let ((line (devtools-http--variable-line)))
           (cond ((looking-at "[ \t]*$"))
                 ((eq (car line) 'parameter)
-                 (push (cons (nth 1 line) (nth 2 line)) lines))
+                 (push (list (nth 1 line) (nth 2 line) (point)) lines))
                 ((looking-at devtools-http--unset-line-regexp)
-                 (push (cons (match-string-no-properties 1) nil) lines))
+                 (push (list (match-string-no-properties 1) nil (point)) lines))
                 (t (setq ok nil))))
         (forward-line 1))
       (and ok (nreverse lines)))))
@@ -433,16 +440,20 @@ there than those and blank ones."
 (defun devtools-http-parameters-run-set (start end)
   "Bind the parameters of the #@ and @ lines between START and END.
 @unset NAME lines unbind theirs.  Do it only if those are the only lines
-there, blank ones aside, and return non-nil; else return nil."
+there, blank ones aside, and return non-nil; else return nil.  Where
+each was bound is kept, see `devtools-http--parameters-bound-lines'."
   (when-let* ((lines (devtools-http--set-lines start end)))
-    (pcase-dolist (`(,name . ,value) lines)
+    (pcase-dolist (`(,name ,value ,position) lines)
       (setq devtools-http-parameters-bound
-            (seq-remove (lambda (bound) (string-equal-ignore-case (car bound) name))
-                        devtools-http-parameters-bound))
+            (devtools-parameters--unbind name devtools-http-parameters-bound)
+            devtools-http--parameters-bound-lines
+            (devtools-parameters--unbind name devtools-http--parameters-bound-lines))
       (when value
-        (push (cons name value) devtools-http-parameters-bound)))
+        (push (cons name value) devtools-http-parameters-bound)
+        (push (cons name (devtools-parameters--line-marker position))
+              devtools-http--parameters-bound-lines)))
     (force-mode-line-update)
-    (message "%s" (mapconcat (pcase-lambda (`(,name . ,value))
+    (message "%s" (mapconcat (pcase-lambda (`(,name ,value))
                                (if value (format "Bound %s = %s" name value) (format "Unbound %s" name)))
                              lines "; "))
     t))
@@ -450,7 +461,9 @@ there, blank ones aside, and return non-nil; else return nil."
 (defun devtools-http-parameters-clear ()
   "Unbind every parameter bound in this request file."
   (interactive)
-  (setq devtools-http-parameters-bound nil)
+  (devtools-parameters--forget-lines devtools-http--parameters-bound-lines)
+  (setq devtools-http-parameters-bound nil
+        devtools-http--parameters-bound-lines nil)
   (force-mode-line-update)
   (message "No parameters bound"))
 
@@ -463,6 +476,7 @@ there, blank ones aside, and return non-nil; else return nil."
   "Read the request of the block from START, its ## line, to END, its #!.
 Return a plist:
   :lines    its parameter and setting lines, (KIND NAME VALUE)
+  :positions  where each of :lines starts, in the same order
   :method   the method, GET if the request line has none
   :url      the URL as written
   :headers  the headers, (NAME . VALUE)
@@ -478,14 +492,16 @@ headers is not NAME: VALUE."
     (let ((case-fold-search nil)
           (limit (save-excursion (goto-char end) (line-beginning-position)))
           (state 'preamble)
-          lines method url headers body-start)
+          lines positions method url headers body-start)
       (while (and (< (point) limit) (not body-start))
         (let ((text (buffer-substring-no-properties (point) (line-end-position))))
           (pcase state
             ('preamble
              (cond
               ((string-match-p "\\`[ \t]*\\'" text))
-              ((devtools-http--variable-line) (push (devtools-http--variable-line) lines))
+              ((devtools-http--variable-line)
+               (push (devtools-http--variable-line) lines)
+               (push (point) positions))
               ((let ((case-fold-search t)) (looking-at devtools-http--unset-line-regexp))
                (user-error "@unset works outside blocks only, run on its own: %s" (string-trim text)))
               ((string-match-p "\\`[ \t]*#" text))
@@ -511,7 +527,7 @@ headers is not NAME: VALUE."
       (let ((body (and body-start
                        (< body-start limit)
                        (string-trim-right (buffer-substring-no-properties body-start limit)))))
-        (list :lines (nreverse lines) :method method :url url :headers (nreverse headers)
+        (list :lines (nreverse lines) :positions (nreverse positions) :method method :url url :headers (nreverse headers)
               :body (and body (not (string-empty-p body)) body))))))
 
 (defun devtools-http--default-timeout (api profile)
@@ -569,16 +585,32 @@ PROFILE/API."
                                                 'utf-8)
                           t))))))
 
+(defvar devtools-http--parameters-used nil
+  "Nil, or a list of one element, the parameters the request being made used.
+That is their names, newest first, each maybe more than once: those
+of its {{name}} references, in calls too, and those its functions
+read with `devtools-http-parameter', cached values included.
+`devtools-http--send-block' binds it, to highlight their lines.")
+
+(defun devtools-http--note-used (name)
+  "Note that the request being made used the parameter NAME.
+See `devtools-http--parameters-used'."
+  (when devtools-http--parameters-used
+    (push (format "%s" name) (car devtools-http--parameters-used))))
+
 (defun devtools-http--expand (text values)
   "Return TEXT with its {{name}} references replaced by their values.
 VALUES is an alist of (NAME . VALUE), names compared ignoring case.  A
 reference without a value is left as written, as {{$guid}} is, and
-its name noted in `devtools-calls-missing'."
+its name noted in `devtools-calls-missing'.  Those with one are noted
+used, see `devtools-http--note-used'."
   (replace-regexp-in-string
    devtools-http--reference-regexp
    (lambda (reference)
      (if-let* ((cell (assoc-string (match-string 1 reference) values t)))
-         (cdr cell)
+         (progn
+           (devtools-http--note-used (car cell))
+           (cdr cell))
        (push (match-string 1 reference) devtools-calls-missing)
        reference))
    text t t))
@@ -610,6 +642,12 @@ names where TEXT is written, for errors."
              (start (or bare (match-beginning 0))))
         (push (devtools-http--expand (substring text pos start) values) parts)
         (pcase-let ((`(,call . ,end) (devtools-calls-read text (or bare (+ start 2)) values where)))
+          (when devtools-http--parameters-used
+            ;; Its {{name}} arguments, read again without values: all
+            ;; of them are then missing.
+            (let ((devtools-calls-missing nil))
+              (devtools-calls-read text (or bare (+ start 2)) nil where)
+              (mapc #'devtools-http--note-used devtools-calls-missing)))
           (if bare
               (setq parts (cons (devtools-calls-print call) parts)
                     pos end)
@@ -851,6 +889,7 @@ parameters it read so are unchanged.  Nil outside a request."
   (when devtools-http--state
     (let ((value (devtools-http--parameter-value name)))
       (devtools-http--note-read 'parameter name value)
+      (devtools-http--note-used name)
       value)))
 
 (defun devtools-http-setting (name)
@@ -1120,7 +1159,11 @@ The values being computed then depend on it, and on what it read."
       (dolist (used entries)
         (cl-pushnew used (devtools-http--recording-entries recording) :test #'eq))
       (dolist (read (plist-get entry :reads))
-        (cl-pushnew read (devtools-http--recording-reads recording) :test #'equal)))))
+        (cl-pushnew read (devtools-http--recording-reads recording) :test #'equal)))
+    ;; The parameters it read count as used, though not read this time.
+    (pcase-dolist (`(,kind ,name) (plist-get entry :reads))
+      (when (eq kind 'parameter)
+        (devtools-http--note-used name)))))
 
 (defun devtools-http--caller-arguments (function)
   "Return the arguments of the innermost call of FUNCTION under way, or nil."
@@ -1519,15 +1562,47 @@ That is a plist (:file :line :marker :text), :line and :marker at its
           :marker (copy-marker start t)
           :text (buffer-substring-no-properties start end))))
 
+(defun devtools-http--parameter-line ()
+  "Return (NAME VALUE) of the #@ or @ line at point, or nil."
+  (pcase (devtools-http--variable-line)
+    (`(parameter ,name ,value) (list name value))))
+
+(defun devtools-http--used-parameter-lines (start end names)
+  "Return where the lines giving the parameters NAMES their values start.
+NAMES are parameters the request of the block from START to END used.
+For each, the latest #@ or @ line for it in the block, the one that
+wins; else the line that bound it (see
+`devtools-http-parameters-run-set'), if it still binds it to that
+value.  Parameters without such a line have none."
+  (let* ((block (devtools-http--parse-block start end))
+         (lines (reverse (cl-mapcar #'cons (plist-get block :positions) (plist-get block :lines)))))
+    (delq nil
+          (mapcar (lambda (name)
+                    (or (car (seq-find (pcase-lambda (`(,_ ,kind ,line-name))
+                                         (and (eq kind 'parameter)
+                                              (string-equal-ignore-case line-name name)))
+                                       lines))
+                        (devtools-parameters--bound-line
+                         name (cdr (assoc-string name devtools-http-parameters-bound t))
+                         devtools-http--parameters-bound-lines #'devtools-http--parameter-line)))
+                  (seq-uniq names #'string-equal-ignore-case)))))
+
 (defun devtools-http--send-block (start end &optional timeout)
   "Send the request of the block from START to END.
-TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
-  (let ((template (devtools-http-request-template start end)))
+TIMEOUT, in milliseconds, replaces the one that applies; 0 means none.
+The block pulses, and the parameter lines whose values it used are
+highlighted, wherever they are, see `devtools-http--used-parameter-lines'."
+  (let* ((devtools-http--parameters-used (list nil))
+         (buffer (current-buffer))
+         (template (devtools-http-request-template start end)))
     (when timeout
       (setq template (plist-put template :typed-timeout timeout)))
-    (prog1 (devtools-http-execute devtools-http-api devtools-http-profile template (current-buffer)
+    (prog1 (devtools-http-execute devtools-http-api devtools-http-profile template buffer
                                   (devtools-http--request-location start end))
-      (pulse-momentary-highlight-region start end))))
+      (with-current-buffer buffer
+        (pulse-momentary-highlight-region start end)
+        (devtools-parameters-highlight-lines
+         (devtools-http--used-parameter-lines start end (car devtools-http--parameters-used)))))))
 
 (defun devtools-http--check-linked ()
   "Signal a `user-error' unless the current buffer is a request file."
@@ -1538,7 +1613,9 @@ TIMEOUT, in milliseconds, replaces the one that applies; 0 means none."
   "Send the request of the ## ... #! block at point and show the response.
 Parameters are replaced first and function calls made, see
 `devtools-http-request-template'; if a parameter has no value, or a
-call fails, nothing is sent.  Outside blocks, on a parameter line
+call fails, nothing is sent.  The block pulses, and the lines that gave
+its parameters their values are highlighted, see
+`devtools-http--used-parameter-lines'.  Outside blocks, on a parameter line
 \(#@ or @ NAME = VALUE, or @unset NAME), or with a region holding only
 such lines, it binds (or unbinds) those parameters for this file
 instead, see `devtools-http-parameters-bound'.  There is no request

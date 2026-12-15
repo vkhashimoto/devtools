@@ -152,6 +152,12 @@ descriptions too; `C-c d o` goes back to the file shown before.  See
   Unlike REST Client, `@id = 42` at the top of the file is not used until you run it.
 - A block's own lines win over what is bound; a parameter without a value stops
   the request, naming it.  `{{$guid}}` and other non-names are sent as written.
+- When a request is sent from the file (`C-c C-c`, `C-c C-t`), the lines that gave
+  the values of the parameters it used are highlighted for a moment, wherever they
+  are, as in [query files](postgres.md#parameters): those in its URL, headers,
+  body and settings, as arguments of calls, and those its functions read with
+  `devtools-http-parameter`.  Sending again from the response buffer or the
+  history highlights nothing.
 
 ## Settings
 

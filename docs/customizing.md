@@ -13,6 +13,10 @@
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
 - `devtools-block-indicator`: where the bar beside the query, or the request,
   at point is drawn (`margin`, `fringe` or nil).
+- `devtools-parameter-used-duration`: how long the parameter lines a query or
+  request used stay highlighted when it runs from its file (1 second; nil:
+  never), in the face `devtools-parameter-used` (the pulse's colour), see
+  [Parameters](postgres.md#parameters).
 - Faces `devtools-profile` / `devtools-production` / `devtools-sql-result-*` /
   `devtools-block` / `devtools-block-production` / `devtools-block-invalid` /
   `devtools-block-transaction` / `devtools-block-transaction-failed` (the bar

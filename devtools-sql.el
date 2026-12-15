@@ -1543,7 +1543,9 @@ see `devtools-sql--query-bounds-at'.  It runs on the buffer's session, or
 on the pool with a prefix argument OTHER;
 `devtools-sql-query-files-use-session' swaps the two.  Parameters are
 replaced first, see `devtools-sql-resolve-query'; if one has no value,
-nothing runs.  It stops after the timeout that applies, see
+nothing runs.  The query pulses, and the lines that gave its parameters
+their values are highlighted, see `devtools-sql-highlight-used-parameters'.
+It stops after the timeout that applies, see
 `devtools-sql-query-timeout', or after TIMEOUT if given, in
 milliseconds, 0 meaning no limit.  A --@@ datasource line runs it on
 another datasource, on its pool, see `devtools-sql-query-connection'.
@@ -1574,6 +1576,7 @@ resolved already, if given."
     (when (string-empty-p query)
       (user-error "No query at point"))
     (pulse-momentary-highlight-region start end)
+    (devtools-sql-highlight-used-parameters start end)
     (devtools-sql-execute (devtools-sql-query-connection start end) devtools-sql-profile query
                           (current-buffer) (devtools-sql--use-session-p other)
                           (devtools-sql--query-location start end query)

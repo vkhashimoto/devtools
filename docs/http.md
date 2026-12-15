@@ -265,8 +265,9 @@ counting (`sending… 3s  sent 14:32:05`).  Redirects are followed; bodies over
 **Sent** is when the request went to devtools-server, after its function calls,
 the time the history of requests records: the time taken and the count start
 there.  A resend after invalidation, or `g`, sends it anew, so changes it.  The
-format is `devtools-http-response-time-format` (`%T`); a request sent before
-today shows its date first (`2026-12-10 14:32:05`).
+format is `devtools-header-time-format` (`%T`), which result buffers share (see
+[The result buffer](postgres.md#the-result-buffer)); a request sent before today
+shows its date first (`2026-12-10 14:32:05`).
 
 In a response buffer (`devtools-http-response-mode`):
 

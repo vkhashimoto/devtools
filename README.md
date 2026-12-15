@@ -18,7 +18,9 @@ files.
   and reload them.
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
-  result buffer to move around, mark, copy and export.  Parameters, timeouts,
+  result buffer to move around, mark, copy and export; on a region of several
+  `--#` blocks, it runs each on its own, one after the other.  Each result shows
+  its statement, the tables it uses and its conditions.  Parameters, timeouts,
   queries on another datasource of the environment, cancelling, completion of
   tables and columns, describing a table, finding files and queries by their
   descriptions, and queries from Elisp.  See [Postgres](docs/postgres.md).

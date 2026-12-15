@@ -301,16 +301,23 @@
       (with-current-buffer result
         (should (eq (plist-get devtools-sql-result--info :state) 'done))
         (should (equal (devtools-test--body)
+                       ;; Each statement above its result, with its
+                       ;; tables and conditions.
                        (concat "1/3  1 row  #0\n"
+                               "▸ select count(*) from orders;\n"
+                               "  tables: orders\n"
                                "| count |\n"
                                "|-------|\n"
                                "|     3 |\n"
                                "\n"
                                "2/3  0 rows  #1\n"
+                               "▸ select 'x' as a where false;\n"
+                               "  conditions: where false\n"
                                "| a |\n"
                                "|---|\n"
                                "\n"
                                "3/3  1 row  #2\n"
+                               "▸ select 3 as n;\n"
                                "| n |\n"
                                "|---|\n"
                                "| 3 |\n")))

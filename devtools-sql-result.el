@@ -7,11 +7,21 @@
 ;; mark and copy cells.  A query of several statements shows every
 ;; statement's result in turn, each under a heading line with its
 ;; position and its row count (`2/3  12 rows'), or its command tag when
-;; it returns no rows (`3/3  UPDATE 3'): its table, or nothing more.
-;; The table keys work on the table at point; point starts in the first
-;; table.  The header line has the rows, the time taken and when the
-;; query ran (`ran 14:32:05'); while it runs, the seconds since,
-;; counting (`running... 3s').
+;; it returns no rows (`3/3  UPDATE 3'), then the statement that gave
+;; it: its table, or nothing more.  A region of several queries (see
+;; `devtools-sql-run') shows each query's results under that query, one
+;; after the other, as it runs them.  The table keys work on the table
+;; at point; point starts in the first table.
+;;
+;; Under each query, a line lists the tables it uses and another its
+;; conditions (WHERE, HAVING, the ON of joins), see devtools-sql-parse.el;
+;; `devtools-sql-result-show-queries', `-show-tables' and
+;; `-show-conditions' turn them off, and v q, v t and v c in the buffer.
+;;
+;; The header line has the rows, the time taken and when the query
+;; ran (`ran 14:32:05'); while it runs, the seconds since, counting
+;; (`running... 3s').  For a run of several queries, those of the one
+;; at point.
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   M-n/M-p  next/previous result
@@ -21,7 +31,10 @@
 ;;        error, the error)
 ;;   W    copy the row           N    copy NULL as nothing / NULL
 ;;   H    copy column names too  D    choose the delimiter
-;;   TAB  show or hide the whole query  RET  on the query: go to its file
+;;   TAB  show or hide the whole query (the one at point, or above)
+;;   RET  on a query: go to it in its file
+;;   v q, v t, v c  show or hide the queries above results, their
+;;        tables, their conditions
 ;;   g    run the query again (see `devtools-sql-result-allow-rerun')
 ;;   t    pin the result, kept until deleted (devtools-saved.el)
 ;;   M    fetch more rows: run the query again with a larger row limit
@@ -47,6 +60,7 @@
 (require 'devtools-profiles)
 (require 'devtools-saved)
 (require 'devtools-header-time)
+(require 'devtools-sql-parse)
 
 (defcustom devtools-sql-result-max-rows 1000
   "Maximum number of rows shown for each result in a result buffer.
@@ -59,6 +73,38 @@
 Otherwise they show its first line; \\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-query] shows or hides the rest."
   :type 'boolean
   :group 'devtools)
+
+(defcustom devtools-sql-result-show-queries t
+  "Non-nil means each result of several shows the statement that gave it.
+In a run of several statements, under each result's heading; the query
+at the top of the buffer is the whole run.  The queries of a region of
+several queries (see `devtools-sql-run') always show, as the headings
+of their results.
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-show-queries] switches it in a result buffer."
+  :type 'boolean
+  :group 'devtools)
+(put 'devtools-sql-result-show-queries 'permanent-local t)
+
+(defcustom devtools-sql-result-show-tables t
+  "Non-nil means a line under each query lists the tables it uses.
+That is the tables after FROM, JOIN, UPDATE, INSERT INTO, DELETE FROM,
+MERGE, as `devtools-sql-parse-tables' finds them: a schema stays, an
+alias goes.  It shows under the query of each result, the statement of
+a result of several when `devtools-sql-result-show-queries' is on.
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-show-tables] switches it in a result buffer."
+  :type 'boolean
+  :group 'devtools)
+(put 'devtools-sql-result-show-tables 'permanent-local t)
+
+(defcustom devtools-sql-result-show-conditions t
+  "Non-nil means a line under each query shows its conditions.
+That is its WHERE and HAVING clauses and the ON conditions of its joins,
+as `devtools-sql-parse-conditions' finds them, on one line.  It shows
+where the line of `devtools-sql-result-show-tables' does.
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-show-conditions] switches it in a result buffer."
+  :type 'boolean
+  :group 'devtools)
+(put 'devtools-sql-result-show-conditions 'permanent-local t)
 
 (defcustom devtools-sql-result-allow-rerun 'reads
   "Which queries \\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] in a result buffer runs again.
@@ -148,11 +194,23 @@ on another one, :connection) :state :run
 :results (every statement's result set, a list, as the server sent them,
   with :saved, its number among the result sets kept, see devtools-saved.el)
 :result (the last result set with rows, one of :results)
-:more (for a run of `devtools-sql-result-fetch-more': where point was).")
+:error (the server's error plist, once the run failed)
+:parts (the statements of a query of several, each a plist (:sql
+  :location), shown above their results when as many as the results)
+:more (for a run of `devtools-sql-result-fetch-more': where point was).
+
+A run of several queries (see `devtools-sql-run') has :units instead,
+a list of plists, one per query, in order, with the keys above that
+describe one run (:sql :location :connection :file-connection :target
+:tx :started :elapsed :max-rows :timeout :error :parts), :results (its result
+sets, each with :unit, the query's number from 1, and :statement, its
+own) and :state (`waiting', `running', `done', `failed' or `skipped',
+not run because an earlier one failed); then :results is every query's
+result sets, in order, and :connection the query file's own datasource.")
 (put 'devtools-sql-result--info 'permanent-local t)
 
 (defvar-local devtools-sql-result--query-expanded nil
-  "Non-nil when this result buffer shows its whole query.")
+  "Non-nil when this result buffer shows its whole query, the one on top.")
 (put 'devtools-sql-result--query-expanded 'permanent-local t)
 
 (defvar-local devtools-sql-result--timer nil
@@ -160,6 +218,24 @@ on another one, :connection) :state :run
 ;; Each run starts `org-mode' anew, which would lose the timer of the
 ;; run before, still ticking.
 (put 'devtools-sql-result--timer 'permanent-local t)
+
+(defvar-local devtools-sql-result--toggled nil
+  "Keys of the queries above results shown the other way than at first.
+Those of the statements of a run of several, and of the queries of a
+run of several queries, see `devtools-sql-result--insert-heading'.
+Each run starts afresh.")
+(put 'devtools-sql-result--toggled 'permanent-local t)
+
+(defvar-local devtools-sql-result--tables nil
+  "The text of each result's table already aligned, by result set.
+Aligning a large table takes a while: showing the buffer again, to
+show or hide a query, reuses it.")
+(put 'devtools-sql-result--tables 'permanent-local t)
+
+(defvar-local devtools-sql-result--parsed nil
+  "The tables and conditions of each query shown, by its text.
+Each is (TABLES . CONDITIONS), see `devtools-sql-result--parse'.")
+(put 'devtools-sql-result--parsed 'permanent-local t)
 
 (defvar-local devtools-sql-result--marks nil
   "Marked cells of the result tables, as (RESULT ROW . COLUMN).
@@ -174,6 +250,10 @@ skipping rule lines; the header is row 1.")
   "Number of the result the table keys and the header line are about.
 That is the result at point, or the first one with a table when point
 is on the query; see `devtools-sql-result--track-point'.")
+
+(defvar-local devtools-sql-result--current-unit nil
+  "Number of the query, of a run of several, the header line is about.
+That is the query at point, see `devtools-sql-result--track-point'.")
 
 (defvar-local devtools-sql-result--table-size nil
   "Size of the table of `devtools-sql-result--current', as (ROWS . COLUMNS).
@@ -195,6 +275,37 @@ NAME is the query file's name, nil for the default file."
   "Stop refreshing the header line of this buffer each second."
   (devtools-header-time-stop-timer 'devtools-sql-result--timer))
 
+(defun devtools-sql-result--prepare (buffer rerun info)
+  "Make BUFFER show the run INFO describes, as it starts; return BUFFER.
+RERUN runs it again, see `devtools-sql-result--rerun-function'; INFO
+becomes `devtools-sql-result--info'.  The buffer is shown."
+  (with-current-buffer buffer
+    (unless (local-variable-p 'devtools-sql-result--query-expanded)
+      (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
+    (setq devtools-sql-result--rerun-function rerun
+          devtools-sql-result--cancel-function nil
+          devtools-sql-result--info info
+          devtools-sql-result--toggled nil
+          devtools-sql-result--tables (make-hash-table :test #'eq :weakness 'key)
+          devtools-sql-result--parsed (make-hash-table :test #'equal))
+    (let ((inhibit-read-only t))
+      (devtools-sql-result-mode -1)
+      (devtools-sql-result--clear-overlays)
+      (erase-buffer)
+      (org-mode)
+      ;; After `org-mode', which drops the buffer's local hooks.
+      (add-hook 'kill-buffer-hook #'devtools-sql-result--stop-timer nil t)
+      (devtools-header-time-start-timer 'devtools-sql-result--timer
+                                        #'devtools-sql-result--running-p)
+      (devtools-sql-result-running-mode 1)
+      (devtools-sql-result--insert-contents))
+    (setq header-line-format '(:eval (devtools-sql-result--header-line))
+          truncate-lines t)
+    (set-buffer-modified-p nil)
+    (read-only-mode 1)
+    (display-buffer (current-buffer))
+    (current-buffer)))
+
 (defun devtools-sql-result-start (connection profile rerun &optional sql name location
                                              file-connection started)
   "Prepare and show the result buffer for a query on CONNECTION in PROFILE.
@@ -208,36 +319,104 @@ CONNECTION: the result buffer is that file's, and its header line
 says which datasource ran the query.  STARTED, a float time (default
 now), is when the query was sent: the header line shows it, and the
 seconds since while it runs.  Return the buffer."
-  (with-current-buffer (get-buffer-create (devtools-sql-result-buffer-name
-                                           (or file-connection connection) profile name))
-    (unless (local-variable-p 'devtools-sql-result--query-expanded)
-      (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
-    (setq devtools-sql-result--rerun-function rerun
-          devtools-sql-result--cancel-function nil
-          devtools-sql-result--info (append (list :connection connection :profile profile
-                                                  :name name :sql sql :location location
-                                                  :started (or started (float-time))
-                                                  :state 'running)
-                                            (and file-connection
-                                                 (list :file-connection file-connection))))
-    (let ((inhibit-read-only t))
-      (devtools-sql-result-mode -1)
-      (devtools-sql-result--clear-overlays)
-      (erase-buffer)
-      (org-mode)
-      ;; After `org-mode', which drops the buffer's local hooks.
-      (add-hook 'kill-buffer-hook #'devtools-sql-result--stop-timer nil t)
-      (devtools-header-time-start-timer 'devtools-sql-result--timer
-                                        #'devtools-sql-result--running-p)
-      (devtools-sql-result-running-mode 1)
-      (devtools-sql-result--insert-query)
-      (insert (propertize "Running..." 'font-lock-face 'shadow)))
-    (setq header-line-format '(:eval (devtools-sql-result--header-line))
-          truncate-lines t)
-    (set-buffer-modified-p nil)
-    (read-only-mode 1)
-    (display-buffer (current-buffer))
-    (current-buffer)))
+  (devtools-sql-result--prepare
+   (get-buffer-create (devtools-sql-result-buffer-name (or file-connection connection) profile name))
+   rerun
+   (append (list :connection connection :profile profile
+                 :name name :sql sql :location location
+                 :started (or started (float-time))
+                 :state 'running)
+           (and file-connection
+                (list :file-connection file-connection)))))
+
+(defun devtools-sql-result-start-queries (connection profile rerun units &optional name source)
+  "Prepare and show the result buffer of a run of several queries.
+CONNECTION is the query file's datasource, PROFILE its environment and
+NAME its name, nil for the default file; SOURCE is the file's buffer.
+UNITS are the queries, as `devtools-sql-result--info' describes them
+under :units, shown one after the other, waiting their turn.  RERUN
+runs them again, see `devtools-sql-result--rerun-function'.  Return
+the buffer."
+  (devtools-sql-result--prepare
+   (get-buffer-create (devtools-sql-result-buffer-name connection profile name))
+   rerun
+   (list :connection connection :profile profile :name name :source source
+         :units units :results nil :statements 0 :state 'running)))
+
+(defun devtools-sql-result--gather-units ()
+  "Bring the buffer's results up to date with those of its queries of several."
+  (let* ((info devtools-sql-result--info)
+         (units (plist-get info :units))
+         (results (apply #'append (mapcar (lambda (unit) (plist-get unit :results)) units))))
+    (setq devtools-sql-result--info
+          (thread-first info
+                        (plist-put :results results)
+                        (plist-put :statements (length results))
+                        (plist-put :result (seq-find (lambda (set) (plist-get set :columns))
+                                                     (reverse results)))
+                        (plist-put :elapsed (apply #'+ (mapcar (lambda (unit)
+                                                                 (or (plist-get unit :elapsed) 0))
+                                                               units)))))))
+
+(defun devtools-sql-result-update-queries (buffer)
+  "Show BUFFER's run of several queries again, as it goes on.
+Point stays where it is; once the first table shows, it goes to its
+first row, as after a run of one query."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (devtools-sql-result--gather-units)
+      (devtools-sql-result--redraw)
+      (unless (or (plist-get devtools-sql-result--info :placed)
+                  (plist-get devtools-sql-result--info :more))
+        (when (save-excursion (devtools-sql-result--goto-first-table))
+          (devtools-sql-result--place-point)
+          (setq devtools-sql-result--info (plist-put devtools-sql-result--info :placed t)))))))
+
+(defun devtools-sql-result-restart-queries (buffer run)
+  "Make BUFFER's run of several queries run again, as RUN, a token.
+Its queries stay as they are; the one that runs again shows as running."
+  (with-current-buffer buffer
+    (setq devtools-sql-result--info
+          (thread-first devtools-sql-result--info
+                        (plist-put :run run)
+                        (plist-put :stopped nil)
+                        (plist-put :state 'running)))
+    (devtools-header-time-start-timer 'devtools-sql-result--timer
+                                      #'devtools-sql-result--running-p)
+    (devtools-sql-result-mode -1)
+    (devtools-sql-result-running-mode 1)))
+
+(defun devtools-sql-result-end-queries (buffer state)
+  "Show BUFFER's run of several queries as ended, in STATE.
+STATE is `done', or `failed' when one of them failed.  The keys on the
+results work from now on.  Point goes to the first row of the first
+table, unless it went there already; after
+`devtools-sql-result-fetch-more', back where it was."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let* ((info devtools-sql-result--info)
+             (more (plist-get info :more))
+             (unit (and more (nth (1- (or (plist-get more :unit) 1)) (plist-get info :units)))))
+        (devtools-sql-result--gather-units)
+        (setq devtools-sql-result--info
+              (thread-first devtools-sql-result--info
+                            (plist-put :state state)
+                            (plist-put :more nil)))
+        (devtools-sql-result--stop-timer)
+        (devtools-sql-result-running-mode -1)
+        (if (and (plist-get info :placed) (not more))
+            (progn
+              (devtools-sql-result-mode 1)
+              (devtools-sql-result--redraw))
+          (let ((inhibit-read-only t))
+            (devtools-sql-result--clear-overlays)
+            (erase-buffer)
+            (devtools-sql-result--insert-contents)
+            (devtools-sql-result--place-point more)
+            (set-buffer-modified-p nil))
+          (devtools-sql-result-mode 1))
+        (when (and more (eq (plist-get unit :state) 'done))
+          (devtools-sql-result--report-more (plist-get more :marks) (plist-get more :limit) unit))))))
 
 (defun devtools-sql-result--cell-text (value)
   "Return VALUE made safe for an Org table cell; nil (NULL) is [NULL]."
@@ -245,30 +424,22 @@ seconds since while it runs.  Return the buffer."
       (string-replace "|" "¦" (string-replace "\n" "↵" value))
     "[NULL]"))
 
-(defun devtools-sql-result--render (buffer state elapsed insert)
-  "Erase BUFFER and call INSERT there to show a finished query.
-STATE is `done' or `failed'; ELAPSED is in seconds.  INSERT returns
-the result's (SHOWN-ROWS . TOTAL-ROWS), or nil when it is no table.
-After `devtools-sql-result-fetch-more', point goes back where it was."
+(defun devtools-sql-result--last-rows (results)
+  "Return the (SHOWN-ROWS . TOTAL-ROWS) of the last of RESULTS, nil if no table."
+  (when-let* ((set (car (last results)))
+              ((plist-get set :columns)))
+    (cons (length (plist-get set :rows)) (plist-get set :totalRows))))
+
+(defun devtools-sql-result--render (buffer state elapsed)
+  "Show in BUFFER the run of `devtools-sql-result--info' finished, in STATE.
+STATE is `done' or `failed'; ELAPSED is in seconds.  Point goes to the
+first row of the first table, or after `devtools-sql-result-fetch-more',
+back where it was."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((inhibit-read-only t)
             (more (plist-get devtools-sql-result--info :more))
-            rows)
-        (devtools-sql-result--clear-overlays)
-        (erase-buffer)
-        (devtools-sql-result--insert-query)
-        (setq rows (funcall insert))
-        (if more
-            (devtools-sql-result--goto-place (plist-get more :place))
-          (devtools-sql-result--goto-first-row))
-        (dolist (window (get-buffer-window-list nil nil t))
-          (set-window-point window (point))
-          (when more
-            ;; Keeps point on the same screen line as before.
-            (set-window-start window (save-excursion
-                                       (forward-line (- (plist-get more :line)))
-                                       (point)))))
+            (rows (devtools-sql-result--last-rows (plist-get devtools-sql-result--info :results))))
         (setq devtools-sql-result--info
               (thread-first devtools-sql-result--info
                             (plist-put :state state)
@@ -276,52 +447,89 @@ After `devtools-sql-result-fetch-more', point goes back where it was."
                             (plist-put :shown-rows (car rows))
                             (plist-put :total-rows (cdr rows))
                             (plist-put :more nil)))
+        (devtools-sql-result--clear-overlays)
+        (erase-buffer)
+        (devtools-sql-result--insert-contents)
+        (devtools-sql-result--place-point more)
         (set-buffer-modified-p nil)
         (devtools-sql-result--stop-timer)
         (devtools-sql-result-running-mode -1)
         (devtools-sql-result-mode 1)
         (when (and more (eq state 'done))
-          (devtools-sql-result--report-more (plist-get more :marks)))))))
+          (devtools-sql-result--report-more (plist-get more :marks)
+                                            (plist-get more :limit)))))))
+
+(defun devtools-sql-result--place-point (&optional more)
+  "Put point where the results start: the first row of the first table.
+With MORE, from `devtools-sql-result-fetch-more', back where it was
+instead, on the same screen line.  So in every window showing the
+buffer."
+  (if more
+      (devtools-sql-result--goto-place (plist-get more :place))
+    (devtools-sql-result--goto-first-row))
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-point window (point))
+    (when more
+      (set-window-start window (save-excursion
+                                 (forward-line (- (plist-get more :line)))
+                                 (point))))))
 
 (defun devtools-sql-result--insert-table (set)
   "Insert the result SET as an aligned Org table.
-Return its (SHOWN-ROWS . TOTAL-ROWS)."
-  (let ((header (mapcar (lambda (column)
-                          (devtools-sql-result--cell-text (plist-get column :name)))
-                        (plist-get set :columns)))
-        (rows (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
-                      (plist-get set :rows))))
-    (let ((start (point))
-          (end (progn (insert (orgtbl-to-orgtbl (append (list header 'hline) rows) nil) "\n")
-                      (point-marker))))
-      (goto-char start)
-      (org-table-align)
-      (while (re-search-forward "\\[NULL\\]" end t)
-        (let ((overlay (make-overlay (match-beginning 0) (match-end 0))))
-          (overlay-put overlay 'face 'devtools-sql-result-null)
-          (overlay-put overlay 'devtools-sql-result-null t)))
-      ;; More results may follow, so leave point after this one.
-      (goto-char end)
-      (set-marker end nil))
-    (cons (length rows) (plist-get set :totalRows))))
+Return its (SHOWN-ROWS . TOTAL-ROWS).  The table aligned once is kept
+in `devtools-sql-result--tables', for showing it again."
+  (let ((start (point))
+        (aligned (and devtools-sql-result--tables (gethash set devtools-sql-result--tables))))
+    (if aligned
+        (insert aligned)
+      (let ((header (mapcar (lambda (column)
+                              (devtools-sql-result--cell-text (plist-get column :name)))
+                            (plist-get set :columns)))
+            (rows (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
+                          (plist-get set :rows))))
+        (insert (orgtbl-to-orgtbl (append (list header 'hline) rows) nil) "\n")
+        (let ((end (point-marker)))
+          (goto-char start)
+          (org-table-align)
+          ;; More results may follow, so leave point after this one.
+          (goto-char end)
+          (set-marker end nil)))
+      (when devtools-sql-result--tables
+        (puthash set (buffer-substring-no-properties start (point)) devtools-sql-result--tables)))
+    (let ((end (point)))
+      (save-excursion
+        (goto-char start)
+        (while (re-search-forward "\\[NULL\\]" end t)
+          (let ((overlay (make-overlay (match-beginning 0) (match-end 0))))
+            (overlay-put overlay 'face 'devtools-sql-result-null)
+            (overlay-put overlay 'devtools-sql-result-null t)))))
+    (cons (length (plist-get set :rows)) (plist-get set :totalRows))))
 
-(defun devtools-sql-result--insert-heading (index count set)
+(defun devtools-sql-result--insert-result-heading (index count set)
   "Insert the heading line of SET, result INDEX (from 1) of COUNT.
 It holds the position, then how many rows a result with rows has (and
 how many show, when not all do) and the number it is kept as (see
 devtools-saved.el), or the command tag of one without: `2/3  12 rows  #4',
 `1/3  first 1000 of 1500 rows  #3', `3/3  UPDATE 3'.  The tag of a
-SELECT, `SELECT 12', would read as a query."
+SELECT, `SELECT 12', would read as a query.  Without INDEX, the
+position is left out: `12 rows  #4', for the only result of a query of
+several queries."
   (let ((shown (length (plist-get set :rows)))
         (total (or (plist-get set :totalRows) 0)))
-    (insert (propertize (format "%d/%d  " index count) 'font-lock-face 'shadow)
-            (propertize (if (plist-get set :columns)
-                            (devtools-sql-result--rows-text shown total)
-                          (let ((command (plist-get set :command)))
-                            (if (string-empty-p (or command "")) "(empty)" command)))
+    (insert (if index (propertize (format "%d/%d  " index count) 'font-lock-face 'shadow) "")
+            (propertize (devtools-sql-result--set-text set shown total)
                         'font-lock-face 'devtools-sql-result-heading)
             (if-let* ((number (plist-get set :saved))) (format "  #%d" number) "")
             "\n")))
+
+(defun devtools-sql-result--set-text (set &optional shown total)
+  "Return what the result SET is: its rows, or its command tag.
+SHOWN and TOTAL default to its rows shown and in all."
+  (if (plist-get set :columns)
+      (devtools-sql-result--rows-text (or shown (length (plist-get set :rows)))
+                                      (or total (plist-get set :totalRows) 0))
+    (let ((command (plist-get set :command)))
+      (if (string-empty-p (or command "")) "(empty)" command))))
 
 (defun devtools-sql-result--insert-result (set)
   "Insert the result SET: its table, or its command tag.
@@ -344,31 +552,7 @@ a heading line.  ELAPSED is in seconds."
                             (plist-put :results results)
                             (plist-put :result (seq-find (lambda (set) (plist-get set :columns))
                                                          (reverse results)))))))
-    (devtools-sql-result--render
-     buffer 'done elapsed
-     (lambda ()
-       (let ((count (length results))
-             (index 0)
-             rows)
-         (if (null results)
-             (insert (propertize "No statements" 'font-lock-face 'shadow))
-           (dolist (set results)
-             (let ((start (point)))
-               (setq index (1+ index))
-               (if (= count 1)
-                   (setq rows (devtools-sql-result--insert-result set))
-                 (devtools-sql-result--insert-heading index count set)
-                 ;; Without rows, the heading's command tag says it all.
-                 (setq rows (and (plist-get set :columns)
-                                 (devtools-sql-result--insert-table set)))
-                 (when (< index count)
-                   (insert "\n")))
-               ;; Marks which result each position belongs to, blank
-               ;; lines after it included, for the keys that work on
-               ;; the result at point.
-               (put-text-property start (point) 'devtools-sql-result index))))
-         ;; The last result's rows, as when only that one was shown.
-         rows)))))
+    (devtools-sql-result--render buffer 'done elapsed)))
 
 (defun devtools-sql-result--error-context (sql position)
   "Return the line of SQL holding the character at POSITION (from 1).
@@ -381,30 +565,42 @@ A caret under it points at the character, like psql does."
       (concat prefix (buffer-substring (line-beginning-position) (line-end-position)) "\n"
               (make-string (+ (length prefix) column) ?\s) "^"))))
 
+(defun devtools-sql-result--error-lines (error sql)
+  "Return the lines showing ERROR, a server error plist, of the query SQL.
+The message, the failing line of SQL with a caret, then Postgres'
+detail and hint."
+  (let ((data (plist-get error :data)))
+    (delq nil
+          (list (concat "ERROR:  " (plist-get error :message))
+                (when-let* ((position (plist-get data :position))
+                            ((stringp sql)))
+                  (devtools-sql-result--error-context sql position))
+                (when-let* ((detail (plist-get data :detail)))
+                  (concat "DETAIL:  " detail))
+                (when-let* ((hint (plist-get data :hint)))
+                  (concat "HINT:  " hint))))))
+
+(defun devtools-sql-result--insert-error (error sql)
+  "Insert the lines showing ERROR, of the query SQL, without a last newline."
+  (let ((lines (devtools-sql-result--error-lines error sql)))
+    (insert (propertize (car lines) 'font-lock-face 'error))
+    (dolist (line (cdr lines))
+      (insert "\n" line))))
+
 (defun devtools-sql-result-show-error (buffer error elapsed)
   "Show ERROR, a server error plist (:code :message :data), in BUFFER.
 ELAPSED is in seconds."
-  (devtools-sql-result--render
-   buffer 'failed elapsed
-   (lambda ()
-     (let* ((data (plist-get error :data))
-            (sql (plist-get devtools-sql-result--info :sql))
-            (lines (delq nil
-                         (list (concat "ERROR:  " (plist-get error :message))
-                               (when-let* ((position (plist-get data :position))
-                                           ((stringp sql)))
-                                 (devtools-sql-result--error-context sql position))
-                               (when-let* ((detail (plist-get data :detail)))
-                                 (concat "DETAIL:  " detail))
-                               (when-let* ((hint (plist-get data :hint)))
-                                 (concat "HINT:  " hint))))))
-       (insert (propertize (car lines) 'font-lock-face 'error))
-       (dolist (line (cdr lines))
-         (insert "\n" line))
-       ;; What \\[devtools-sql-result-copy] copies after an error.
-       (setq devtools-sql-result--info
-             (plist-put devtools-sql-result--info :error-text (string-join lines "\n")))
-       nil))))
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq devtools-sql-result--info
+            (thread-first devtools-sql-result--info
+                          (plist-put :error error)
+                          ;; What \\[devtools-sql-result-copy] copies after an error.
+                          (plist-put :error-text
+                                     (string-join (devtools-sql-result--error-lines
+                                                   error (plist-get devtools-sql-result--info :sql))
+                                                  "\n"))))))
+  (devtools-sql-result--render buffer 'failed elapsed))
 
 (defun devtools-sql-result--clear-overlays ()
   "Remove the overlays added by the result buffer."
@@ -421,87 +617,139 @@ ELAPSED is in seconds."
         (format "first %d of %d rows" shown total)
       (format "%d row%s" total (if (= total 1) "" "s")))))
 
-(defun devtools-sql-result--header-line ()
-  "Return the text of the result buffer's header line."
-  (let* ((info devtools-sql-result--info)
-         (connection (plist-get info :connection))
-         (started (plist-get info :started))
-         (now (float-time))
-         (on (lambda (text) (propertize text 'face 'devtools-sql-result-null)))
-         (off (lambda (text) (propertize text 'face 'shadow)))
-         (summary
-          (pcase (plist-get info :state)
-            ;; Counting the seconds, refreshed by `devtools-sql-result--timer'.
-            ('running
-             (funcall off (concat "running..."
-                                  (when-let* ((started)
-                                              (running (devtools-header-time-running-text started now)))
-                                    (concat " " running)))))
-            ('failed (propertize "failed" 'face 'error))
-            (_ (let ((statements (or (plist-get info :statements) 0))
-                     (current devtools-sql-result--current))
-                 (concat
-                  (cond
-                   ((<= statements 1)
-                    (devtools-sql-result--rows-text (plist-get info :shown-rows)
-                                                    (plist-get info :total-rows)))
-                   ((and current (<= 1 current statements))
-                    (let ((set (nth (1- current) (plist-get info :results))))
-                      (format "result %d/%d: %s" current statements
-                              (if (plist-get set :columns)
-                                  (devtools-sql-result--rows-text
-                                   (length (plist-get set :rows)) (plist-get set :totalRows))
-                                (plist-get set :command)))))
-                   (t (format "%d results" statements)))
-                  ;; The number the result shown is kept as, see devtools-saved.el.
-                  (when-let* ((set (if (<= statements 1)
-                                       (car (plist-get info :results))
-                                     (and current (<= 1 current statements)
-                                          (nth (1- current) (plist-get info :results)))))
-                              (number (plist-get set :saved)))
-                    (concat "  " (devtools-saved-number-text 'result (plist-get info :profile) number)))
-                  (format "  %.2fs" (or (plist-get info :elapsed) 0)))))))
-         ;; When it ran, running or not, as response buffers say when
-         ;; their request was sent.
-         (ran (when started
-                (funcall off (concat "  ran " (devtools-header-time-text started now)))))
-         (target
-          (pcase (plist-get info :target)
-            ('pool (funcall off "  pool"))
-            ('session
-             (concat (funcall off "  session")
-                     (pcase (plist-get info :tx)
-                       ("transaction" (propertize " · in transaction" 'face 'warning))
-                       ("failed" (propertize " · transaction failed" 'face 'error)))))))
-         (timeout (when-let* ((ms (plist-get info :timeout)))
-                    (funcall off (format "  timeout %s" (devtools-sql-format-timeout ms))))))
-    (concat
-     (devtools-profile-label (plist-get info :profile))
-     " " (plist-get (or (plist-get info :file-connection) connection) :name)
-     (when-let* ((name (plist-get info :name))) (concat "/" name))
-     ;; Another datasource than the file's ran it.
-     (when (plist-get info :file-connection)
-       (concat " → " (plist-get connection :name)))
-     "  " summary ran target timeout
-     (when (and devtools-sql-result-mode
-                (> (or (cdr devtools-sql-result--table-size) 0) 0))
-       (let* ((marks (devtools-sql-result--table-marks devtools-sql-result--current))
-              (rows (length (delete-dups (delq 1 (mapcar #'car marks)))))
-              (columns (length (delete-dups (mapcar #'cdr marks)))))
-         (format "   Marked: %d/%d rows, %d/%d columns, %d cells   Copy NULL as: %s (N)   Header: %s (H)   Delimiter: %s (D)"
-                 rows (or (car devtools-sql-result--table-size) 0)
-                 columns (or (cdr devtools-sql-result--table-size) 0)
-                 (length marks)
-                 (if (equal devtools-sql-result-copy-null-as "")
-                     (funcall off "nothing")
-                   (funcall on "NULL"))
-                 (if devtools-sql-result-copy-header (funcall on "yes") (funcall off "no"))
-                 (funcall on (devtools-sql-result--delimiter-name))))))))
+;;; What a result buffer shows
 
-;;; The query
+(defun devtools-sql-result--insert-contents ()
+  "Insert what this result buffer shows, as `devtools-sql-result--info' says."
+  (if (plist-get devtools-sql-result--info :units)
+      (devtools-sql-result--insert-units)
+    (devtools-sql-result--insert-run)))
+
+(defun devtools-sql-result--parts-shown (run)
+  "Return the statements of RUN to show above its results, or nil.
+RUN is `devtools-sql-result--info', or a query of a run of several: its
+:parts, when `devtools-sql-result-show-queries' is on and they are as
+many as its results.  Should Postgres have read the statements another
+way (a function's BEGIN ATOMIC body, say), they are not shown."
+  (let ((parts (plist-get run :parts)))
+    (and devtools-sql-result-show-queries
+         parts
+         (length= parts (length (plist-get run :results)))
+         parts)))
+
+(defun devtools-sql-result--insert-run ()
+  "Insert the query of the run, then its results, error, or that it runs."
+  (let* ((info devtools-sql-result--info)
+         (state (plist-get info :state))
+         (parts (and (eq state 'done) (devtools-sql-result--parts-shown info))))
+    (when-let* ((sql (plist-get info :sql)))
+      (devtools-sql-result--insert-heading
+       'top sql (plist-get info :location)
+       ;; Its tables and conditions show under its statements, when they
+       ;; do; while it runs, they will.
+       (not (or parts
+                (and (eq state 'running) devtools-sql-result-show-queries
+                     (plist-get info :parts)))))
+      (insert "\n"))
+    (pcase state
+      ('running (insert (propertize "Running..." 'font-lock-face 'shadow)))
+      ('failed (devtools-sql-result--insert-error (plist-get info :error) (plist-get info :sql)))
+      (_ (devtools-sql-result--insert-results (plist-get info :results) parts 0 1 nil)))))
+
+(defun devtools-sql-result--insert-results (sets parts unit first headed)
+  "Insert the result SETS of one query, in order; return where the last starts.
+PARTS are the statements that gave them, shown above them, or nil.
+UNIT is the number of that query in a run of several queries, else 0;
+FIRST is the number of the first of SETS among the buffer's results.
+With several SETS, or with HEADED, each gets a heading line, see
+`devtools-sql-result--insert-result-heading'.  The text of each, the
+blank line after it included, has its number as its
+`devtools-sql-result' property, for the keys that work on the result at
+point."
+  (let ((count (length sets))
+        (index 0)
+        last)
+    (if (null sets)
+        (insert (propertize "No statements" 'font-lock-face 'shadow))
+      (dolist (set sets)
+        (let ((start (point))
+              (part (nth index parts)))
+          (setq index (1+ index)
+                last start)
+          (if (and (= count 1) (not headed))
+              (devtools-sql-result--insert-result set)
+            (devtools-sql-result--insert-result-heading (and (> count 1) index) count set)
+            (when part
+              (devtools-sql-result--insert-heading (cons unit index) (plist-get part :sql)
+                                                   (plist-get part :location) t))
+            ;; Without rows, the heading's command tag says it all.
+            (when (plist-get set :columns)
+              (devtools-sql-result--insert-table set))
+            (when (< index count)
+              (insert "\n")))
+          (put-text-property start (point) 'devtools-sql-result (+ first index -1)))))
+    last))
+
+(defun devtools-sql-result--unit-sql (unit)
+  "Return the SQL of UNIT, a query of a run of several, as it shows.
+That is the SQL it ran, or before that, as written in its file, the
+values of its parameters as written: their calls are made when its
+turn comes."
+  (or (plist-get unit :sql) (plist-get unit :preview)))
+
+(defun devtools-sql-result--insert-units ()
+  "Insert the queries of a run of several, each followed by its results.
+Or by its error, or by where it stands: waiting its turn, running, not
+run as an earlier one failed.  The text of each query, the blank line
+after it included, has its number as its `devtools-sql-result-unit'
+property; so does each of its results, among the buffer's results, as
+its `devtools-sql-result'."
+  (let* ((units (plist-get devtools-sql-result--info :units))
+         (count (length units))
+         (failed (cl-position 'failed units :key (lambda (unit) (plist-get unit :state))))
+         (first 1))
+    (cl-loop
+     for unit in units
+     for number from 1
+     do (let* ((start (point))
+               (state (plist-get unit :state))
+               (sets (and (eq state 'done) (plist-get unit :results)))
+               (parts (and (eq state 'done) (devtools-sql-result--parts-shown unit)))
+               last)
+          (devtools-sql-result--insert-heading
+           (list number) (devtools-sql-result--unit-sql unit) (plist-get unit :location)
+           (not parts)
+           ;; Another datasource than the file's runs it.
+           (when (plist-get unit :file-connection)
+             (concat " → " (plist-get (plist-get unit :connection) :name))))
+          (pcase state
+            ('waiting (insert (propertize "Waiting" 'font-lock-face 'shadow) "\n"))
+            ('running (insert (propertize "Running..." 'font-lock-face 'shadow) "\n"))
+            ('failed
+             (devtools-sql-result--insert-error (plist-get unit :error) (plist-get unit :sql))
+             (insert "\n"))
+            ('skipped
+             (insert (propertize (cond (failed (format "Not run: query %d failed" (1+ failed)))
+                                       ((plist-get devtools-sql-result--info :stopped)
+                                        "Not run: cancelled")
+                                       (t "Not run"))
+                                 'font-lock-face 'shadow)
+                     "\n"))
+            (_ (setq last (devtools-sql-result--insert-results sets parts number first t))
+               (unless (bolp)
+                 (insert "\n"))))
+          (when (< number count)
+            (insert "\n"))
+          ;; The blank line before the next query is the last result's.
+          (when last
+            (put-text-property last (point) 'devtools-sql-result (+ first (length sets) -1)))
+          (put-text-property start (point) 'devtools-sql-result-unit number)
+          (setq first (+ first (length sets)))))))
+
+;;; The queries
 
 (defvar-keymap devtools-sql-result-query-map
-  :doc "Keys on the query at the top of a result buffer."
+  :doc "Keys on a query of a result buffer, on top or above a result."
   "RET" #'devtools-sql-result-visit-query)
 
 (defconst devtools-sql-result--query-width 72
@@ -531,35 +779,94 @@ the result buffer leaves alone."
     (format "%s:%d" (file-name-nondirectory (plist-get location :file))
             (plist-get location :line))))
 
-(defun devtools-sql-result--insert-query ()
-  "Insert the query of this result at point, whole or as its first line.
-RET on it goes to the query in its file."
-  (when-let* ((sql (plist-get devtools-sql-result--info :sql)))
-    (let ((sql (string-trim sql))
-          (label (devtools-sql-result--location-label
-                  (plist-get devtools-sql-result--info :location)))
-          (start (point)))
-      (if devtools-sql-result--query-expanded
-          ;; Indented, so Org does not read its lines as headings or tables.
-          (insert (propertize (concat "▾ " (or label "query")) 'font-lock-face 'shadow) "\n"
-                  (replace-regexp-in-string "^" "  " (devtools-sql-result--fontify-sql sql))
-                  "\n")
-        (let* ((lines (split-string sql "\n"))
-               (first (string-trim (car lines)))
-               (long (> (length first) devtools-sql-result--query-width)))
-          (insert (propertize "▸ " 'font-lock-face 'shadow)
-                  (devtools-sql-result--fontify-sql
-                   (if long (substring first 0 devtools-sql-result--query-width) first))
-                  (if (or long (cdr lines)) (propertize "…" 'font-lock-face 'shadow) "")
-                  (if label (concat "   " (propertize label 'font-lock-face 'shadow)) "")
-                  "\n")))
-      (put-text-property start (point) 'devtools-sql-result-query t)
-      ;; An overlay: Org's font-lock removes `keymap' text properties.
-      (let ((overlay (make-overlay start (point))))
-        (overlay-put overlay 'devtools-sql-result-query-overlay t)
-        (overlay-put overlay 'keymap devtools-sql-result-query-map)
-        (overlay-put overlay 'help-echo "RET: go to the query in its file"))
-      (insert "\n"))))
+(defun devtools-sql-result--expanded-p (key)
+  "Return non-nil if the query KEY shows whole.
+See `devtools-sql-result--insert-heading'."
+  (if (eq key 'top)
+      devtools-sql-result--query-expanded
+    (let ((toggled (and (member key devtools-sql-result--toggled) t)))
+      (if devtools-sql-result-query-expanded (not toggled) toggled))))
+
+(defun devtools-sql-result--parse (sql)
+  "Return the (TABLES . CONDITIONS) of SQL, see devtools-sql-parse.el.
+Kept in `devtools-sql-result--parsed', for showing the buffer again."
+  (unless (hash-table-p devtools-sql-result--parsed)
+    (setq devtools-sql-result--parsed (make-hash-table :test #'equal)))
+  (or (gethash sql devtools-sql-result--parsed)
+      (puthash sql (cons (devtools-sql-parse-tables sql) (devtools-sql-parse-conditions sql))
+               devtools-sql-result--parsed)))
+
+(defun devtools-sql-result--insert-details (sql)
+  "Insert the lines of the tables and the conditions of SQL, if any.
+`devtools-sql-result-show-tables' and `-show-conditions' say whether."
+  (pcase-let ((`(,tables . ,conditions) (devtools-sql-result--parse sql)))
+    (when (and devtools-sql-result-show-tables tables)
+      (insert "  " (propertize "tables: " 'font-lock-face 'shadow)
+              (string-join tables ", ") "\n"))
+    (when (and devtools-sql-result-show-conditions conditions)
+      (insert "  " (propertize "conditions: " 'font-lock-face 'shadow)
+              (mapconcat (pcase-lambda (`(,keyword . ,text))
+                           (devtools-sql-result--fontify-sql (concat keyword " " text)))
+                         conditions (propertize "  ·  " 'font-lock-face 'shadow))
+              "\n"))))
+
+(defun devtools-sql-result--insert-heading (key sql location &optional details other)
+  "Insert the query SQL at point, whole or as its first line.
+KEY names it: `top' for the query on top of the buffer, (UNIT) for a
+query of a run of several, (UNIT . STATEMENT) for a statement of a run
+of several statements, UNIT 0 outside a run of several queries.  Each
+shows whole or not as `devtools-sql-result--expanded-p' says, \\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-query]
+switching it.  LOCATION, a plist (:file :line :marker :offset), is
+where it is in its file, if it came from one: RET on it goes there.
+With DETAILS, lines with its tables and conditions follow, see
+`devtools-sql-result--insert-details'.  OTHER is text put after its
+location, in the shadow face.  The text has KEY as its
+`devtools-sql-result-query' property, and LOCATION as its
+`devtools-sql-result-location'."
+  (let ((sql (string-trim sql))
+        (label (concat (or (devtools-sql-result--location-label location) "")
+                       (or other "")))
+        (start (point)))
+    (if (devtools-sql-result--expanded-p key)
+        ;; Indented, so Org does not read its lines as headings or tables.
+        (insert (propertize (concat "▾ " (if (string-empty-p label) "query" label))
+                            'font-lock-face 'shadow)
+                "\n"
+                (replace-regexp-in-string "^" "  " (devtools-sql-result--fontify-sql sql))
+                "\n")
+      (let* ((lines (split-string sql "\n"))
+             ;; Its --@@ settings say less than the line after them.
+             (first (string-trim (or (seq-find (lambda (line) (not (string-match-p "\\`[ \t]*--@" line)))
+                                               lines)
+                                     (car lines))))
+             (long (> (length first) devtools-sql-result--query-width)))
+        (insert (propertize "▸ " 'font-lock-face 'shadow)
+                (devtools-sql-result--fontify-sql
+                 (if long (substring first 0 devtools-sql-result--query-width) first))
+                (if (or long (cdr lines)) (propertize "…" 'font-lock-face 'shadow) "")
+                (if (string-empty-p label) "" (concat "   " (propertize label 'font-lock-face 'shadow)))
+                "\n")))
+    (when details
+      (devtools-sql-result--insert-details sql))
+    (add-text-properties start (point) (list 'devtools-sql-result-query key
+                                             'devtools-sql-result-location location))
+    ;; An overlay: Org's font-lock removes `keymap' text properties.
+    (let ((overlay (make-overlay start (point))))
+      (overlay-put overlay 'devtools-sql-result-query-overlay t)
+      (overlay-put overlay 'keymap devtools-sql-result-query-map)
+      (overlay-put overlay 'help-echo "RET: go to the query in its file; TAB: show or hide it"))))
+
+(defun devtools-sql-result--heading-at (&optional position)
+  "Return the key of the query at POSITION (default point), or nil.
+See `devtools-sql-result--insert-heading'."
+  (get-text-property (or position (point)) 'devtools-sql-result-query))
+
+(defun devtools-sql-result--heading-bounds (key)
+  "Return (START . END) of the query KEY, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (when-let* ((match (text-property-search-forward 'devtools-sql-result-query key #'equal)))
+      (cons (prop-match-beginning match) (prop-match-end match)))))
 
 (defun devtools-sql-result--goto-first-row (&optional result)
   "Move to the first row of RESULT's table, RESULT a result's number.
@@ -581,40 +888,290 @@ start, or to the top of the buffer."
    (t (goto-char (point-min)))))
 
 (defun devtools-sql-result-toggle-query ()
-  "Show the whole query of this result, or only its first line."
+  "Show the whole query at point, or only its first line.
+On a query, that one: the query on top of the buffer, or one above a
+result.  Elsewhere, the query on top; in a run of several queries, the
+query point is under."
   (interactive)
-  (unless (plist-get devtools-sql-result--info :sql)
-    (user-error "No query to show"))
-  (setq devtools-sql-result--query-expanded (not devtools-sql-result--query-expanded))
-  (let ((inhibit-read-only t))
-    (save-excursion
-      (remove-overlays (point-min) (point-max) 'devtools-sql-result-query-overlay t)
-      (when (get-text-property (point-min) 'devtools-sql-result-query)
-        ;; The query, then the blank line after it.
-        (delete-region (point-min)
-                       (min (point-max)
-                            (1+ (next-single-property-change
-                                 (point-min) 'devtools-sql-result-query nil (point-max))))))
-      (goto-char (point-min))
-      (devtools-sql-result--insert-query)))
-  (set-buffer-modified-p nil))
+  (let ((key (or (devtools-sql-result--heading-at)
+                 (and (plist-get devtools-sql-result--info :sql) 'top)
+                 (when-let* ((unit (devtools-sql-result--unit-at)))
+                   (list unit))
+                 (user-error "No query to show"))))
+    (if (eq key 'top)
+        (setq devtools-sql-result--query-expanded (not devtools-sql-result--query-expanded))
+      (setq devtools-sql-result--toggled
+            (if (member key devtools-sql-result--toggled)
+                (remove key devtools-sql-result--toggled)
+              (cons key devtools-sql-result--toggled))))
+    (devtools-sql-result--redraw)))
+
+(defun devtools-sql-result--location-at ()
+  "Return where the query at point is in its file, or nil.
+That is the query point is on; elsewhere, in a run of several queries,
+the query point is under, else the query on top."
+  (let ((info devtools-sql-result--info))
+    (cond
+     ((devtools-sql-result--heading-at)
+      (get-text-property (point) 'devtools-sql-result-location))
+     ((plist-get info :units)
+      (when-let* ((unit (devtools-sql-result--unit-at)))
+        (plist-get (nth (1- unit) (plist-get info :units)) :location)))
+     (t (plist-get info :location)))))
 
 (defun devtools-sql-result-visit-query ()
-  "Go to the query of this result in its file."
+  "Go to the query at point in its file.
+On a query, that one; elsewhere, the query on top, or in a run of
+several queries, the query point is under.  A statement of a query of
+several statements is found at its line in the query."
   (interactive)
-  (let* ((location (plist-get devtools-sql-result--info :location))
-         (marker (plist-get location :marker)))
+  (let* ((location (devtools-sql-result--location-at))
+         (marker (plist-get location :marker))
+         (offset (or (plist-get location :offset) 0)))
     (cond
      ;; The file is open: the marker follows the edits made since.
      ((and (markerp marker) (marker-buffer marker))
       (pop-to-buffer (marker-buffer marker))
-      (goto-char marker))
+      (goto-char marker)
+      (when (> offset 0)
+        (forward-line offset)
+        (skip-chars-forward " \t")))
      (location
       (pop-to-buffer (find-file-noselect (plist-get location :file)))
       (goto-char (point-min))
       (forward-line (1- (plist-get location :line))))
      (t (user-error "This query was not run from a file")))
     (pulse-momentary-highlight-one-line (point))))
+
+;;; Showing the buffer again
+
+(defun devtools-sql-result--redraw ()
+  "Show this result buffer again, as `devtools-sql-result--info' says now.
+For a query shown whole or not, the lines under the queries, a query of
+several that ran: point, in every window showing the buffer, stays on
+the same cell, or as near as it gets, on the same screen line; the
+marks stay."
+  (let ((inhibit-read-only t)
+        (place (devtools-sql-result--place))
+        (windows (mapcar (lambda (window)
+                           (let ((position (window-point window)))
+                             (list window (devtools-sql-result--place position)
+                                   (count-lines (min (window-start window) position)
+                                                (save-excursion (goto-char position)
+                                                                (line-beginning-position))))))
+                         (get-buffer-window-list nil nil t))))
+    (devtools-sql-result--clear-overlays)
+    (erase-buffer)
+    (devtools-sql-result--insert-contents)
+    (pcase-dolist (`(,window ,window-place ,line) windows)
+      (let ((position (save-excursion (devtools-sql-result--goto-place window-place) (point))))
+        (set-window-point window position)
+        (set-window-start window (save-excursion (goto-char position)
+                                                 (forward-line (- line))
+                                                 (point))
+                          t)))
+    (devtools-sql-result--goto-place place)
+    (when devtools-sql-result-mode
+      (setq devtools-sql-result--table-sizes (devtools-sql-result--measure-tables))
+      (devtools-sql-result--draw-marks)
+      (devtools-sql-result--track-point))
+    (set-buffer-modified-p nil)))
+
+(defun devtools-sql-result--set-option (variable)
+  "Switch VARIABLE in this result buffer only, show the buffer again, say so."
+  (set (make-local-variable variable) (not (symbol-value variable)))
+  (devtools-sql-result--redraw))
+
+(defun devtools-sql-result-toggle-show-queries ()
+  "Show or hide, in this buffer, the statement above each result of several.
+See `devtools-sql-result-show-queries'."
+  (interactive)
+  (devtools-sql-result--set-option 'devtools-sql-result-show-queries)
+  (message "The statement of each result is %s"
+           (if devtools-sql-result-show-queries "shown" "hidden")))
+
+(defun devtools-sql-result-toggle-show-tables ()
+  "Show or hide, in this buffer, the tables under each query.
+See `devtools-sql-result-show-tables'."
+  (interactive)
+  (devtools-sql-result--set-option 'devtools-sql-result-show-tables)
+  (message "The tables of each query are %s"
+           (if devtools-sql-result-show-tables "shown" "hidden")))
+
+(defun devtools-sql-result-toggle-show-conditions ()
+  "Show or hide, in this buffer, the conditions under each query.
+See `devtools-sql-result-show-conditions'."
+  (interactive)
+  (devtools-sql-result--set-option 'devtools-sql-result-show-conditions)
+  (message "The conditions of each query are %s"
+           (if devtools-sql-result-show-conditions "shown" "hidden")))
+
+;;; The header line
+
+(defun devtools-sql-result--target-text (target tx)
+  "Return what the header line says of TARGET, `session' or `pool', and TX.
+TX is the session's transaction state after the run."
+  (let ((off (lambda (text) (propertize text 'face 'shadow))))
+    (pcase target
+      ('pool (funcall off "  pool"))
+      ('session
+       (concat (funcall off "  session")
+               (pcase tx
+                 ("transaction" (propertize " · in transaction" 'face 'warning))
+                 ("failed" (propertize " · transaction failed" 'face 'error))))))))
+
+(defun devtools-sql-result--timeout-text (ms)
+  "Return what the header line says of the timeout MS, or nil for none."
+  (when ms
+    (propertize (format "  timeout %s" (devtools-sql-format-timeout ms)) 'face 'shadow)))
+
+(defun devtools-sql-result--datasource-text (info connection file-connection)
+  "Return the environment and datasource of the header line.
+INFO is `devtools-sql-result--info', CONNECTION the datasource that ran
+the query, FILE-CONNECTION the query file's own when it is another."
+  (concat
+   (devtools-profile-label (plist-get info :profile))
+   " " (plist-get (or file-connection connection) :name)
+   (when-let* ((name (plist-get info :name))) (concat "/" name))
+   ;; Another datasource than the file's ran it.
+   (when file-connection
+     (concat " → " (plist-get connection :name)))))
+
+(defun devtools-sql-result--marks-text ()
+  "Return the header line's marked cells and copy options, or nil.
+Nil without a table at point."
+  (when (and devtools-sql-result-mode
+             (> (or (cdr devtools-sql-result--table-size) 0) 0))
+    (let* ((on (lambda (text) (propertize text 'face 'devtools-sql-result-null)))
+           (off (lambda (text) (propertize text 'face 'shadow)))
+           (marks (devtools-sql-result--table-marks devtools-sql-result--current))
+           (rows (length (delete-dups (delq 1 (mapcar #'car marks)))))
+           (columns (length (delete-dups (mapcar #'cdr marks)))))
+      (format "   Marked: %d/%d rows, %d/%d columns, %d cells   Copy NULL as: %s (N)   Header: %s (H)   Delimiter: %s (D)"
+              rows (or (car devtools-sql-result--table-size) 0)
+              columns (or (cdr devtools-sql-result--table-size) 0)
+              (length marks)
+              (if (equal devtools-sql-result-copy-null-as "")
+                  (funcall off "nothing")
+                (funcall on "NULL"))
+              (if devtools-sql-result-copy-header (funcall on "yes") (funcall off "no"))
+              (funcall on (devtools-sql-result--delimiter-name))))))
+
+(defun devtools-sql-result--running-text (started)
+  "Return \"running...\" for a query sent at STARTED, with the seconds since.
+STARTED is a float time, or nil before the query was sent.  The
+seconds count, refreshed by `devtools-sql-result--timer'."
+  (propertize (concat "running..."
+                      (when-let* ((started)
+                                  (running (devtools-header-time-running-text started (float-time))))
+                        (concat " " running)))
+              'face 'shadow))
+
+(defun devtools-sql-result--ran-text (started)
+  "Return \"  ran 14:32:05\" for a query sent at STARTED, or nil.
+STARTED is a float time, nil before the query was sent.  As response
+buffers say when their request was sent, see `devtools-header-time-text'."
+  (when started
+    (propertize (concat "  ran " (devtools-header-time-text started (float-time))) 'face 'shadow)))
+
+(defun devtools-sql-result--saved-text (set)
+  "Return \"  #N\" for the number SET is kept as, pinned or not, or nil."
+  (when-let* ((number (plist-get set :saved)))
+    (concat "  " (devtools-saved-number-text 'result (plist-get devtools-sql-result--info :profile)
+                                             number))))
+
+(defun devtools-sql-result--header-line ()
+  "Return the text of the result buffer's header line."
+  (if (plist-get devtools-sql-result--info :units)
+      (devtools-sql-result--units-header-line)
+    (let* ((info devtools-sql-result--info)
+           (summary
+            (pcase (plist-get info :state)
+              ('running (devtools-sql-result--running-text (plist-get info :started)))
+              ('failed (propertize "failed" 'face 'error))
+              (_ (let ((statements (or (plist-get info :statements) 0))
+                       (current devtools-sql-result--current))
+                   (concat
+                    (cond
+                     ((<= statements 1)
+                      (devtools-sql-result--rows-text (plist-get info :shown-rows)
+                                                      (plist-get info :total-rows)))
+                     ((and current (<= 1 current statements))
+                      (let ((set (nth (1- current) (plist-get info :results))))
+                        (format "result %d/%d: %s" current statements
+                                (if (plist-get set :columns)
+                                    (devtools-sql-result--set-text set)
+                                  (plist-get set :command)))))
+                     (t (format "%d results" statements)))
+                    ;; The number the result shown is kept as, see devtools-saved.el.
+                    (devtools-sql-result--saved-text
+                     (if (<= statements 1)
+                         (car (plist-get info :results))
+                       (and current (<= 1 current statements)
+                            (nth (1- current) (plist-get info :results)))))
+                    (format "  %.2fs" (or (plist-get info :elapsed) 0))))))))
+      (concat
+       (devtools-sql-result--datasource-text info (plist-get info :connection)
+                                             (plist-get info :file-connection))
+       "  " summary
+       (devtools-sql-result--ran-text (plist-get info :started))
+       (devtools-sql-result--target-text (plist-get info :target) (plist-get info :tx))
+       (devtools-sql-result--timeout-text (plist-get info :timeout))
+       (devtools-sql-result--marks-text)))))
+
+(defun devtools-sql-result--header-unit ()
+  "Return the number of the query of several the header line is about.
+While they run, the one running; else the one at point."
+  (let ((units (plist-get devtools-sql-result--info :units)))
+    (or (and (eq (plist-get devtools-sql-result--info :state) 'running)
+             (when-let* ((running (cl-position 'running units
+                                               :key (lambda (unit) (plist-get unit :state)))))
+               (1+ running)))
+        (and devtools-sql-result--current-unit
+             (<= 1 devtools-sql-result--current-unit (length units))
+             devtools-sql-result--current-unit)
+        1)))
+
+(defun devtools-sql-result--units-header-line ()
+  "Return the header line of a run of several queries.
+It is about one of them, see `devtools-sql-result--header-unit': its
+datasource, its position, its results (the one at point, of several),
+the number that one is kept as, how long it ran, on what and its
+timeout."
+  (let* ((info devtools-sql-result--info)
+         (units (plist-get info :units))
+         (number (devtools-sql-result--header-unit))
+         (unit (nth (1- number) units))
+         (off (lambda (text) (propertize text 'face 'shadow)))
+         (summary
+          (pcase (plist-get unit :state)
+            ('waiting (funcall off "waiting"))
+            ('running (devtools-sql-result--running-text (plist-get unit :started)))
+            ('failed (propertize "failed" 'face 'error))
+            ('skipped (funcall off "not run"))
+            (_ (let* ((sets (plist-get unit :results))
+                      (current (and devtools-sql-result--current
+                                    (nth (1- devtools-sql-result--current)
+                                         (plist-get info :results))))
+                      (set (cond ((length= sets 1) (car sets))
+                                 ((eql (plist-get current :unit) number) current))))
+                 (concat
+                  (cond ((null sets) "no statements")
+                        ((length= sets 1) (devtools-sql-result--set-text set))
+                        (set (format "result %d/%d: %s" (plist-get set :statement) (length sets)
+                                     (devtools-sql-result--set-text set)))
+                        (t (format "%d results" (length sets))))
+                  (devtools-sql-result--saved-text set)
+                  (format "  %.2fs" (or (plist-get unit :elapsed) 0))))))))
+    (concat
+     (devtools-sql-result--datasource-text info (plist-get unit :connection)
+                                           (plist-get unit :file-connection))
+     "  " (funcall off (format "query %d/%d: " number (length units)))
+     summary
+     (devtools-sql-result--ran-text (plist-get unit :started))
+     (devtools-sql-result--target-text (plist-get unit :target) (plist-get unit :tx))
+     (devtools-sql-result--timeout-text (plist-get unit :timeout))
+     (devtools-sql-result--marks-text))))
 
 ;;; Cells
 
@@ -645,18 +1202,38 @@ start, or to the top of the buffer."
 
 (defun devtools-sql-result--at (&optional position)
   "Return the number of the result at POSITION (default point), from 1.
-Nil on the query above the results, or in a buffer showing no result."
+Nil on the query above the results, on a query of a run of several
+above its results, or in a buffer showing no result."
   (let ((position (or position (point))))
     (or (get-text-property position 'devtools-sql-result)
         ;; The end of the buffer belongs to the last result.
         (and (= position (point-max)) (> position (point-min))
              (get-text-property (1- position) 'devtools-sql-result)))))
 
+(defun devtools-sql-result--unit-at (&optional position)
+  "Return the number of the query of several at POSITION (default point), from 1.
+Nil outside a run of several queries, see `devtools-sql-run'."
+  (let ((position (or position (point))))
+    (or (get-text-property position 'devtools-sql-result-unit)
+        (and (= position (point-max)) (> position (point-min))
+             (get-text-property (1- position) 'devtools-sql-result-unit)))))
+
+(defun devtools-sql-result--unit-of (result)
+  "Return the number of the query of several that gave RESULT, or nil."
+  (plist-get (nth (1- result) (plist-get devtools-sql-result--info :results)) :unit))
+
 (defun devtools-sql-result--bounds (result)
   "Return (START . END) of RESULT, a result's number, or nil."
   (save-excursion
     (goto-char (point-min))
     (when-let* ((match (text-property-search-forward 'devtools-sql-result result #'eq)))
+      (cons (prop-match-beginning match) (prop-match-end match)))))
+
+(defun devtools-sql-result--unit-bounds (unit)
+  "Return (START . END) of UNIT, the number of a query of several, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (when-let* ((match (text-property-search-forward 'devtools-sql-result-unit unit #'eq)))
       (cons (prop-match-beginning match) (prop-match-end match)))))
 
 (defun devtools-sql-result--goto-first-table ()
@@ -671,9 +1248,10 @@ Nil on the query above the results, or in a buffer showing no result."
 (defun devtools-sql-result--goto-table (&optional result)
   "Move to the first line of a result table; return nil if there is none.
 That is the table of RESULT, a result's number; without RESULT, the
-table at point, else the table of the result at point, else, on the
-query, the first table.  Point does not move when there is none."
-  (let ((at (and (not result) (not (org-at-table-p)) (devtools-sql-result--at))))
+table at point, else the table of the result the table keys work on
+\(see `devtools-sql-result--current-result'), else the first table.
+Point does not move when there is none."
+  (let ((at (and (not result) (not (org-at-table-p)) (devtools-sql-result--current-result))))
     (cond
      ((and (not result) (org-at-table-p))
       (goto-char (org-table-begin))
@@ -690,9 +1268,14 @@ query, the first table.  Point does not move when there is none."
 
 (defun devtools-sql-result--current-result ()
   "Return the number of the result the table keys work on.
-That is the result at point; on the query, the first one with a table."
+That is the result at point; on the query on top, the first one with a
+table; on a query of a run of several, its first one with a table, nil
+if it has none."
   (or (devtools-sql-result--at)
-      (car (car devtools-sql-result--table-sizes))))
+      (if-let* ((unit (devtools-sql-result--unit-at)))
+          (car (seq-find (lambda (size) (eql (devtools-sql-result--unit-of (car size)) unit))
+                         devtools-sql-result--table-sizes))
+        (car (car devtools-sql-result--table-sizes)))))
 
 (defun devtools-sql-result--each-row (function &optional result)
   "Call FUNCTION with the row number, with point on each table row in turn.
@@ -706,6 +1289,22 @@ the table `devtools-sql-result--goto-table' finds without it."
             (setq row (1+ row))
             (save-excursion (funcall function row)))
           (forward-line 1))))))
+
+(defun devtools-sql-result--goto-row (result row)
+  "Move to the line of ROW (from 1, the header) of RESULT's table.
+Return nil, point not moving, if there is no such row."
+  (let ((start (point))
+        (line 0))
+    (if (devtools-sql-result--goto-table result)
+        (progn
+          (while (and (org-at-table-p) (< line row))
+            (unless (org-at-table-hline-p)
+              (setq line (1+ line)))
+            (unless (= line row)
+              (forward-line 1)))
+          (or (and (= line row) (org-at-table-p))
+              (progn (goto-char start) nil)))
+      nil)))
 
 (defun devtools-sql-result--measure-tables ()
   "Return the size of each table in the buffer, as (RESULT ROWS . COLUMNS).
@@ -728,6 +1327,7 @@ The header row is not counted."
 (defun devtools-sql-result--track-point ()
   "Point the header line at the result at point and its table."
   (setq devtools-sql-result--current (devtools-sql-result--current-result)
+        devtools-sql-result--current-unit (devtools-sql-result--unit-at)
         devtools-sql-result--table-size
         (cdr (assq devtools-sql-result--current devtools-sql-result--table-sizes)))
   ;; Keeps the marked-cell count current after every command.
@@ -742,26 +1342,51 @@ RESULT is a result's number, by default the one the table keys work on."
 
 (defun devtools-sql-result--result-count ()
   "Return the number of results this buffer shows."
-  (if (eq (plist-get devtools-sql-result--info :state) 'done)
-      (or (plist-get devtools-sql-result--info :statements) 0)
-    0))
+  (if (eq (plist-get devtools-sql-result--info :state) 'running)
+      0
+    (length (plist-get devtools-sql-result--info :results))))
+
+(defun devtools-sql-result--next-after (position)
+  "Return the number of the first result starting after POSITION, or nil."
+  (when-let* ((next (next-single-property-change position 'devtools-sql-result)))
+    (or (get-text-property next 'devtools-sql-result)
+        (devtools-sql-result--next-after next))))
 
 (defun devtools-sql-result-next-result (&optional count)
   "Move to the next result, or COUNT results on.
 Point goes to the first row of its table, or to its heading when it has
-none.  From the query, the first result is the next one."
+none.  From a query above results, the first of them is the next one;
+in a run of several queries, the results of all of them follow one
+another."
   (interactive "p")
   (let* ((count (or count 1))
-         (target (+ (or (devtools-sql-result--at) 0) count))
-         (bounds (and (<= 1 target (devtools-sql-result--result-count))
-                      (devtools-sql-result--bounds target))))
+         (total (devtools-sql-result--result-count))
+         (at (devtools-sql-result--at))
+         (target (cond ((and at (> count 0) (devtools-sql-result--heading-at))
+                        ;; On the statement above a result: that one first.
+                        (+ at count -1))
+                       (at (+ at count))
+                       ;; Between results: the next one counts as one.
+                       ((> count 0) (+ (or (devtools-sql-result--next-after (point))
+                                           (1+ total))
+                                       count -1))
+                       (t (+ (or (devtools-sql-result--next-after (point)) (1+ total))
+                             count))))
+         (bounds (and (<= 1 target total)
+                      (devtools-sql-result--bounds target)))
+         ;; The query of several the result is the first of shows too.
+         (unit (and bounds (devtools-sql-result--unit-of target)))
+         (top (if (and unit (or (= target 1)
+                                (not (eql (devtools-sql-result--unit-of (1- target)) unit))))
+                  (car (devtools-sql-result--unit-bounds unit))
+                (car bounds))))
     (unless bounds
       (user-error "No more results"))
     (devtools-sql-result--goto-first-row target)
     ;; Show the heading too, when it is out of sight.
     (when (and (eq (window-buffer) (current-buffer))
-               (not (pos-visible-in-window-p (car bounds))))
-      (set-window-start nil (car bounds)))))
+               (not (pos-visible-in-window-p top)))
+      (set-window-start nil top))))
 
 (defun devtools-sql-result-previous-result (&optional count)
   "Move to the previous result, or COUNT results back.
@@ -776,20 +1401,36 @@ See `devtools-sql-result-next-result'."
   (let ((mark (cons (devtools-sql-result--at) (cons row column))))
     (unless (member mark devtools-sql-result--marks)
       (push mark devtools-sql-result--marks)
-      (org-table-goto-column column)
-      (let ((overlay (make-overlay (1- (point))
-                                   (progn (skip-chars-forward "^|\n") (point)))))
-        (overlay-put overlay 'face
-                     (if (equal (string-trim (buffer-substring-no-properties
-                                              (overlay-start overlay)
-                                              (overlay-end overlay)))
-                                "[NULL]")
-                         'devtools-sql-result-null-marked
-                       'highlight))
-        ;; Above the overlay that colours unmarked NULL cells.
-        (overlay-put overlay 'priority 1)
-        (overlay-put overlay 'devtools-sql-result-marked t)
-        (overlay-put overlay 'devtools-sql-result-mark mark)))))
+      (devtools-sql-result--draw-mark mark))))
+
+(defun devtools-sql-result--draw-mark (mark)
+  "Show MARK, a (RESULT ROW . COLUMN), with point on its row's line."
+  (org-table-goto-column (cddr mark))
+  (let ((overlay (make-overlay (1- (point))
+                               (progn (skip-chars-forward "^|\n") (point)))))
+    (overlay-put overlay 'face
+                 (if (equal (string-trim (buffer-substring-no-properties
+                                          (overlay-start overlay)
+                                          (overlay-end overlay)))
+                            "[NULL]")
+                     'devtools-sql-result-null-marked
+                   'highlight))
+    ;; Above the overlay that colours unmarked NULL cells.
+    (overlay-put overlay 'priority 1)
+    (overlay-put overlay 'devtools-sql-result-marked t)
+    (overlay-put overlay 'devtools-sql-result-mark mark)))
+
+(defun devtools-sql-result--draw-marks ()
+  "Show the marks again, after the buffer was, see `devtools-sql-result--redraw'.
+A mark whose cell is gone goes too."
+  (save-excursion
+    (dolist (mark (copy-sequence devtools-sql-result--marks))
+      (pcase-let ((`(,result ,row . ,column) mark))
+        (if (and (devtools-sql-result--goto-row result row)
+                 (<= column (length (devtools-sql-result--row-fields))))
+            (devtools-sql-result--draw-mark mark)
+          (setq devtools-sql-result--marks (delq mark devtools-sql-result--marks))))))
+  (devtools-sql-result--refresh-indicators))
 
 (defun devtools-sql-result--unmark (mark)
   "Remove MARK, a (RESULT ROW . COLUMN) of `devtools-sql-result--marks'."
@@ -934,14 +1575,30 @@ from the table of RESULT (a result's number) or the table at point."
                            (car row)))
                        rows "\n")))
 
+(defun devtools-sql-result--error-text ()
+  "Return the error message at point, as shown, or nil.
+That of the run when it failed; in a run of several queries, that of
+the query point is under, if it failed."
+  (let ((info devtools-sql-result--info))
+    (if (plist-get info :units)
+        (when-let* ((number (devtools-sql-result--unit-at))
+                    (unit (nth (1- number) (plist-get info :units)))
+                    ((eq (plist-get unit :state) 'failed)))
+          (string-join (devtools-sql-result--error-lines (plist-get unit :error)
+                                                         (plist-get unit :sql))
+                       "\n"))
+      (and (eq (plist-get info :state) 'failed)
+           (plist-get info :error-text)))))
+
 (defun devtools-sql-result-copy ()
   "Copy the marked cells of the table at point, or the cell at point.
 The cell at point when nothing is marked in that table.  On the query,
-the table is the first one.  After an error, copy the error message."
+the table is the first one.  After an error, copy the error message;
+in a run of several queries, on a query that failed."
   (interactive)
-  (if (eq (plist-get devtools-sql-result--info :state) 'failed)
+  (if-let* ((error (devtools-sql-result--error-text)))
       (progn
-        (kill-new (plist-get devtools-sql-result--info :error-text))
+        (kill-new error)
         (message "Copied the error message"))
     (let* ((result (devtools-sql-result--current-result))
            (marks (devtools-sql-result--table-marks result)))
@@ -1065,19 +1722,26 @@ SELECT FOR UPDATE make it a write.  When unsure, it is not a read."
                                             "truncate" "analyze" "analyse"))))))
           statements))))
 
+(defun devtools-sql-result--units-sql ()
+  "Return the SQL of every query of a run of several, nil for a run of one.
+That is the SQL each ran, or would run, see `devtools-sql-result--unit-sql'."
+  (mapcar #'devtools-sql-result--unit-sql (plist-get devtools-sql-result--info :units)))
+
 (defun devtools-sql-result-rerun ()
   "Run the query of this result buffer again.
 `devtools-sql-result-allow-rerun' says which queries it runs.  On a
 writable production connection, a write asks first, see
-`devtools-sql-confirm-production-writes'."
+`devtools-sql-confirm-production-writes'.  A run of several queries
+runs them all again, see `devtools-sql-run'."
   (interactive)
-  (devtools-sql-result--check-rerun)
+  (devtools-sql-result--check-rerun nil (devtools-sql-result--units-sql))
   (funcall devtools-sql-result--rerun-function))
 
-(defun devtools-sql-result--check-rerun (&optional more)
+(defun devtools-sql-result--check-rerun (&optional more sqls)
   "Signal an error unless the query of this buffer may run again.
 `devtools-sql-result-allow-rerun' says which queries may.  MORE
-non-nil means it would run to fetch more rows, which the messages say."
+non-nil means it would run to fetch more rows, which the messages say.
+SQLS are the queries to run, by default the buffer's."
   (cond
    ((null devtools-sql-result-allow-rerun)
     (user-error "%s from the result buffer is off; see `devtools-sql-result-allow-rerun'"
@@ -1085,10 +1749,12 @@ non-nil means it would run to fetch more rows, which the messages say."
    ((null devtools-sql-result--rerun-function)
     (user-error "No query to run again"))
    ((and (eq devtools-sql-result-allow-rerun 'reads)
-         (not (devtools-sql-read-only-query-p (plist-get devtools-sql-result--info :sql))))
+         (not (seq-every-p #'devtools-sql-read-only-query-p
+                           (or sqls (list (plist-get devtools-sql-result--info :sql))))))
     (if more
         (user-error "Not fetching more rows: that runs the query again, and it may change data; run it from its file with a larger `devtools-sql-result-max-rows' instead")
-      (user-error "Not running again: the query may change data; run it from its file instead")))))
+      (user-error "Not running again: %s may change data; run it from its file instead"
+                  (if (cdr sqls) "a query" "the query"))))))
 
 (defun devtools-sql-result--saved-at-point ()
   "Return the number the result at point is kept as, or nil.
@@ -1107,19 +1773,62 @@ See `devtools-saved-toggle-pin'."
 
 ;;; Fetching more rows
 
-(defun devtools-sql-result--all-rows-p ()
-  "Return non-nil if every result of this buffer shows all its rows."
+(defun devtools-sql-result--run-at ()
+  "Return the run the results at point come from, as a plist, or nil.
+That is `devtools-sql-result--info'; in a run of several queries, the
+query point is under (see `devtools-sql-result--info' for its keys),
+nil when point is under none."
+  (let ((info devtools-sql-result--info))
+    (if-let* ((units (plist-get info :units)))
+        (when-let* ((unit (devtools-sql-result--unit-at)))
+          (nth (1- unit) units))
+      info)))
+
+(defun devtools-sql-result-run-of (result)
+  "Return the run that gave RESULT, a result's number, as a plist.
+That is `devtools-sql-result--info'; in a run of several queries, the
+query that gave it, with the :profile, :name and :source of the
+buffer's.  Its keys are those `devtools-sql-result--info' says
+describe a run: :connection :sql :location :target :timeout..."
+  (let ((info devtools-sql-result--info))
+    (if-let* ((units (plist-get info :units))
+              (unit (nth (1- (devtools-sql-result--unit-of result)) units)))
+        (append (list :profile (plist-get info :profile) :name (plist-get info :name)
+                      :source (plist-get info :source))
+                unit)
+      info)))
+
+(defun devtools-sql-result-statement-of (result)
+  "Return the number of the statement that gave RESULT in its run, from 1.
+That is RESULT; in a run of several queries, its number in its query."
+  (if (plist-get devtools-sql-result--info :units)
+      (plist-get (nth (1- result) (plist-get devtools-sql-result--info :results)) :statement)
+    result))
+
+(defun devtools-sql-result--all-rows-p (&optional run)
+  "Return non-nil if every result of RUN shows all its rows.
+RUN is `devtools-sql-result--info' by default, or a query of a run of
+several."
   (seq-every-p (lambda (set)
                  (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0)))
-               (plist-get devtools-sql-result--info :results)))
+               (plist-get (or run devtools-sql-result--info) :results)))
 
-(defun devtools-sql-result--place ()
-  "Return where point is, for `devtools-sql-result--goto-place'.
-That is (RESULT ROW . COLUMN) on a table row, as for the marks, (RESULT)
-elsewhere in a result, and nil on the query."
-  (when-let* ((result (devtools-sql-result--at)))
-    (cons result (and (org-at-table-p) (not (org-at-table-hline-p))
-                      (devtools-sql-result--cell)))))
+(defun devtools-sql-result--place (&optional position)
+  "Return where POSITION (default point) is, for `devtools-sql-result--goto-place'.
+That is (RESULT ROW . COLUMN) on a table row, as for the marks, (:query
+KEY) on a query above results (see `devtools-sql-result--insert-heading'),
+\(RESULT) elsewhere in a result, (:unit UNIT) elsewhere in a query of
+several, and nil on the query on top."
+  (save-excursion
+    (when position
+      (goto-char position))
+    (let ((heading (devtools-sql-result--heading-at))
+          (result (devtools-sql-result--at)))
+      (cond
+       ((and heading (not (eq heading 'top))) (list :query heading))
+       (result (cons result (and (org-at-table-p) (not (org-at-table-hline-p))
+                                 (devtools-sql-result--cell))))
+       ((devtools-sql-result--unit-at) (list :unit (devtools-sql-result--unit-at)))))))
 
 (defun devtools-sql-result--goto-place (place)
   "Move to PLACE, from `devtools-sql-result--place', or as near as it gets.
@@ -1128,6 +1837,14 @@ result that is gone, the first row of the first table."
   (pcase-let ((`(,result ,row . ,column) place))
     (cond
      ((null place) (goto-char (point-min)))
+     ((eq result :query)
+      (if-let* ((bounds (devtools-sql-result--heading-bounds row)))
+          (goto-char (car bounds))
+        (devtools-sql-result--goto-first-row)))
+     ((eq result :unit)
+      (if-let* ((bounds (devtools-sql-result--unit-bounds row)))
+          (goto-char (car bounds))
+        (devtools-sql-result--goto-first-row)))
      ((not (devtools-sql-result--bounds result))
       (devtools-sql-result--goto-first-row))
      ((and row (devtools-sql-result--goto-table result))
@@ -1142,13 +1859,16 @@ result that is gone, the first row of the first table."
         (org-table-goto-column (min column (length (devtools-sql-result--row-fields))))))
      (t (goto-char (car (devtools-sql-result--bounds result)))))))
 
-(defun devtools-sql-result--report-more (marks)
-  "Say what fetching more rows brought; MARKS marked cells were cleared."
+(defun devtools-sql-result--report-more (marks &optional limit run)
+  "Say what fetching more rows brought; MARKS marked cells were cleared.
+LIMIT is how many rows of each result were asked for, by default the
+buffer's; RUN the run they are of, see `devtools-sql-result--all-rows-p'."
   (message "%s%s"
-           (if (devtools-sql-result--all-rows-p)
+           (if (devtools-sql-result--all-rows-p run)
                "All rows fetched"
              (format "Up to %d rows of each result fetched"
-                     (or (plist-get devtools-sql-result--info :max-rows)
+                     (or limit
+                         (plist-get devtools-sql-result--info :max-rows)
                          devtools-sql-result-max-rows)))
            (if (> marks 0)
                (format "; %d marked cell%s cleared" marks (if (= marks 1) "" "s"))
@@ -1164,36 +1884,53 @@ does: only the rows after those shown are sent, and added to them.
 \\[devtools-sql-result-rerun] keeps the larger limit; a run from the file starts again from
 `devtools-sql-result-max-rows'.  Point stays on the same cell, or as
 near as it gets; the marks are cleared, as the rows may come back in
-another order."
+another order.
+
+In a run of several queries, only the query point is under runs again,
+for its own results; the others stay as they are."
   (interactive "p")
-  (let ((count (or count 1))
-        (info devtools-sql-result--info)
-        (buffer (current-buffer)))
+  (let* ((count (or count 1))
+         (info devtools-sql-result--info)
+         (buffer (current-buffer))
+         (units (plist-get info :units))
+         (number (and units (devtools-sql-result--unit-at)))
+         (run (devtools-sql-result--run-at)))
     (unless (> count 0)
       (user-error "The number of batches to fetch must be positive"))
     (pcase (plist-get info :state)
+      ('running (user-error (if units "The queries are still running" "The query is still running")))
+      ((guard units)
+       (unless (eq (plist-get run :state) 'done)
+         (user-error "No rows to fetch: this query has no results")))
       ('done)
-      ('running (user-error "The query is still running"))
       (_ (user-error "No rows to fetch")))
-    (if (devtools-sql-result--all-rows-p)
+    (if (devtools-sql-result--all-rows-p run)
         (message "All rows are shown already")
-      (devtools-sql-result--check-rerun t)
+      (devtools-sql-result--check-rerun t (and units (list (plist-get run :sql))))
       (let* ((window (get-buffer-window buffer))
+             ;; Each result showing fewer rows than the limit shows them
+             ;; all, so the next ones of every result start past it.
+             (limit (or (plist-get run :max-rows) devtools-sql-result-max-rows))
              (more (list :place (devtools-sql-result--place)
                          :line (if window
                                    (count-lines (window-start window) (line-beginning-position))
                                  0)
-                         :marks (length devtools-sql-result--marks))))
-        ;; Each result showing fewer rows than the limit shows them all,
-        ;; so the next ones of every result start past the limit.
-        (let ((limit (or (plist-get info :max-rows) devtools-sql-result-max-rows)))
+                         :marks (length devtools-sql-result--marks)
+                         :limit (and units (+ limit (* count devtools-sql-result-max-rows)))
+                         :unit number)))
+        (if units
+            (progn
+              ;; Set first: the run may end before the call returns.
+              (setq devtools-sql-result--info (plist-put info :more more))
+              (funcall devtools-sql-result--rerun-function
+                       (+ limit (* count devtools-sql-result-max-rows)) limit number))
           (funcall devtools-sql-result--rerun-function
                    (+ limit (* count devtools-sql-result-max-rows))
-                   limit))
-        ;; The run started a new plist; its result goes back to this place.
-        (with-current-buffer buffer
-          (setq devtools-sql-result--info
-                (plist-put devtools-sql-result--info :more more)))))))
+                   limit)
+          ;; The run started a new plist; its result goes back to this place.
+          (with-current-buffer buffer
+            (setq devtools-sql-result--info
+                  (plist-put devtools-sql-result--info :more more))))))))
 
 (defun devtools-sql-result-join-rows (shown next)
   "Return the results SHOWN with the rows of NEXT added to theirs.
@@ -1244,6 +1981,22 @@ in a transaction is left with a failed one, to roll back."
   (concat "Delimiter "
           (propertize (devtools-sql-result--delimiter-name) 'face 'transient-value)))
 
+(defun devtools-sql-result--yes-no (label value)
+  "Menu label LABEL followed by yes or no, as VALUE says."
+  (concat label " " (propertize (if value "yes" "no") 'face 'transient-value)))
+
+(defun devtools-sql-result--show-queries-description ()
+  "Menu label showing whether each result of several shows its statement."
+  (devtools-sql-result--yes-no "Statement above each result" devtools-sql-result-show-queries))
+
+(defun devtools-sql-result--show-tables-description ()
+  "Menu label showing whether the tables of the queries show."
+  (devtools-sql-result--yes-no "Tables of the query" devtools-sql-result-show-tables))
+
+(defun devtools-sql-result--show-conditions-description ()
+  "Menu label showing whether the conditions of the queries show."
+  (devtools-sql-result--yes-no "Conditions of the query" devtools-sql-result-show-conditions))
+
 ;;;###autoload (autoload 'devtools-sql-result-dispatch "devtools-sql-result" nil t)
 (defun devtools-sql-result--no-table-p ()
   "Return non-nil if this result buffer has no table to move in, mark or copy.
@@ -1257,7 +2010,7 @@ then."
   "Return non-nil if \\[devtools-sql-result-copy] has nothing to copy.
 After an error it copies the error message."
   (and (devtools-sql-result--no-table-p)
-       (not (eq (plist-get devtools-sql-result--info :state) 'failed))))
+       (not (devtools-sql-result--error-text))))
 
 (defun devtools-sql-result--not-running-p ()
   "Return non-nil if this result's query is not running, so nothing to cancel."
@@ -1272,9 +2025,10 @@ After an error it copies the error message."
   "Return non-nil if there are no more rows to fetch.
 That is while the query runs, after an error, or when every result
 shows all its rows."
-  (or (not devtools-sql-result-mode)
-      (not (eq (plist-get devtools-sql-result--info :state) 'done))
-      (devtools-sql-result--all-rows-p)))
+  (let ((run (devtools-sql-result--run-at)))
+    (or (not devtools-sql-result-mode)
+        (not (eq (plist-get run :state) 'done))
+        (devtools-sql-result--all-rows-p run))))
 
 (transient-define-prefix devtools-sql-result-dispatch ()
   "Show the commands of a SQL result buffer.
@@ -1325,7 +2079,14 @@ Those that would not work now are faded and do nothing."
      :inapt-if devtools-sql-result--not-running-p)
     ("t" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
      :if devtools-sql-result--saved-at-point)
-    ("q" "Close window" quit-window)]])
+    ("q" "Close window" quit-window)]
+   ["Show"
+    ("v q" devtools-sql-result-toggle-show-queries
+     :description devtools-sql-result--show-queries-description :transient t)
+    ("v t" devtools-sql-result-toggle-show-tables
+     :description devtools-sql-result--show-tables-description :transient t)
+    ("v c" devtools-sql-result-toggle-show-conditions
+     :description devtools-sql-result--show-conditions-description :transient t)]])
 
 ;;; Mode
 
@@ -1355,6 +2116,9 @@ Those that would not work now are faded and do nothing."
   "M" #'devtools-sql-result-fetch-more
   "k" #'devtools-sql-result-cancel
   "t" #'devtools-sql-result-toggle-pin
+  "v q" #'devtools-sql-result-toggle-show-queries
+  "v t" #'devtools-sql-result-toggle-show-tables
+  "v c" #'devtools-sql-result-toggle-show-conditions
   "q" #'quit-window)
 
 (define-minor-mode devtools-sql-result-mode

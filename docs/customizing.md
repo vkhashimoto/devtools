@@ -35,7 +35,12 @@
 - `devtools-sql-query-directory`: where query files are saved.
 - `devtools-sql-result-max-rows`: rows shown for each result in a result buffer
   (default 1000), and how many more `M` fetches.
-- `devtools-sql-result-query-expanded`: show the whole query at first (default: its first line).
+- `devtools-sql-result-query-expanded`: show the whole query at first (default: its first line);
+  so too for the statements and queries above results.
+- `devtools-sql-result-show-queries`: show each statement of a run of several above its
+  result (default on); `v q` in a result buffer switches it there.
+- `devtools-sql-result-show-tables`, `-show-conditions`: show the tables a query uses, and
+  its `WHERE`/`HAVING`/`ON` conditions, under it (default on); `v t` and `v c` switch them.
 - `devtools-sql-result-allow-rerun`: which queries `g` runs again: `reads` (default:
   SELECT, WITH, SHOW, EXPLAIN, VALUES, TABLE without a write inside), `all`, or nil
   (off).  A function called from a SELECT can still have side effects (`nextval`).

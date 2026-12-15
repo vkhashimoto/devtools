@@ -1122,6 +1122,16 @@ It is cut to 60 characters; an ellipsis at its end means there is more."
         (concat line " …")
       short)))
 
+(defun devtools-sql--write-needs-confirmation-p (conn profile sql)
+  "Return non-nil if SQL on CONN in PROFILE needs a confirmation to run.
+See `devtools-sql-confirm-write'."
+  (and devtools-sql-confirm-production-writes
+       (not devtools-sql--write-confirmed)
+       (not (devtools-sql-read-only-query-p sql))
+       (devtools-production-p profile)
+       (devtools-sql--writable-p (devtools-sql--current-connection conn profile)
+                                 profile)))
+
 (defun devtools-sql-confirm-write (conn profile sql)
   "Ask before running SQL on CONN in PROFILE if it may write on production.
 It asks when `devtools-sql-confirm-production-writes' is on, PROFILE is
@@ -1130,12 +1140,7 @@ a production environment, CONN is not read-only and SQL is not a read
 `devtools-sql--write-confirmed' says it was asked already.  CONN is
 taken as PROFILE defines it now.  Signal a `user-error' if the answer
 is no; return non-nil if it was yes."
-  (when (and devtools-sql-confirm-production-writes
-             (not devtools-sql--write-confirmed)
-             (not (devtools-sql-read-only-query-p sql))
-             (devtools-production-p profile)
-             (devtools-sql--writable-p (devtools-sql--current-connection conn profile)
-                                       profile))
+  (when (devtools-sql--write-needs-confirmation-p conn profile sql)
     (let ((id (devtools-sql--server-id conn profile)))
       (unless (y-or-n-p (format "Run this write on %s: %s? "
                                 (propertize id 'face (devtools-profile-face profile))
@@ -1267,7 +1272,9 @@ with the ones shown, the query runs again for all MAX-ROWS rows."
                             (plist-put :target target)
                             (plist-put :source source)
                             (plist-put :max-rows (or max-rows devtools-sql-result-max-rows))
-                            (plist-put :timeout timeout))
+                            (plist-put :timeout timeout)
+                            ;; Each statement shows above its result.
+                            (plist-put :parts (devtools-sql--statement-parts query location)))
               devtools-sql-result--cancel-function
               (lambda () (devtools-sql-cancel-run run-id))))
       (when session-buffer
@@ -1426,14 +1433,13 @@ string does not count, nor one on an @set or @unset line."
                    (skip-chars-forward "^-/$'\";\n")))))
         (nreverse ends)))))
 
-(defun devtools-sql--statement-bounds (start end pos)
-  "Return (START END) of the statement at POS, of those from START to END.
+(defun devtools-sql--statements (start end)
+  "Return the statements from START to END, each (START END), in order.
 A statement ends with its ; and the next one starts after it: on the
 next line if only blanks or a -- comment follow the ; on its line, so
 that they belong to the statement that line ends, else at the first
 non-blank after it.  The comment lines right above a statement are
-part of it; what follows the last ; is a statement too, unless blank.
-With a single statement, return (START END)."
+part of it; what follows the last ; is a statement too, unless blank."
   (save-excursion
     (let ((from start)
           statements)
@@ -1448,10 +1454,81 @@ With a single statement, return (START END)."
       (skip-chars-forward " \t\n" end)
       (when (or (< (point) end) (not statements))
         (push (list from end) statements))
-      (if (cdr statements)
-          (or (seq-find (lambda (statement) (<= (car statement) pos)) statements)
-              (car (last statements)))
-        (list start end)))))
+      (nreverse statements))))
+
+(defun devtools-sql--statement-bounds (start end pos)
+  "Return (START END) of the statement at POS, of those from START to END.
+See `devtools-sql--statements' for where they start and end.  With a
+single statement, return (START END)."
+  (let ((statements (devtools-sql--statements start end)))
+    (if (cdr statements)
+        (or (seq-find (lambda (statement) (<= (car statement) pos)) (reverse statements))
+            (car statements))
+      (list start end))))
+
+(defun devtools-sql--has-sql-p (start end)
+  "Return non-nil if there is SQL between START and END.
+That is something else than blanks, comments (--@ parameter and --@@
+setting lines being some), and @set and @unset lines, which are not
+sent."
+  (save-excursion
+    (save-restriction
+      (narrow-to-region start end)
+      (goto-char (point-min))
+      (let ((case-fold-search t)
+            found)
+        (while (and (not found)
+                    (progn (forward-comment (buffer-size)) (not (eobp))))
+          (if (and (looking-at "@\\(?:un\\)?set\\_>")
+                   (save-excursion (skip-chars-backward " \t") (bolp)))
+              (forward-line 1)
+            (setq found t)))
+        found))))
+
+(defun devtools-sql--split-sql (sql)
+  "Return the statements of the text SQL that hold SQL, in order.
+Each is (TEXT . LINE): TEXT the statement, trimmed, without the
+comments above it, LINE the number of lines of SQL before its first
+line.  They split as the query at point does, see
+`devtools-sql--statements'; Postgres leaves out those without SQL too
+\(comments, an empty statement between two ;)."
+  (with-temp-buffer
+    (set-syntax-table sql-mode-syntax-table)
+    (insert sql)
+    (delq nil
+          (mapcar (pcase-lambda (`(,start ,end))
+                    (when (devtools-sql--has-sql-p start end)
+                      (goto-char start)
+                      (save-restriction
+                        (narrow-to-region start end)
+                        (forward-comment (buffer-size)))
+                      (setq start (point))
+                      (cons (string-trim (buffer-substring-no-properties start end))
+                            (1- (line-number-at-pos)))))
+                  (devtools-sql--statements (point-min) (point-max))))))
+
+(defun devtools-sql--statement-parts (sql location)
+  "Return the statements of SQL, a query, with where each is in its file.
+Each is a plist (:sql TEXT :location WHERE): WHERE comes from LOCATION,
+where the query is (see `devtools-sql-execute'), with the statement's
+:line and its :offset, its lines after the query's first.  The lines
+are counted in the query as written, LOCATION's :text, when it splits
+into as many statements, else in SQL.  Nil for a query of one
+statement.  The result buffer shows each above its result, see
+`devtools-sql-result--parts-shown'."
+  (let ((parts (devtools-sql--split-sql sql)))
+    (when (cdr parts)
+      (let* ((written (and (plist-get location :text)
+                           (devtools-sql--split-sql (plist-get location :text))))
+             (lines (mapcar #'cdr (if (length= written (length parts)) written parts))))
+        (cl-mapcar (lambda (part line)
+                     (list :sql (car part)
+                           :location (and location
+                                          (list :file (plist-get location :file)
+                                                :line (+ (plist-get location :line) line)
+                                                :marker (plist-get location :marker)
+                                                :offset line))))
+                   parts lines)))))
 
 (defun devtools-sql--query-bounds-at (pos)
   "Return (START END) of the query at POS.
@@ -1556,6 +1633,14 @@ another datasource, on its pool, see `devtools-sql-query-connection'.
 QUERY, if given, is that query resolved already, its calls made: it is
 sent as is.
 
+A region holding a whole --# ... --! block and another query runs its
+queries one after the other instead, each as \[devtools-sql-run] on it would,
+with its own parameters, datasource and timeout, its parameters' calls
+made when its turn comes; see `devtools-sql--region-units' for what
+the queries are.  The result buffer shows each, with its results under
+it, as it ends; once one fails, the rest do not run.  The writes on
+production are confirmed once, before any runs.
+
 Interactively, on a parameter line (@set or --@ NAME = VALUE, or
 @unset NAME), or with a region holding only such lines, it binds (or
 unbinds) those parameters for this file instead, see
@@ -1573,6 +1658,14 @@ unbinds) those parameters for this file instead, see
   "Run the query between START and END, as `devtools-sql-run' does.
 OTHER is its prefix argument, TIMEOUT its timeout, QUERY the query
 resolved already, if given."
+  (if-let* (((not query))
+            (units (devtools-sql--region-units start end)))
+      (devtools-sql--run-queries units other timeout)
+    (devtools-sql--run-one-query start end other timeout query)))
+
+(defun devtools-sql--run-one-query (start end other &optional timeout query)
+  "Run the query between START and END, as one text.
+See `devtools-sql--run-query'."
   (let ((query (or query (devtools-sql-resolve-query start end)))
         (timeout (if timeout
                      (and (> timeout 0) timeout)
@@ -1591,20 +1684,31 @@ TIMEOUT is in milliseconds; nil or 0 means no limit.  Otherwise like
 `devtools-sql-run', OTHER being its prefix argument and QUERY the query
 resolved already.  Interactively, it asks for the timeout, offering the
 one that would apply (see `devtools-sql-query-timeout'); 0 or none
-means no limit for this run."
+means no limit for this run.  A region of several queries (see
+`devtools-sql-run') runs each with TIMEOUT, or with its own when
+TIMEOUT is nil, the answer left empty."
   (interactive
    (progn
      (unless devtools-sql-connection
        (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-     (pcase-let* ((`(,start ,end) (devtools-sql--query-bounds))
-                  (query (devtools-sql-resolve-query start end)))
-       ;; Whatever stops the run anyway does so before the question.  What
-       ;; is resolved here is what runs: its calls are made once.
-       (when (string-empty-p query)
-         (user-error "No query at point"))
-       (list start end (devtools-sql--read-timeout (devtools-sql-query-timeout start end))
-             current-prefix-arg query))))
-  (devtools-sql-run start end other (or timeout 0) query))
+     (pcase-let ((`(,start ,end) (devtools-sql--query-bounds)))
+       (if (devtools-sql--region-units start end)
+           ;; Several queries: each is read when its turn comes.
+           (let ((answer (read-string "Timeout for each query of this run (default: each one's own): ")))
+             (list start end (and (not (string-blank-p answer))
+                                  (or (devtools-sql-parse-timeout answer) 0))
+                   current-prefix-arg))
+         (let ((query (devtools-sql-resolve-query start end)))
+           ;; Whatever stops the run anyway does so before the question.
+           ;; What is resolved here is what runs: its calls are made once.
+           (when (string-empty-p query)
+             (user-error "No query at point"))
+           (list start end (devtools-sql--read-timeout (devtools-sql-query-timeout start end))
+                 current-prefix-arg query))))))
+  (if-let* (((not query))
+            (units (devtools-sql--region-units start end)))
+      (devtools-sql--run-queries units other timeout)
+    (devtools-sql-run start end other (or timeout 0) query)))
 
 (defun devtools-sql--query-location (start &optional end query)
   "Return where the query from START is in this buffer's file, or nil.
@@ -1644,6 +1748,365 @@ of `devtools-sql-command-profile'.  The connection's or environment's
            (conn (devtools-sql--read-connection profile)))
       (devtools-sql-execute conn profile query nil nil nil nil nil
                             (devtools-sql--default-timeout conn profile)))))
+
+;;; Running several queries one after the other
+
+(defun devtools-sql--region-units (start end)
+  "Return the queries between START and END to run one by one, or nil.
+That is when they hold a whole --# block and another query: each block
+is a query then, and the text between blocks splits into statements as
+the query at point does (see `devtools-sql--query-bounds-at'), each a
+query of its own.  Text without SQL (comments, --@@ settings, @set and
+--@ parameter lines) is no query.  A block the region cuts is the part
+of it inside.  Each query is (START END), in order.  Nil for any other
+region, which runs as one text, see `devtools-sql-run'."
+  (save-excursion
+    (let ((last start)
+          units whole)
+      (goto-char start)
+      (while (progn (skip-chars-forward " \t\n" end) (< (point) end))
+        (pcase-let* ((pos (point))
+                     (`(,block-start ,block-end) (devtools-sql--block-bounds-at pos))
+                     (from (max block-start last))
+                     (to (min block-end end)))
+          (if (<= block-end pos)
+              ;; No query here (a stray --! line): on to the next line.
+              (goto-char (line-beginning-position 2))
+            (when (< from to)
+              (if (save-excursion
+                    (goto-char block-start)
+                    (skip-chars-forward " \t\n" block-end)
+                    (forward-line 0)
+                    (looking-at devtools-sql--query-marker-regexp))
+                  (when (devtools-sql--has-sql-p from to)
+                    (push (list from to) units)
+                    (when (and (<= start (point))
+                               (<= (save-excursion (goto-char block-end)
+                                                   (skip-chars-backward " \t\n" block-start)
+                                                   (point))
+                                   end))
+                      (setq whole t)))
+                (dolist (statement (devtools-sql--statements from to))
+                  (when (apply #'devtools-sql--has-sql-p statement)
+                    (push statement units)))))
+            (setq last (max last to))
+            (goto-char (max to (1+ pos))))))
+      (and whole (cdr units) (nreverse units)))))
+
+(defun devtools-sql--plist-update (plist &rest props)
+  "Return PLIST with PROPS, KEY VALUE..., put in it; PLIST changes."
+  (cl-loop for (key value) on props by #'cddr
+           do (setq plist (plist-put plist key value)))
+  plist)
+
+(defun devtools-sql--prepare-unit (start end other timeout)
+  "Return the query between START and END, of a run of several, ready to run.
+It is a plist, see `devtools-sql-result--info' (:units): what it runs
+on, its timeout and where it is are read from the file now, and its
+parameters checked (see `devtools-sql-prepare-query'); their calls are
+made when its turn comes.  OTHER is the prefix argument of
+`devtools-sql-run', TIMEOUT the one typed for the run, if any, 0 for no
+limit.  Signal a `user-error' saying where the query is if it cannot
+run."
+  (let ((line (line-number-at-pos (save-excursion (goto-char start)
+                                                  (skip-chars-forward " \t\n" end)
+                                                  (point)))))
+    (condition-case err
+        (let* ((conn (devtools-sql-query-connection start end))
+               (file-conn (devtools-sql--file-connection conn (current-buffer)))
+               (prepared (devtools-sql-prepare-query start end)))
+          (list :state 'waiting :prepared prepared
+                :preview (string-trim (plist-get prepared :sql))
+                :sql nil :connection conn :file-connection file-conn
+                :use-session (and (devtools-sql--use-session-p other) (not file-conn))
+                :target nil
+                :timeout (if timeout
+                             (and (> timeout 0) timeout)
+                           (devtools-sql-query-timeout start end))
+                :location (devtools-sql--query-location start)
+                :results nil :error nil :elapsed nil :tx nil :parts nil
+                :max-rows nil :confirmed nil))
+      (user-error (user-error "Query at line %d: %s" line (error-message-string err))))))
+
+(defun devtools-sql--run-queries (bounds other &optional timeout)
+  "Run the queries BOUNDS of this buffer one after the other.
+BOUNDS are (START END) lists, see `devtools-sql--region-units'; OTHER
+and TIMEOUT are as for `devtools-sql-run', nil TIMEOUT meaning each
+query's own.  Each is read and checked first: if one cannot run, none
+does."
+  (let ((units (mapcar (pcase-lambda (`(,start ,end))
+                         (devtools-sql--prepare-unit start end other timeout))
+                       bounds)))
+    (pulse-momentary-highlight-region (caar bounds) (cadr (car (last bounds))))
+    (devtools-sql--start-queries units (current-buffer) devtools-sql-profile
+                                 devtools-sql-connection devtools-sql-query-name)))
+
+(defun devtools-sql--confirm-units (units profile)
+  "Ask once before UNITS, queries of PROFILE, run, if some may write on production.
+See `devtools-sql-confirm-write'; each is taken as written, the values
+of its parameters as written too, before it ran.  Signal a `user-error'
+if the answer is no; else those UNITS get :confirmed, not to be asked
+again when they run."
+  (when-let* ((writes (seq-filter (lambda (unit)
+                                    (devtools-sql--write-needs-confirmation-p
+                                     (plist-get unit :connection) profile
+                                     (devtools-sql-result--unit-sql unit)))
+                                  units)))
+    (let ((ids (delete-dups (mapcar (lambda (unit)
+                                      (devtools-sql--server-id (plist-get unit :connection) profile))
+                                    writes))))
+      (unless (y-or-n-p (format "Run %s on %s: %s? "
+                                (if (cdr writes) (format "%d writes" (length writes)) "this write")
+                                (mapconcat (lambda (id) (propertize id 'face (devtools-profile-face profile)))
+                                           ids ", ")
+                                (mapconcat (lambda (unit)
+                                             (devtools-sql--query-summary
+                                              (devtools-sql-result--unit-sql unit)))
+                                           writes "; ")))
+        (user-error "Nothing run on %s" (string-join ids ", "))))
+    (dolist (unit writes)
+      (plist-put unit :confirmed t))))
+
+(defun devtools-sql--start-queries (units source profile conn name)
+  "Run UNITS, queries of a run of several, one after the other.
+SOURCE is the query file's buffer, PROFILE its environment, CONN its
+datasource and NAME its name, nil for the default file: its result
+buffer shows them, each followed by its results as soon as it ends.
+Before any runs, the writes on production are confirmed (once for all,
+see `devtools-sql--confirm-units'), and their connections brought up
+to date, see `devtools-sql--refresh-connection'."
+  (dolist (unit units)
+    (plist-put unit :connection (devtools-sql--current-connection (plist-get unit :connection)
+                                                                   profile)))
+  (devtools-sql--confirm-units units profile)
+  (when (and (buffer-live-p source) (seq-some (lambda (unit) (plist-get unit :use-session)) units))
+    (devtools-sql--check-session-free source))
+  ;; Fail before touching the result buffer if the server cannot start.
+  (devtools-server)
+  (let ((conn (devtools-sql--current-connection conn profile))
+        refreshed)
+    (when (buffer-live-p source)
+      (with-current-buffer source
+        (setq devtools-sql-connection conn)))
+    (dolist (unit units)
+      (let ((unit-conn (plist-get unit :connection)))
+        (unless (member (plist-get unit-conn :name) refreshed)
+          (push (plist-get unit-conn :name) refreshed)
+          (devtools-sql--refresh-connection unit-conn profile))))
+    (let* ((run (list 'run))
+           (buffer (devtools-sql-result-start-queries conn profile #'devtools-sql--rerun-queries
+                                                      units name source)))
+      (with-current-buffer buffer
+        (setq devtools-sql-result--info (plist-put devtools-sql-result--info :run run)))
+      (devtools-sql--run-unit buffer run 0))))
+
+(defun devtools-sql--queries-current-p (buffer run)
+  "Return non-nil if the run of several queries RUN is BUFFER's latest run."
+  (and (buffer-live-p buffer)
+       (eq run (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :run))))
+
+(defun devtools-sql--unit-location (unit sql)
+  "Return where UNIT is in its file, with :text when it differs from SQL.
+See `devtools-sql--query-location'."
+  (let ((location (plist-get unit :location))
+        (text (string-trim (or (plist-get (plist-get unit :prepared) :text) ""))))
+    (if (and location (not (plist-get location :text)) (not (equal text sql)))
+        (append location (list :text text))
+      location)))
+
+(defun devtools-sql--run-unit (buffer run index &optional limit skip only)
+  "Run the query INDEX (from 0) of the run of several queries RUN of BUFFER.
+BUFFER is the result buffer showing them.  Its parameters' calls are
+made now, see `devtools-sql-resolve-prepared', unless it ran before
+\(\\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun]): its SQL is run as it ran.  When it ends well, the next
+one runs, unless ONLY; when it fails, the rest do not.  LIMIT and SKIP
+are as for `devtools-sql-execute', to fetch more rows of it, which
+ONLY does."
+  (when (and (devtools-sql--queries-current-p buffer run)
+             (if (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :stopped)
+                 ;; Cancelled between two queries.
+                 (progn (devtools-sql--queries-ended buffer run) nil)
+               t))
+    (let* ((info (buffer-local-value 'devtools-sql-result--info buffer))
+           (cell (nthcdr index (plist-get info :units)))
+           (unit (car cell))
+           (source (plist-get info :source))
+           (profile (plist-get info :profile))
+           (started (float-time)))
+      (cl-flet ((update (&rest props)
+                  (setcar cell (apply #'devtools-sql--plist-update (car cell) props))
+                  (setq unit (car cell))))
+        (condition-case err
+            (let* ((sql (or (plist-get unit :sql)
+                            (devtools-sql-resolve-prepared (plist-get unit :prepared) source)))
+                   (conn (plist-get unit :connection))
+                   (session-buffer (and (plist-get unit :use-session) (buffer-live-p source) source))
+                   (max-rows (or limit (plist-get unit :max-rows) devtools-sql-result-max-rows))
+                   (run-id (devtools-sql-new-run-id (and (buffer-live-p source) source))))
+              ;; After its parameters and calls, as for one query (see
+              ;; `devtools-sql-execute'): the header line, the history
+              ;; and the time it took start here.
+              (setq started (float-time))
+              (update :sql sql :location (devtools-sql--unit-location unit sql)
+                      :target (if session-buffer 'session 'pool) :max-rows max-rows
+                      :started started)
+              (let ((devtools-sql--write-confirmed (plist-get unit :confirmed)))
+                (devtools-sql-confirm-write conn profile sql))
+              (when session-buffer
+                (devtools-sql--check-session-free session-buffer))
+              (update :state 'running)
+              (devtools-sql-result-update-queries buffer)
+              (with-current-buffer buffer
+                (setq devtools-sql-result--cancel-function
+                      (lambda () (devtools-sql--stop-queries buffer run run-id))))
+              (when session-buffer
+                (with-current-buffer session-buffer
+                  (setq devtools-sql--session-busy t)))
+              (devtools-sql-server-execute
+               conn profile sql
+               (lambda (response error)
+                 (devtools-sql--unit-ended buffer run index response error started
+                                           session-buffer skip only))
+               session-buffer run-id
+               (if skip (- max-rows skip) max-rows) skip (plist-get unit :timeout)))
+          (error
+           ;; A call of a parameter failed, or the write was refused:
+           ;; nothing was sent.
+           (update :state 'failed :error (list :message (error-message-string err))
+                   :elapsed (- (float-time) started))
+           (devtools-sql--queries-ended buffer run)))))))
+
+(defun devtools-sql--unit-ended (buffer run index response error started session-buffer
+                                        skip only)
+  "Record how the query INDEX of the run of several queries RUN ended.
+RESPONSE or ERROR is the server's reply; STARTED when it was sent, on
+SESSION-BUFFER's session if non-nil.  The run is recorded, see
+`devtools-sql-run-functions', even when BUFFER shows another one by
+now.  Otherwise the query shows its results, or its error; then the
+next one runs, unless ONLY or it failed.  SKIP is as for
+`devtools-sql--run-unit'."
+  (when (buffer-live-p session-buffer)
+    (with-current-buffer session-buffer
+      (setq devtools-sql--session-busy nil)))
+  (let* ((current (devtools-sql--queries-current-p buffer run))
+         (info (and (buffer-live-p buffer) (buffer-local-value 'devtools-sql-result--info buffer)))
+         (cell (nthcdr index (plist-get info :units)))
+         (unit (car cell))
+         (profile (plist-get info :profile))
+         (conn (plist-get unit :connection))
+         (sql (plist-get unit :sql))
+         (location (plist-get unit :location))
+         (results (append (plist-get response :results) nil))
+         (commands (mapcar (lambda (set) (plist-get set :command)) results))
+         (joined (and skip response
+                      (devtools-sql-result-join-rows (plist-get unit :results) results))))
+    (run-hook-with-args 'devtools-sql-after-execute-functions conn profile (and response commands))
+    (run-hook-with-args 'devtools-sql-run-functions
+                        (devtools-sql-run-entry
+                         conn profile (plist-get info :name) location sql
+                         (plist-get unit :target) started
+                         :rows (plist-get (seq-find (lambda (set) (plist-get set :columns))
+                                                    (reverse results))
+                                          :totalRows)
+                         :commands commands :error (plist-get error :message)
+                         :timeout (plist-get unit :timeout)
+                         :file-connection (plist-get (plist-get unit :file-connection) :name)))
+    (when current
+      (cl-flet ((update (&rest props)
+                  (setcar cell (apply #'devtools-sql--plist-update (car cell) props))))
+        (when session-buffer
+          (update :tx (or (plist-get response :txStatus)
+                          (plist-get (plist-get error :data) :txStatus))))
+        (cond
+         (error
+          (update :state 'failed :elapsed (- (float-time) started)
+                  :error (if (devtools-sql--session-gone-p error)
+                             (plist-put (copy-sequence error) :message
+                                        (concat (plist-get error :message)
+                                                ".  Run again to start a new session."))
+                           error))
+          (devtools-sql--queries-ended buffer run))
+         ((and skip (not joined))
+          ;; Not the results shown any more: all of them again.
+          (devtools-sql--run-unit buffer run index (plist-get unit :max-rows) nil only))
+         (t
+          (let* ((saved (devtools-saved-add-results
+                         profile (plist-get conn :name) sql
+                         (if joined
+                             (plist-put (copy-sequence response) :results (vconcat joined))
+                           response)
+                         (plist-get location :description)))
+                 (statement 0)
+                 (sets (mapcar (lambda (set)
+                                 (append (list :unit (1+ index) :statement (cl-incf statement))
+                                         set))
+                               (plist-get saved :results))))
+            (update :state 'done :results sets :elapsed (- (float-time) started)
+                    :parts (devtools-sql--statement-parts sql location)))
+          (if (or only (null (cdr cell)))
+              (devtools-sql--queries-ended buffer run)
+            (devtools-sql-result-update-queries buffer)
+            ;; Out of the server's process filter: its calls may wait for
+            ;; replies from the server.
+            (run-at-time 0 nil #'devtools-sql--run-unit buffer run (1+ index)))))))))
+
+(defun devtools-sql--stop-queries (buffer run run-id)
+  "Cancel the run of several queries RUN of BUFFER: the query running, RUN-ID.
+The rest do not run.  Return non-nil if the run had not ended."
+  (when (devtools-sql--queries-current-p buffer run)
+    (with-current-buffer buffer
+      (setq devtools-sql-result--info (plist-put devtools-sql-result--info :stopped t)))
+    (devtools-sql-cancel-run run-id)
+    t))
+
+(defun devtools-sql--queries-ended (buffer run)
+  "End the run of several queries RUN of BUFFER: those left do not run.
+They show as not run when one failed."
+  (when (devtools-sql--queries-current-p buffer run)
+    (let* ((units (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :units))
+           (failed (seq-some (lambda (unit) (eq (plist-get unit :state) 'failed)) units)))
+      (cl-loop for cell on units
+               when (memq (plist-get (car cell) :state) '(waiting running))
+               do (setcar cell (devtools-sql--plist-update (car cell) :state 'skipped)))
+      (devtools-sql-result-end-queries buffer (if failed 'failed 'done)))))
+
+(defun devtools-sql--rerun-queries (&optional limit skip unit)
+  "Run again the queries of a run of several, of the current result buffer.
+Each that ran runs its SQL again, values in place, on what it ran on,
+with its timeout and row limit; one that did not run is read when its
+turn comes, as it would have been.  With UNIT, the number of one of
+them, only that one runs, showing up to LIMIT rows of each result,
+those after SKIP added to the ones shown, see
+`devtools-sql-result-fetch-more'.  The `devtools-sql-result--rerun-function'
+of such a buffer."
+  (let* ((buffer (current-buffer))
+         (info devtools-sql-result--info)
+         (units (plist-get info :units))
+         (source (plist-get info :source))
+         (profile (plist-get info :profile)))
+    (if unit
+        (let* ((cell (nthcdr (1- unit) units))
+               (conn (devtools-sql--current-connection (plist-get (car cell) :connection) profile)))
+          (devtools-sql-confirm-write conn profile (plist-get (car cell) :sql))
+          (when (and (plist-get (car cell) :use-session) (buffer-live-p source))
+            (devtools-sql--check-session-free source))
+          (devtools-server)
+          (devtools-sql--refresh-connection conn profile)
+          (setcar cell (devtools-sql--plist-update (copy-sequence (car cell))
+                                                   :connection conn :confirmed t))
+          (let ((run (list 'run)))
+            (devtools-sql-result-restart-queries buffer run)
+            (devtools-sql--run-unit buffer run (1- unit) limit skip t)))
+      (devtools-sql--start-queries
+       (mapcar (lambda (unit)
+                 (devtools-sql--plist-update
+                  (copy-sequence unit)
+                  :state 'waiting :results nil :error nil :elapsed nil :tx nil :parts nil
+                  :started nil :target nil :confirmed nil
+                  ;; What ran runs again as it ran.
+                  :sql (and (memq (plist-get unit :state) '(done failed)) (plist-get unit :sql))))
+               units)
+       source profile (plist-get info :connection) (plist-get info :name)))))
 
 (defun devtools-sql-begin ()
   "Begin a transaction on the session of this query file.

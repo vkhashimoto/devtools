@@ -59,6 +59,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'devtools-calls)
+(require 'sql)
 
 (declare-function devtools-sql--marked-query-at "devtools-sql" (pos))
 (declare-function devtools-sql--block-bounds-at "devtools-sql" (pos))
@@ -514,12 +515,24 @@ from the parameter lines of the file (see
   @set name = value
 
 A value is the rest of the line, used as is: a string needs its quotes,
---@ name = \\='acme\\='.  :name counts only in the SQL itself, not in
+--@ name = \='acme\='.  :name counts only in the SQL itself, not in
 string literals, quoted names or comments, and not in a `::' cast.
 The {{(FN ARG ...)}} calls in the values of the parameters it refers to
 are made, each time, see `devtools-sql-parameter-values'.  Signal a
 `user-error', so that nothing runs, if a parameter has no value, a call
 fails or an @set line is not NAME = VALUE."
+  (devtools-sql-resolve-prepared (devtools-sql-prepare-query start end) (current-buffer)))
+
+(defun devtools-sql-prepare-query (start end)
+  "Read the query between START and END, to resolve it later.
+Return a plist: :text, the query as written; :values, the values of
+the parameters that apply to it now, as written (see
+`devtools-sql-query-settings'); :used, the parameters it refers to;
+:sql, the query with those values in place as written, their calls not
+made yet; :profile, the environment the calls are made in.  Signal a
+`user-error' as `devtools-sql-resolve-query' does, but for a call
+failing: no call is made here.  `devtools-sql-resolve-prepared' makes
+them and returns the query to run, even after the file changed."
   (let* ((values (devtools-sql-query-settings start end))
          (scan (devtools-sql--scan start end values))
          (missing (plist-get scan :missing)))
@@ -543,10 +556,35 @@ fails or an @set line is not NAME = VALUE."
                       (format "bind %s with %s on a line @set %s = value, or set %s in the query's --# ... --! block"
                               (if (cdr missing) "them" "it") run (car missing)
                               (if (cdr missing) "them" "it"))))))
-    (let ((made (devtools-sql-parameter-values (plist-get scan :used) values)))
-      (unless (eq made values)
-        (setq scan (devtools-sql--scan start end made))))
-    (string-trim (plist-get scan :sql))))
+    (list :text (buffer-substring-no-properties start end)
+          :values values
+          :used (plist-get scan :used)
+          :sql (plist-get scan :sql)
+          :profile devtools-sql-profile)))
+
+(defun devtools-sql-resolve-prepared (prepared &optional buffer)
+  "Return the query PREPARED stands for as it is to be run, trimmed.
+PREPARED is what `devtools-sql-prepare-query' returns: the calls in
+the values of the parameters the query refers to are made now, in its
+environment, see `devtools-sql-parameter-values', from BUFFER, the
+query file's, if still there.  Signal a `user-error' naming the
+parameter if a call fails."
+  (let* ((values (plist-get prepared :values))
+         (made (if (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (let ((devtools-sql-profile (plist-get prepared :profile)))
+                       (devtools-sql-parameter-values (plist-get prepared :used) values)))
+                 (with-temp-buffer
+                   ;; The calls look in the query file's environment.
+                   (setq-local devtools-sql-profile (plist-get prepared :profile))
+                   (devtools-sql-parameter-values (plist-get prepared :used) values)))))
+    (string-trim
+     (if (eq made values)
+         (plist-get prepared :sql)
+       (with-temp-buffer
+         (set-syntax-table sql-mode-syntax-table)
+         (insert (plist-get prepared :text))
+         (plist-get (devtools-sql--scan (point-min) (point-max) made) :sql))))))
 
 (provide 'devtools-sql-parameters)
 ;;; devtools-sql-parameters.el ends here

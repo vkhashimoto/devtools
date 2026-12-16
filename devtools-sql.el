@@ -2765,7 +2765,7 @@ one are not listed."
   "C-c C-e" #'devtools-sql-export-query
   "C-c C-k" #'devtools-sql-cancel
   "C-c C-d" #'devtools-sql-describe-table
-  "C-c C-u" #'devtools-sql-parameters-clear
+  "C-c C-u" #'devtools-sql-parameters-unbind
   "C-c C-t" #'devtools-sql-run-with-timeout
   "C-c C-z" #'devtools-sql-repl-for-buffer
   "C-c C-r" #'devtools-sql-switch-to-result

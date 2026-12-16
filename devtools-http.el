@@ -118,7 +118,7 @@ sends no User-Agent at all."
   "Parameters bound in this request file, an alist of (NAME . VALUE).
 Running a #@ or @ NAME = VALUE line outside blocks on its own
 \(\\[devtools-http-send] on it, or on a region of such lines) binds it until
-@unset, the end of the buffer or \\[devtools-http-parameters-clear].  The header
+@unset, the end of the buffer or \\[devtools-http-parameters-unbind].  The header
 line shows them, except those the block at point sets too.")
 (put 'devtools-http-parameters-bound 'permanent-local t)
 
@@ -502,6 +502,19 @@ Read once per change of the buffer, see
         devtools-http--parameters-bound-lines nil)
   (force-mode-line-update)
   (message "No parameters bound"))
+
+(defun devtools-http-parameters-unbind (&optional pick)
+  "Unbind parameters bound in this request file.
+On an #@, @ or @unset line, or with a region holding only such lines,
+unbind the parameters they name; elsewhere unbind them all, see
+`devtools-http-parameters-clear'.  With PICK, interactively
+\\[universal-argument], ask which bound parameter to unbind, each
+offered with its value."
+  (interactive "P")
+  (devtools-parameters--unbind-command pick 'devtools-http-parameters-bound
+                                       'devtools-http--parameters-bound-lines
+                                       #'devtools-http--set-lines
+                                       #'devtools-http-parameters-clear))
 
 ;;; Reading a request
 
@@ -1796,7 +1809,7 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-c" #'devtools-http-send
   "C-c C-k" #'devtools-http-cancel
   "C-c C-t" #'devtools-http-send-with-timeout
-  "C-c C-u" #'devtools-http-parameters-clear
+  "C-c C-u" #'devtools-http-parameters-unbind
   "C-c C-v" #'devtools-show-value
   "C-c C-y" #'devtools-saved-insert-number
   "C-c C-r" #'devtools-http-switch-to-response

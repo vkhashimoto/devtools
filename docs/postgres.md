@@ -582,6 +582,21 @@ ran), besides "in transaction" in the header lines:
 They follow each run, and go when the session does: the connection reopened
 with new settings, or the server stopped, which rolls the transaction back.
 
+`COMMIT`, `END`, `ROLLBACK` or `ABORT` end the transaction however you run
+them from the file: `C-c C-c`, `C-c C-s`, a region, or `C-u C-u` into a
+temporary result buffer.  While the session is in a transaction (or a failed
+one), a query that acts on it (those, `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`,
+`PREPARE TRANSACTION`) runs on the session even when it would go to the pool
+(`C-u`, or `devtools-sql-query-files-use-session` nil): the pool has no
+transaction to end, so it would stay open.  It says `devtools: run on the
+session of app.sql, which holds the transaction`.  A query that begins a
+transaction of its own first (`BEGIN; ...; COMMIT;`) goes where you asked, and
+so does one run on another datasource (`--@@ datasource`).  Once the
+transaction fails or ends, the header lines of the result buffers (the file's
+and temporary ones) showing runs made in it say so too, instead of "in
+transaction"; `ROLLBACK TO` a savepoint leaves it open.  Another query file
+has a session of its own: a `COMMIT` there does not end this one.
+
 ## When the profile or password changes
 
 Each run picks up the connection as the profile defines it now.  The server

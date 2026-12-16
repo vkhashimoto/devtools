@@ -26,7 +26,9 @@
 ;; C-c C-k cancels what the file is running; C-c C-w copies the query
 ;; to another query file, of another environment say; C-c C-d
 ;; describes the table at point, see devtools-sql-table.el; M-n and M-p
-;; move to the next and previous query; C-S-o goes to a query of the
+;; move to the next and previous query, and M-S-n and M-S-p move the
+;; line at point (or the region's) down and up, see
+;; devtools-move-line.el; C-S-o goes to a query of the
 ;; file, by its --# description, see `devtools-imenu'.  M-f, M-b, M-d
 ;; and M-DEL take a run of * as a word, see `devtools-sql-forward-word'.
 ;; C-c C-S-c comments out the query at point, or uncomments it, see
@@ -2758,6 +2760,8 @@ one are not listed."
 (autoload 'devtools-find-open-environment "devtools-find-open" nil t)
 (autoload 'devtools-show-value "devtools-show-value" nil t)
 (autoload 'devtools-sql-comment-statement "devtools-sql-comment" nil t)
+(autoload 'devtools-move-line-down "devtools-move-line" nil t)
+(autoload 'devtools-move-line-up "devtools-move-line" nil t)
 
 (defvar-keymap devtools-sql-query-mode-map
   "C-c C-c" #'devtools-sql-run
@@ -2779,6 +2783,8 @@ one are not listed."
   "<remap> <backward-kill-word>" #'devtools-sql-backward-kill-word
   "M-n" #'devtools-sql-next-query
   "M-p" #'devtools-sql-previous-query
+  "M-N" #'devtools-move-line-down
+  "M-P" #'devtools-move-line-up
   "C-S-o" #'devtools-imenu
   "C-c C-o" #'devtools-find-open-environment
   "C-c C-b" #'devtools-sql-begin)

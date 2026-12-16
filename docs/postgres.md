@@ -462,6 +462,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |
 | `C-c C-S-c` | Comment out the query at point, or the region's lines; on one commented out, uncomment it (see [Commenting out a query](#commenting-out-a-query)) |
 | `M-n` / `M-p` | Next / previous query, at its first line (its `--#` line); `M-p` in a query goes to its start first.  Queries of comments or `--@@` lines only are skipped, not those of parameter lines; a count repeats |
+| `M-S-n` / `M-S-p` | Move the line at point down / up (`M-N` / `M-P`); with a region, all its lines, and the region stays to move again; a count moves that many lines |
 | `C-S-o`     | Go to a `--#` description of this file (`consult-imenu`, else `imenu`) |
 | `C-c C-o`   | Go to another open file of the environment; `C-u` for the open query files of every environment (see [Open files](environments.md#open-files)) |
 | `M-x devtools-sql-run-string` | Type a query and run it (outside a query file: pick a connection; runs on the pool) |

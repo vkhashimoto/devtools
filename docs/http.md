@@ -216,6 +216,7 @@ GET /health
 | `C-c C-v` | Show the request at point as it would be sent, without sending it; on a parameter or setting line, its value; on a `{{(…)}}` call, what it returns (see [Seeing a value](#seeing-a-value)) |
 | `C-c C-y` | Insert the number of a response or result set kept, picked by its alias (`last`, `previous`…) or what it was (see [Saved responses](#saved-responses)) |
 | `M-n` / `M-p` | Next / previous request, at its `##` line (a block without its `#!` too); `M-p` in a block goes to its own first; a count repeats |
+| `M-S-n` / `M-S-p` | Move the line at point down / up (`M-N` / `M-P`); with a region, all its lines, and the region stays to move again; a count moves that many lines |
 | `C-S-o`   | Go to a request of this file, by its `##` description (`consult-imenu`, else `imenu`) |
 | `C-c C-o` | Go to another open file of the environment; `C-u` for the open request files of every environment (see [Open files](environments.md#open-files)) |
 

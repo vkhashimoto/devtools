@@ -26,8 +26,9 @@
 ;; - Outside blocks, a line applies to nothing by itself.  Run on its
 ;;   own (C-c C-c on it, or on a region of such lines), it binds its
 ;;   parameter for the query file (`devtools-sql-parameters-bound'),
-;;   shown in the header line, until @unset, C-c C-u (unbind them all)
-;;   or the buffer goes.  Every query referring to it uses that value.
+;;   shown in the header line, until @unset, C-c C-u (on its line, or a
+;;   region of them, unbind theirs; elsewhere unbind them all; C-u C-c
+;;   C-u asks which one) or the buffer goes.  Every query referring to it uses that value.
 ;; - A block's own lines win over what is bound.
 ;;
 ;; The header line shows what applies at point: the bound values, and,
@@ -376,7 +377,7 @@ NAME to VALUE: edited, or deleted, it gave no value to this run."
   "Parameters bound in this query file, an alist of (NAME . VALUE).
 Running an @set line on its own (\\[devtools-sql-run] on it, or on a
 region of such lines) binds its parameter until @unset, the end of the
-buffer or \\[devtools-sql-parameters-clear].  The header line shows them,
+buffer or \\[devtools-sql-parameters-unbind].  The header line shows them,
 except those the block at point sets too, see
 `devtools-sql-parameters-header'.")
 
@@ -475,6 +476,83 @@ Where each was bound is kept, see `devtools-sql--parameters-bound-lines'."
         devtools-sql--parameters-bound-lines nil)
   (force-mode-line-update)
   (message "No parameters bound"))
+
+;;; Unbinding some of them
+
+(defun devtools-parameters--read-bound (bound)
+  "Ask which of the parameters BOUND, (NAME . VALUE) pairs, to unbind.
+Each is offered with its value; return the name picked."
+  (let ((names (mapcar #'car bound)))
+    (completing-read
+     "Unbind parameter: "
+     (lambda (string predicate action)
+       (if (eq action 'metadata)
+           `(metadata (category . devtools-parameter)
+                      (annotation-function
+                       . ,(lambda (name)
+                            (when-let* ((value (cdr (assoc-string name bound t))))
+                              (propertize (concat " = " (truncate-string-to-width
+                                                         (string-replace "\n" " " value) 60 nil nil "…"))
+                                          'face 'completions-annotations)))))
+         (complete-with-action action names string predicate)))
+     nil t)))
+
+(defun devtools-parameters--unbind-names (names bound-var lines-var)
+  "Unbind the parameters NAMES of this buffer, and say which were bound.
+BOUND-VAR holds what is bound, (NAME . VALUE) pairs, and LINES-VAR
+where, as `devtools-sql-parameters-bound' and
+`devtools-sql--parameters-bound-lines' do."
+  (let (unbound missing)
+    (dolist (name (seq-uniq names #'string-equal-ignore-case))
+      (if (assoc-string name (symbol-value bound-var) t)
+          (progn
+            (set bound-var (devtools-parameters--unbind name (symbol-value bound-var)))
+            (set lines-var (devtools-parameters--unbind name (symbol-value lines-var)))
+            (push name unbound))
+        (push name missing)))
+    (force-mode-line-update)
+    (message "%s" (string-join
+                   (delq nil (list (and unbound (concat "Unbound " (string-join (nreverse unbound) ", ")))
+                                   (and missing (format "%s %s not bound"
+                                                        (string-join (nreverse missing) ", ")
+                                                        (if (cdr missing) "were" "was")))))
+                   "; "))))
+
+(defun devtools-parameters--unbind-command (pick bound-var lines-var set-lines clear)
+  "Unbind some of this buffer's parameters, or all of them.
+PICK non-nil asks which bound one to unbind.  Else on parameter lines,
+the region's or the line at point, unbind the parameters they name,
+whatever their values; elsewhere call CLEAR, which unbinds them all.
+BOUND-VAR and LINES-VAR are as for `devtools-parameters--unbind-names';
+SET-LINES returns the parameter lines between two positions, as
+`devtools-sql--set-lines' does."
+  (cond
+   (pick
+    (unless (symbol-value bound-var)
+      (user-error "No parameters bound"))
+    (devtools-parameters--unbind-names
+     (list (devtools-parameters--read-bound (symbol-value bound-var))) bound-var lines-var))
+   ((when-let* ((lines (if (use-region-p)
+                           (funcall set-lines (region-beginning) (region-end))
+                         (funcall set-lines (line-beginning-position) (line-end-position)))))
+      (devtools-parameters--unbind-names (mapcar #'car lines) bound-var lines-var)
+      (when (use-region-p)
+        (deactivate-mark))
+      t))
+   (t (funcall clear))))
+
+(defun devtools-sql-parameters-unbind (&optional pick)
+  "Unbind parameters bound in this query file.
+On an @set, --@ or @unset line, or with a region holding only such
+lines, unbind the parameters they name; elsewhere unbind them all, see
+`devtools-sql-parameters-clear'.  With PICK, interactively
+\\[universal-argument], ask which bound parameter to unbind, each
+offered with its value."
+  (interactive "P")
+  (devtools-parameters--unbind-command pick 'devtools-sql-parameters-bound
+                                       'devtools-sql--parameters-bound-lines
+                                       #'devtools-sql--set-lines
+                                       #'devtools-sql-parameters-clear))
 
 ;;; The header line
 

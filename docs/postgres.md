@@ -230,8 +230,12 @@ SQL).  Where the values come from:
   (`C-c C-c` with the cursor on it, or on a region holding only such lines) and it
   **binds** the parameter for that query file: nothing is sent, the header line
   shows what is bound (`ida=1 customer='acme'`), and every query referring to it
-  uses that value until you change it, `@unset name` (run the same way), unbind
-  them all with `C-c C-u`, or close the buffer.
+  uses that value until you change it, `@unset name` (run the same way),
+  **unbind** it (see below), or close the buffer.
+- **Unbinding.**  `C-c C-u` on a parameter line (or a region of them) unbinds
+  the parameters it names, whatever value it has, without an `@unset` line;
+  anywhere else it unbinds them all.  `C-u C-c C-u` asks which bound parameter
+  to unbind, each offered with its value.
 - **A block's own lines win** over what is bound.
 - **What a run used lights up.**  When a query runs from the file (`C-c C-c`,
   `C-c C-t`, `C-c C-e`), the lines that gave the values of the parameters it
@@ -459,7 +463,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-z`   | psql REPL for this file's connection                         |
 | `C-c C-r`   | Go to this file's result buffer, whichever datasource ran its last query (its window if it shows, else shown as a run shows it); `C-c C-r` there comes back.  It takes the key from `sql-mode`'s `sql-send-region`, still on `M-x` |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
-| `C-c C-u`   | Unbind every parameter bound in this file                    |
+| `C-c C-u`   | Unbind every parameter bound in this file; on a parameter line (or a region of them), only those; `C-u` asks which one |
 | `C-c C-v`   | Show the query at point as it would run, parameters replaced and their calls made; on a parameter line, its value; on a `{{(…)}}` call, what it returns (see [Parameters](#parameters)) |
 | `C-c C-y`   | Insert the number of a result set or response kept, picked by its alias (`last`, `previous`…) or what it was (see [Parameters](#parameters)) |
 | `C-c C-w`   | Copy the query at point, or the region, to another query file (see below); `C-u` asks for an environment |

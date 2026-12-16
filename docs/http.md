@@ -151,6 +151,8 @@ descriptions too; `C-c d o` goes back to the file shown before.  See
 - **Outside blocks**, a line applies to nothing by itself: `C-c C-c` on it (or on a
   region holding only such lines) **binds** it for the file, shown in the header
   line, until `@unset name` (run the same way), `C-c C-u` or the buffer goes.
+  `C-c C-u` on a parameter line (or a region of them) unbinds only those,
+  anywhere else all of them; `C-u C-c C-u` asks which bound one to unbind.
   Unlike REST Client, `@id = 42` at the top of the file is not used until you run it.
 - A block's own lines win over what is bound; a parameter without a value stops
   the request, naming it.  `{{$guid}}` and other non-names are sent as written.
@@ -211,7 +213,7 @@ GET /health
 | `C-u C-u C-c C-c` | Send it into a new response buffer of its own, which later sends leave alone (see [Temporary response buffers](#temporary-response-buffers)); `C-u` alone changes nothing |
 | `C-c C-t` | Send it once with a timeout you type (`0` or `none`: no limit); `C-u C-u` into a new response buffer |
 | `C-c C-k` | Cancel what this file is sending                                |
-| `C-c C-u` | Unbind every parameter bound in this file                       |
+| `C-c C-u` | Unbind every parameter bound in this file; on a parameter line (or a region of them), only those; `C-u` asks which one |
 | `C-c C-r` | Go to this file's response buffer (its window if it shows, else shown as a send shows it); `C-c C-r` there comes back |
 | `C-c C-v` | Show the request at point as it would be sent, without sending it; on a parameter or setting line, its value; on a `{{(…)}}` call, what it returns (see [Seeing a value](#seeing-a-value)) |
 | `C-c C-y` | Insert the number of a response or result set kept, picked by its alias (`last`, `previous`…) or what it was (see [Saved responses](#saved-responses)) |

@@ -261,7 +261,7 @@
         (should (equal devtools-sql-parameters-bound '(("name" . "'acme'"))))
         ;; C-c C-u unbinds them all.
         (should (eq (keymap-lookup devtools-sql-query-mode-map "C-c C-u")
-                    #'devtools-sql-parameters-clear))
+                    #'devtools-sql-parameters-unbind))
         (devtools-sql-parameters-clear)
         (should-not devtools-sql-parameters-bound)
         (should-not (string-match-p "name=" (devtools-sql--header-line)))))))

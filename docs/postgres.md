@@ -90,7 +90,10 @@ descriptions too; `C-c d o` goes back to the file shown before.  See
 below marks, unless a region is active: the text between blank lines, or the
 statement at point in it (see below).  A query with blank lines in it ends with
 a `--!` line; from its `--#` line to there, it is one query wherever point is in
-it:
+it.  Once a run from a region starts (`C-c C-c`, `C-c C-s`, `C-c C-t`, `C-c
+C-e`, or binding its parameter lines), the region goes, so the next `C-c C-c`
+runs the query at point again; a run that stops before it starts (a parameter
+without a value, say) leaves it, to fix and run again:
 
 ```sql
 --# Monthly revenue

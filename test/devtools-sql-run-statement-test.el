@@ -237,6 +237,9 @@ the :line of its location, its :text there and its :timeout."
     (activate-mark)
     (let ((run (devtools-sql-run-statement-test--call #'devtools-sql-run-statement)))
       (should (equal (plist-get run :query) "select 1; select 2;"))
+      ;; The run drops the region; selected again, C-c C-c runs the same.
+      (should-not (region-active-p))
+      (activate-mark)
       (should (equal (devtools-sql-run-statement-test--call #'devtools-sql-run) run)))
     ;; In a --# query: its parameter applies.
     (devtools-sql-run-statement-test--goto "select :customer")

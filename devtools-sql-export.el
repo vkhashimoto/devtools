@@ -336,7 +336,8 @@ for.  CONFIRMED non-nil means it was."
                                 (current-buffer) (devtools-sql--use-session-p other)
                                 devtools-sql-query-name
                                 (devtools-sql--query-location start end query)
-                                nil timeout))))
+                                nil timeout)
+      (deactivate-mark))))
 
 (defun devtools-sql-export--result-number ()
   "Return the number (from 1) of the result `devtools-sql-export-result' exports.

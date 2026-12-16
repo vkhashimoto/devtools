@@ -1759,11 +1759,14 @@ unbinds) those parameters for this file instead, see
                              (devtools-sql--prefix-temporary-p current-prefix-arg))))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (unless (and (called-interactively-p 'any)
-               (if (use-region-p)
-                   (devtools-sql-parameters-run-set start end)
-                 (devtools-sql-parameters-run-set (line-beginning-position) (line-end-position))))
-    (devtools-sql--run-query start end other timeout query temporary)))
+  (prog1 (unless (and (called-interactively-p 'any)
+                      (if (use-region-p)
+                          (devtools-sql-parameters-run-set start end)
+                        (devtools-sql-parameters-run-set (line-beginning-position)
+                                                         (line-end-position))))
+           (devtools-sql--run-query start end other timeout query temporary))
+    ;; Run, or bound: the region has done its job.
+    (deactivate-mark)))
 
 (defun devtools-sql-run-statement (start end &optional other temporary)
   "Run the SQL statement between START and END and show its rows.
@@ -1785,10 +1788,11 @@ TEMPORARY (\\[universal-argument] \\[universal-argument]) shows its rows in a ne
                              (devtools-sql--prefix-temporary-p current-prefix-arg))))
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
-  (unless (and (called-interactively-p 'any)
-               (use-region-p)
-               (devtools-sql-parameters-run-set start end))
-    (devtools-sql--run-query start end other nil nil temporary)))
+  (prog1 (unless (and (called-interactively-p 'any)
+                      (use-region-p)
+                      (devtools-sql-parameters-run-set start end))
+           (devtools-sql--run-query start end other nil nil temporary))
+    (deactivate-mark)))
 
 (defun devtools-sql--run-query (start end other &optional timeout query temporary)
   "Run the query between START and END, as `devtools-sql-run' does.
@@ -1845,10 +1849,11 @@ TIMEOUT is nil, the answer left empty."
              (user-error "No query at point"))
            (list start end (devtools-sql--read-timeout (devtools-sql-query-timeout start end))
                  other query temporary))))))
-  (if-let* (((not query))
-            (units (devtools-sql--region-units start end)))
-      (devtools-sql--run-queries units other timeout temporary)
-    (devtools-sql-run start end other (or timeout 0) query temporary)))
+  (prog1 (if-let* (((not query))
+                   (units (devtools-sql--region-units start end)))
+             (devtools-sql--run-queries units other timeout temporary)
+           (devtools-sql-run start end other (or timeout 0) query temporary))
+    (deactivate-mark)))
 
 (defun devtools-sql--query-location (start &optional end query)
   "Return where the query from START is in this buffer's file, or nil.

@@ -29,7 +29,9 @@
 ;; and shows the response in a response buffer, see
 ;; `devtools-http-response-mode' (C-u C-u C-c C-c: in a new, temporary
 ;; one of its own); C-c C-k cancels it.  M-n and M-p move
-;; to the next and previous request; C-S-o goes to a request of the file,
+;; to the next and previous request, and M-S-n and M-S-p move the line
+;; at point (or the region's) down and up, see devtools-move-line.el;
+;; C-S-o goes to a request of the file,
 ;; by its ## description, see `devtools-imenu'.  C-c C-o goes to another
 ;; open file of the environment, see devtools-find-open.el.  C-c C-v
 ;; shows the request as it would be sent, or a value, see
@@ -1805,6 +1807,9 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
 (autoload 'devtools-find-open-environment "devtools-find-open" nil t)
 (autoload 'devtools-show-value "devtools-show-value" nil t)
 
+(autoload 'devtools-move-line-down "devtools-move-line" nil t)
+(autoload 'devtools-move-line-up "devtools-move-line" nil t)
+
 (defvar-keymap devtools-http-request-mode-map
   "C-c C-c" #'devtools-http-send
   "C-c C-k" #'devtools-http-cancel
@@ -1815,6 +1820,8 @@ METHOD (GET by default), the URL, headers, a blank line and the body.
   "C-c C-r" #'devtools-http-switch-to-response
   "M-n" #'devtools-http-next-request
   "M-p" #'devtools-http-previous-request
+  "M-N" #'devtools-move-line-down
+  "M-P" #'devtools-move-line-up
   "C-S-o" #'devtools-imenu
   "C-c C-o" #'devtools-find-open-environment)
 

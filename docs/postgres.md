@@ -862,6 +862,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `H`       | Copy column names too                                         |
 | `D`       | Choose the delimiter between copied cells                     |
 | `e`       | Export the result at point (on the query, the last one with rows) to a file; `C-u e`: only the rows fetched |
+| `R`       | Copy `UPDATE`s that set the rows of the table back to the values shown, by primary key; with a region, its rows; with marked cells, only the marked columns (see [Restoring rows](#restoring-rows)) |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `M`       | Fetch more rows: run the query again showing `devtools-sql-result-max-rows` more rows of each result (N batches with a prefix argument) |
 | `k`       | Cancel the query while it runs (`k`, `?` and `C-c C-r` work before the result arrives) |
@@ -940,6 +941,41 @@ Emacs writes them as they are.  When it holds only the first ones, the query
 runs again through `query/export`, which writes that result's rows, on the same
 session or pool, and only if `g` could run it (`devtools-sql-result-allow-rerun`);
 `C-u e` writes the rows already fetched instead.
+
+## Restoring rows
+
+`R` in a result buffer copies to the kill ring one `UPDATE` per row of the table
+at point (on the query, the first table), setting the row back to the values the
+result shows, found by the table's primary key:
+
+```sql
+UPDATE orders SET customer = 'acme', total = 120.50, status = 'open' WHERE id = 1;
+UPDATE orders SET customer = 'globex', total = 89.90, status = 'shipped' WHERE id = 2;
+```
+
+Run a `SELECT` of the rows you are about to change, press `R`, and yank the
+statements into the query file when you want them back.
+
+- **Rows**: every row of the table; with an active region, only the rows it
+  spans.
+- **Columns**: every column; with marked cells in the table (`m`, `C`), only the
+  marked ones: each row gets the columns of its own marked cells, and a marked
+  cell of the header row stands for its column in every row.  A row with
+  nothing marked is left out.  So `C` on a column restores just that column.
+
+The table is the one the result's statement uses (its own statement, in a run of
+several): it must use only one, no join or subquery, have a primary key, and the
+result must hold the key's columns; otherwise `R` says why and copies nothing.
+The key goes in `WHERE`, never in `SET`.  Columns that are not the table's (an
+expression, a renamed column) and generated columns are left out, and the
+message names them: `Copied 3 UPDATEs of orders (customer, total); left out
+shout (not in orders)`.  The key and the columns come from devtools-server
+(`schema/table`), on the datasource the query ran on.
+
+Values are written as Postgres sent them, as the SQL export writes them: `NULL`
+as `NULL`, numbers and booleans unquoted, the rest as string literals, `|` and
+newlines included (not `¦` and `↵`).  Only the rows fetched are there to restore
+(`M` fetches more).
 
 ## Queries from Elisp
 

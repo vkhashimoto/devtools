@@ -19,7 +19,8 @@ files.
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
   result buffer to move around, mark, copy and export (`C-u C-u C-c C-c`: in a
-  new one of its own, to keep them in view); on a region of several `--#`
+  new one of its own, to keep them in view), where `R` copies `UPDATE`s that
+  put the rows back as shown; on a region of several `--#`
   blocks, it runs each on its own, one after the other.  Each result shows its
   statement, the tables it uses and its conditions.  Parameters, timeouts,
   queries on another datasource of the environment, cancelling, completion of

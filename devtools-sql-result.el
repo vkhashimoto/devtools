@@ -46,6 +46,9 @@
 ;;   k    cancel the query while it runs (k and ? work before the result)
 ;;   e    export the result at point (on the query, the last one with
 ;;        rows) to a CSV or SQL file (devtools-sql-export.el)
+;;   R    copy UPDATEs setting the table's rows (those of the region; the
+;;        marked columns only) back to the values shown
+;;        (devtools-sql-restore.el)
 ;;   ?    menu with all of the above, those that cannot work now faded
 ;;
 ;; NULL cells show as [NULL]; an empty string shows as an empty cell.
@@ -2133,6 +2136,8 @@ Those that would not work now are faded and do nothing."
     ("W" "Row" devtools-sql-result-copy-row
      :inapt-if devtools-sql-result--no-table-p)
     ("e" "Export to a file" devtools-sql-export-result
+     :inapt-if devtools-sql-result--no-table-p)
+    ("R" "UPDATEs restoring the values shown" devtools-sql-restore-copy-updates
      :inapt-if devtools-sql-result--no-table-p)]]
   [["Copy options"
     ("N" devtools-sql-result-toggle-copy-null
@@ -2167,6 +2172,7 @@ Those that would not work now are faded and do nothing."
 ;;; Mode
 
 (autoload 'devtools-sql-export-result "devtools-sql-export" nil t)
+(autoload 'devtools-sql-restore-copy-updates "devtools-sql-restore" nil t)
 
 (defvar-keymap devtools-sql-result-mode-map
   "?" #'devtools-sql-result-dispatch
@@ -2185,6 +2191,7 @@ Those that would not work now are faded and do nothing."
   "w" #'devtools-sql-result-copy
   "W" #'devtools-sql-result-copy-row
   "e" #'devtools-sql-export-result
+  "R" #'devtools-sql-restore-copy-updates
   "N" #'devtools-sql-result-toggle-copy-null
   "H" #'devtools-sql-result-toggle-copy-header
   "D" #'devtools-sql-result-set-copy-delimiter

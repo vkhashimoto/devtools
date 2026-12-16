@@ -2322,7 +2322,8 @@ it.  On a read-only connection, the transaction is read-only too."
   "Go to the result buffer of this query file.
 That is the one \\<devtools-sql-query-mode-map>\\[devtools-sql-run] shows its rows in, whichever datasource ran
 the query (see `devtools-sql-execute').  Its window is selected if it
-shows in this frame, else it is shown as a run shows it.
+shows in this frame, else the window is split for it, the result
+below, or on the right, as `devtools-switch-split' says.
 \\<devtools-sql-result-mode-map>\\[devtools-sql-result-switch-to-file] there comes back."
   (interactive)
   (unless devtools-sql-connection
@@ -2332,7 +2333,8 @@ shows in this frame, else it is shown as a run shows it.
                     devtools-sql-connection devtools-sql-profile devtools-sql-query-name))
        (user-error "No result buffer for this file yet; run a query with %s"
                    (substitute-command-keys
-                    "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]")))))
+                    "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]")))
+   'result))
 
 ;;; Queries from Elisp
 

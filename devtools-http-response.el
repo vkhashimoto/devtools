@@ -462,12 +462,15 @@ when sent.  If it changed since, or is elsewhere, say so."
   "Go back to the request file this response came from, point where it was.
 That is the buffer the request was sent from while it is live, else its
 file, visited again if it was closed; its window is selected if it
-shows in this frame.  \\<devtools-http-response-mode-map>\\[devtools-http-response-visit-request] goes to the request itself instead."
+shows in this frame, else the window is split for it, the file above,
+or on the left, as `devtools-switch-split' says.
+\\<devtools-http-response-mode-map>\\[devtools-http-response-visit-request] goes to the request itself instead."
   (interactive)
   (devtools-switch-to-buffer
    (devtools-source-buffer (plist-get devtools-http-response--info :source)
                            (plist-get devtools-http-response--info :location)
-                           "This request was not sent from a file")))
+                           "This request was not sent from a file")
+   'file))
 
 ;;; The JSON value at point
 

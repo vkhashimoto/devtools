@@ -461,7 +461,7 @@ In a query file (`devtools-sql-query-mode`):
 | `C-c C-k`   | Cancel what this file is running: the query on its session, those it started on the pool, its exports |
 | `C-c C-b`   | Begin a transaction on the file's session; `COMMIT` or `ROLLBACK` ends it (see [Transactions](#transactions)) |
 | `C-c C-z`   | psql REPL for this file's connection                         |
-| `C-c C-r`   | Go to this file's result buffer, whichever datasource ran its last query (its window if it shows, else shown as a run shows it); `C-c C-r` there comes back.  It takes the key from `sql-mode`'s `sql-send-region`, still on `M-x` |
+| `C-c C-r`   | Go to this file's result buffer, whichever datasource ran its last query (its window if it shows, else the window is split for it, the result below: `devtools-switch-split`, `C-c d w`, makes it side by side, or where `display-buffer` puts it); `C-c C-r` there comes back.  It takes the key from `sql-mode`'s `sql-send-region`, still on `M-x` |
 | `C-c C-d`   | Describe the table at point (or an alias's table); with none there, pick one (see [Describing a table](#describing-a-table)) |
 | `C-c C-u`   | Unbind every parameter bound in this file; on a parameter line (or a region of them), only those; `C-u` asks which one |
 | `C-c C-v`   | Show the query at point as it would run, parameters replaced and their calls made; on a parameter line, its value; on a `{{(…)}}` call, what it returns (see [Parameters](#parameters)) |
@@ -871,7 +871,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `v q`     | Show or hide the statement above each result, in this buffer  |
 | `v t`     | Show or hide the tables of each query, in this buffer         |
 | `v c`     | Show or hide the conditions of each query, in this buffer     |
-| `C-c C-r` | Go back to the query file, point where you left it (its window if it shows; the file visited again if it was closed) |
+| `C-c C-r` | Go back to the query file, point where you left it (its window if it shows, else the window is split as from the file, the file above or on the left; the file visited again if it was closed) |
 | `q`       | Close the window; in a temporary result buffer, kill it too    |
 | `?`       | Menu with all of the above (like magit's `?`); what can't work now is faded, such as the table commands while the query runs or after an error |
 

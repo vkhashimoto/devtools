@@ -1679,8 +1679,9 @@ are, see `devtools-http--used-parameter-lines'."
 (defun devtools-http-switch-to-response ()
   "Go to the response buffer of this request file.
 That is the one \\<devtools-http-request-mode-map>\\[devtools-http-send] shows its responses in.  Its window is
-selected if it shows in this frame, else it is shown as a send shows
-it.  \\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file] there comes back."
+selected if it shows in this frame, else the window is split for it,
+the response below, or on the right, as `devtools-switch-split' says.
+\\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file] there comes back."
   (interactive)
   (devtools-http--check-linked)
   (devtools-switch-to-buffer
@@ -1688,7 +1689,8 @@ it.  \\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file
                     devtools-http-api devtools-http-profile devtools-http-request-name))
        (user-error "No response buffer for this file yet; send a request with %s"
                    (substitute-command-keys
-                    "\\<devtools-http-request-mode-map>\\[devtools-http-send]")))))
+                    "\\<devtools-http-request-mode-map>\\[devtools-http-send]")))
+   'result))
 
 (defun devtools-http--prefix-temporary-p (arg)
   "Return non-nil if the prefix argument ARG asks for a temporary response buffer.

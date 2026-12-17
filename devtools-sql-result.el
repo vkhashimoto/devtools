@@ -1240,12 +1240,15 @@ timeout."
   "Go back to the query file this result came from, point where it was.
 That is the buffer the query ran from while it is live, else its file,
 visited again if it was closed; its window is selected if it shows in
-this frame.  RET on the query goes to the query itself instead."
+this frame, else the window is split for it, the file above, or on the
+left, as `devtools-switch-split' says.  RET on the query goes to the
+query itself instead."
   (interactive)
   (devtools-switch-to-buffer
    (devtools-source-buffer (plist-get devtools-sql-result--info :source)
                            (plist-get devtools-sql-result--info :location)
-                           "This query was not run from a file")))
+                           "This query was not run from a file")
+   'file))
 
 ;;; Cells
 

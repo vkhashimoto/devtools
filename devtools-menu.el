@@ -15,6 +15,8 @@
 ;; o goes back to the open file shown before, E lists the open files of
 ;; the environment, and o in a submenu those of that module in every
 ;; environment (devtools-find-open.el).
+;; w goes through how C-c C-r, between a file and its result, splits
+;; the window (`devtools-switch-split'); the menu stays open.
 ;;
 ;; A prefix argument typed before the menu key does not reach the
 ;; commands; type it in the submenu (C-u before the entry's key) instead.
@@ -134,6 +136,12 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
   (interactive)
   (devtools-menu--setup-submenu 'devtools-menu-http))
 
+(defun devtools-menu--switch-split-description ()
+  "Label of the w entry, with how C-c C-r splits the window now.
+See `devtools-switch-split'."
+  (concat "C-c C-r splits "
+          (propertize (devtools-switch-split-description) 'face 'transient-value)))
+
 (defun devtools-menu--profiles-file-description ()
   "Label of the profiles file entry, noting when `devtools-profiles-file' is nil."
   (concat "Profiles file"
@@ -155,6 +163,9 @@ In a submenu, that is the -e set in `devtools-menu' before entering it."
     ("o" "Previous" devtools-find-open-previous)]
    ["History"
     ("H" "Queries and requests" devtools-history)]
+   ["Windows"
+    ("w" devtools-cycle-switch-split
+     :description devtools-menu--switch-split-description :transient t)]
    ["Config"
     ("P" devtools-open-profiles-file
      :description devtools-menu--profiles-file-description)

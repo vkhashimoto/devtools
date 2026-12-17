@@ -279,4 +279,123 @@ LOCATION is where the request is in its file."
         (should (eq (current-buffer) request-buffer))
         (should (= (point) (point-max)))))))
 
+;;; How the window is split
+
+(defun devtools-switch-result-test--layout (to-result back)
+  "Go both ways from one window and return where the other buffer went.
+TO-RESULT goes from the file to its result, BACK from the result to the
+file; the selected window shows the file at first.  Return (RESULT-SIDE
+FILE-SIDE): which side of the file's window TO-RESULT put the result,
+and which side of the result's window BACK put the file, once the file's
+window is deleted: `below', `right', `above' or `left'."
+  (let ((file-window (selected-window))
+        result-side file-side)
+    (funcall to-result)
+    (should (= (length (window-list)) 2))
+    (should-not (eq (selected-window) file-window))
+    (setq result-side (seq-find (lambda (side)
+                                  (eq (window-in-direction side file-window) (selected-window)))
+                                '(below right above left)))
+    (delete-other-windows)
+    (let ((result-window (selected-window)))
+      (funcall back)
+      (should (= (length (window-list)) 2))
+      (should-not (eq (selected-window) result-window))
+      (setq file-side (seq-find (lambda (side)
+                                  (eq (window-in-direction side result-window) (selected-window)))
+                                '(below right above left))))
+    (list result-side file-side)))
+
+(ert-deftest devtools-switch-result-test-split-default ()
+  (should (eq (default-value 'devtools-switch-split) 'stacked)))
+
+(ert-deftest devtools-switch-result-test-sql-split ()
+  (devtools-test--with-query-file
+    (let ((query-buffer (current-buffer))
+          (result (devtools-switch-result-test--sql-result (current-buffer) nil)))
+      (pcase-dolist (`(,value . ,layout) '((stacked below above)
+                                           (side-by-side right left)))
+        (let ((devtools-switch-split value))
+          (devtools-switch-result-test--one-window
+            (switch-to-buffer query-buffer)
+            (should (equal (devtools-switch-result-test--layout
+                            (lambda ()
+                              (devtools-sql-switch-to-result)
+                              (should (eq (current-buffer) result)))
+                            (lambda ()
+                              (devtools-sql-result-switch-to-file)
+                              (should (eq (current-buffer) query-buffer))))
+                           layout))))))))
+
+(ert-deftest devtools-switch-result-test-http-split ()
+  (devtools-http-test--response-with-request-file
+    (let* ((request-buffer (current-buffer))
+           (response (devtools-switch-result-test--response request-buffer nil)))
+      (unwind-protect
+          (pcase-dolist (`(,value . ,layout) '((stacked below above)
+                                               (side-by-side right left)))
+            (let ((devtools-switch-split value))
+              (devtools-switch-result-test--one-window
+                (switch-to-buffer request-buffer)
+                (should (equal (devtools-switch-result-test--layout
+                                (lambda ()
+                                  (devtools-http-switch-to-response)
+                                  (should (eq (current-buffer) response)))
+                                (lambda ()
+                                  (devtools-http-response-switch-to-file)
+                                  (should (eq (current-buffer) request-buffer))))
+                               layout)))))
+        (kill-buffer response)))))
+
+(ert-deftest devtools-switch-result-test-split-over-display-rules ()
+  ;; Rules of `display-buffer-alist', as `devtools-mode' adds, give way
+  ;; to the split; with nil, they apply.
+  (devtools-test--with-query-file
+    (let ((query-buffer (current-buffer))
+          (result (devtools-switch-result-test--sql-result (current-buffer) nil))
+          (display-buffer-alist '(("\\`\\*SQL Result: "
+                                   (display-buffer-in-direction)
+                                   (direction . left)))))
+      (pcase-dolist (`(,value . ,side) '((stacked . below) (nil . left)))
+        (let ((devtools-switch-split value))
+          (devtools-switch-result-test--one-window
+            (switch-to-buffer query-buffer)
+            (let ((file-window (selected-window)))
+              (devtools-sql-switch-to-result)
+              (should (eq (current-buffer) result))
+              (should (eq (window-in-direction side file-window) (selected-window))))))))))
+
+(ert-deftest devtools-switch-result-test-split-shown-window ()
+  ;; A window showing the other buffer is selected, whatever the value.
+  (devtools-test--with-query-file
+    (let* ((query-buffer (current-buffer))
+           (result (devtools-switch-result-test--sql-result query-buffer nil))
+           (devtools-switch-split 'stacked))
+      (devtools-switch-result-test--one-window
+        (switch-to-buffer query-buffer)
+        (let ((file-window (selected-window))
+              (result-window (split-window-right)))
+          (set-window-buffer result-window result)
+          (devtools-sql-switch-to-result)
+          (should (eq (selected-window) result-window))
+          (devtools-sql-result-switch-to-file)
+          (should (eq (selected-window) file-window))
+          (should (= (length (window-list)) 2)))))))
+
+(ert-deftest devtools-switch-result-test-cycle-split ()
+  (let ((devtools-switch-split 'stacked)
+        (inhibit-message t))
+    (devtools-cycle-switch-split)
+    (should (eq devtools-switch-split 'side-by-side))
+    (should (equal (devtools-menu--switch-split-description) "C-c C-r splits side by side"))
+    (devtools-cycle-switch-split)
+    (should (null devtools-switch-split))
+    (should (equal (devtools-menu--switch-split-description)
+                   "C-c C-r splits as display rules say"))
+    (devtools-cycle-switch-split)
+    (should (eq devtools-switch-split 'stacked))
+    (should (equal (devtools-menu--switch-split-description) "C-c C-r splits stacked")))
+  ;; In the top menu, which stays open.
+  (should (eq (devtools-test--menu-command 'devtools-menu "w") 'devtools-cycle-switch-split)))
+
 ;;; devtools-switch-result-test.el ends here

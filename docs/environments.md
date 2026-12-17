@@ -78,6 +78,7 @@ the top and a submenu per module.
 | `C-c d E`  | Go to another open query or request file of the environment (see [Open files](#open-files)) |
 | `C-c d o`  | Go back to the open query or request file shown before this one |
 | `C-c d H`  | History of queries and requests together (see [History](history.md)) |
+| `C-c d w`  | How `C-c C-r` splits the window between a file and its result or response: stacked, side by side, or as display rules say (menu stays open; `devtools-switch-split`) |
 | `C-c d P`  | Open the profiles file, `devtools-profiles-file`  |
 | `C-c d F`  | Open the functions file of request files, see [Functions](http.md#functions) |
 | `C-c d R`  | Load the profiles file and the functions file again |

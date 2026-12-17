@@ -11,6 +11,12 @@
   devtools (`C-c d P` opens it, `C-c d R` reloads it), see
   [The profiles file](setup.md#the-profiles-file).
 - `devtools-display-rules`: where devtools buffers open (`display-buffer-alist` format).
+- `devtools-switch-split`: how `C-c C-r`, between a query or request file and
+  its result or response buffer, splits the selected window when no window
+  shows the other one: `stacked` (the default), the file above its result;
+  `side-by-side`, the file on the left; nil, where `display-buffer` puts it, so
+  `devtools-display-rules` apply.  `C-c d w` goes through the values for the
+  session.
 - `devtools-block-indicator`: where the bar beside the query, or the request,
   at point is drawn (`margin`, `fringe` or nil).
 - `devtools-header-time-format`: when a query ran or a request was sent, in the

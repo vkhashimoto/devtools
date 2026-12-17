@@ -14,8 +14,9 @@ files.
   See [Environments and the menu](docs/environments.md).
 - **A menu.**  `C-c d` opens a transient menu with the environment at the top
   and a submenu per module; `-e` runs one command in another environment
-  without switching, and `P`, `F` and `R` open the profiles and functions files
-  and reload them.
+  without switching, `P`, `F` and `R` open the profiles and functions files
+  and reload them, and `w` picks how `C-c C-r`, between a file and its result,
+  splits the window (stacked by default, or side by side).
 - **Postgres.**  Query files per environment and datasource: `C-c C-c` runs the
   query at point on the file's own session (or the pool) and shows the rows in a
   result buffer to move around, mark, copy and export (`C-u C-u C-c C-c`: in a

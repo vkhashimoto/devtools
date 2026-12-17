@@ -292,14 +292,81 @@ See `devtools--profile-underline-color'; with none, the name is plain."
 
 ;;; Going between a file and its result
 
-(defun devtools-switch-to-buffer (buffer)
+(defcustom devtools-switch-split 'stacked
+  "How C-c C-r splits the window to show a file's result, or the file.
+C-c C-r goes between a query or request file and its result or
+response buffer.  When no window of the frame shows the other buffer,
+the selected window is split:
+  `stacked'       one on top of the other, the file above its result;
+  `side-by-side'  the file on the left, its result on the right;
+  nil             no split of its own: the buffer shows where
+                  `display-buffer' puts it, so `devtools-display-rules'
+                  give a result or response buffer its window.
+A window too small to split leaves it to the window on that side, if
+any, else to `display-buffer' as with nil.  A window already showing
+the other buffer is selected instead, whatever the value.
+\\[devtools-cycle-switch-split] (w in `devtools-menu') goes through the values."
+  :type '(choice (const :tag "One on top of the other, the file above" stacked)
+                 (const :tag "Side by side, the file on the left" side-by-side)
+                 (const :tag "Where `display-buffer' puts it" nil))
+  :group 'devtools)
+
+(defconst devtools--switch-split-values '(stacked side-by-side nil)
+  "Values of `devtools-switch-split', in the order they are cycled through.")
+
+(defun devtools-switch-split-description ()
+  "Return how `devtools-switch-split' shows the other buffer, in words."
+  (pcase devtools-switch-split
+    ('stacked "stacked")
+    ('side-by-side "side by side")
+    (_ "as display rules say")))
+
+(defun devtools-cycle-switch-split ()
+  "Change how C-c C-r splits the window, to the next value.
+That is of `devtools-switch-split': stacked, side by side, then where
+`display-buffer' puts it, and stacked again.  It is for this session;
+customize the variable to keep it."
+  (interactive)
+  (setq devtools-switch-split
+        (car (or (cdr (memq devtools-switch-split devtools--switch-split-values))
+                 devtools--switch-split-values)))
+  (message "C-c C-r now shows the other buffer %s"
+           (devtools-switch-split-description)))
+
+(defun devtools--switch-split-direction (kind)
+  "Return the side C-c C-r splits the selected window towards, nil for none.
+KIND is `result' when the buffer to show is a result or response,
+`file' when it is the file: the file goes above, or on the left, as
+`devtools-switch-split' says."
+  (pcase (cons devtools-switch-split kind)
+    ('(stacked . result) 'below)
+    ('(stacked . file) 'above)
+    ('(side-by-side . result) 'right)
+    ('(side-by-side . file) 'left)))
+
+(defun devtools-switch-to-buffer (buffer &optional kind)
   "Select the window showing BUFFER in this frame, else show it there.
-A buffer not shown goes through `pop-to-buffer', so a result or
-response buffer gets the window `devtools-display-rules' give it, as
-when it was first shown.  Point in BUFFER stays where it was."
+KIND is `result' when BUFFER is a result or response buffer, `file'
+when it is the file it came from.  A buffer not shown splits the
+selected window as `devtools-switch-split' says.  With that nil, or
+KIND nil, it goes through `pop-to-buffer', so a result or response
+buffer gets the window `devtools-display-rules' give it, as when it
+was first shown.  Point in BUFFER stays where it was."
   (if-let* ((window (get-buffer-window buffer)))
       (select-window window)
-    (pop-to-buffer buffer)))
+    (let ((display-buffer-overriding-action
+           (if-let* ((direction (devtools--switch-split-direction kind)))
+               ;; Before `display-buffer-alist', where the display rules
+               ;; are.  `display-buffer-in-direction' splits the selected
+               ;; window, else reuses the window on that side; the nil
+               ;; height keeps the new window half of the split one,
+               ;; not fitted to its buffer.  Should both fail, the
+               ;; display rules and Emacs' defaults apply.
+               `((display-buffer-in-direction)
+                 (direction . ,direction)
+                 (window-height . nil))
+             display-buffer-overriding-action)))
+      (pop-to-buffer buffer))))
 
 (defun devtools-source-buffer (source location none)
   "Return the buffer of the file a result or response came from.

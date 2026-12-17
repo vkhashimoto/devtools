@@ -52,6 +52,99 @@ var errNotWrapped = errors.New("the query cannot be wrapped")
 // wrapped runs, as Postgres refusing it would abort the transaction.
 const wrapSavepoint = "devtools_wrapped"
 
+// trimStatement returns sql up to the end of its last token: without the
+// semicolons, comments and blanks after it, which would end up inside
+// the parentheses wrapping it (a query file's block ends with a --!
+// line, after its semicolon).  Strings, quoted identifiers, dollar
+// quotes and comments are skipped whole, so a semicolon or -- in them
+// stays.  Statements after a semicolon are kept, for Postgres to refuse.
+func trimStatement(sql string) string {
+	end := 0
+	for i := 0; i < len(sql); {
+		c := sql[i]
+		switch {
+		case strings.HasPrefix(sql[i:], "--"):
+			if newline := strings.IndexByte(sql[i:], '\n'); newline >= 0 {
+				i += newline
+			} else {
+				i = len(sql)
+			}
+		case strings.HasPrefix(sql[i:], "/*"):
+			depth := 0
+			for i < len(sql) {
+				if strings.HasPrefix(sql[i:], "/*") {
+					depth++
+					i += 2
+				} else if strings.HasPrefix(sql[i:], "*/") {
+					depth--
+					i += 2
+					if depth == 0 {
+						break
+					}
+				} else {
+					i++
+				}
+			}
+		case c == '\'' || c == '"':
+			// E'...' takes backslash escapes; others double the quote.
+			escapes := c == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') &&
+				(i < 2 || !isIdentifierByte(sql[i-2]))
+			i++
+			for i < len(sql) {
+				if escapes && sql[i] == '\\' {
+					i += 2
+				} else if sql[i] == c {
+					i++
+					if i < len(sql) && sql[i] == c {
+						i++
+						continue
+					}
+					break
+				} else {
+					i++
+				}
+			}
+			end = min(i, len(sql))
+		case c == '$':
+			// $tag$...$tag$, not $1 nor part of an identifier.
+			if tag := dollarTag(sql[i:]); tag != "" && (i == 0 || !isIdentifierByte(sql[i-1])) {
+				if close := strings.Index(sql[i+len(tag):], tag); close >= 0 {
+					i += len(tag) + close + len(tag)
+				} else {
+					i = len(sql)
+				}
+			} else {
+				i++
+			}
+			end = i
+		case c == ';' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+			i++
+		default:
+			i++
+			end = i
+		}
+	}
+	return sql[:end]
+}
+
+// dollarTag returns the $tag$ or $$ s starts with, or "".
+func dollarTag(s string) string {
+	for j := 1; j < len(s); j++ {
+		switch b := s[j]; {
+		case b == '$':
+			return s[:j+1]
+		case b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80 || j > 1 && b >= '0' && b <= '9':
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func isIdentifierByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b >= 0x80
+}
+
 // runLimited runs params on conn with limit or countRows, see above.  In
 // a transaction, the query wrapped runs under a savepoint, rolled back to
 // when Postgres refuses it: the transaction is left as the query alone
@@ -96,7 +189,7 @@ func runLimited(ctx context.Context, conn *pgx.Conn, params executeParams) (exec
 
 func runWrapped(ctx context.Context, conn *pgx.Conn, params executeParams) (executeResult, error) {
 	started := time.Now()
-	sql := strings.TrimRight(params.SQL, " \t\r\n;")
+	sql := trimStatement(params.SQL)
 	if sql == "" || lockingClause.MatchString(sql) {
 		return executeResult{}, errNotWrapped
 	}

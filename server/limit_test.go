@@ -71,6 +71,40 @@ func TestLimitStopsAtTheRowsSent(t *testing.T) {
 	}
 }
 
+func TestTrimStatement(t *testing.T) {
+	for sql, want := range map[string]string{
+		// A query file's block: its name, then the --! after the semicolon.
+		"--# Testing big table\nselect * from big_orders;\n\n--!": "--# Testing big table\nselect * from big_orders",
+		"select 1":                               "select 1",
+		"select 1;;  \n":                         "select 1",
+		"select 1 -- the one":                    "select 1",
+		"select 1 /* a; /* nested */ b; */ ;":    "select 1",
+		"select ';' -- x;":                       "select ';'",
+		"select 'it''s;' ; -- c":                 "select 'it''s;'",
+		"select E'\\';' ;":                       "select E'\\';'",
+		`select "a;""b" ;`:                       `select "a;""b"`,
+		"select $$;--$$ ;":                       "select $$;--$$",
+		"select $fn$ ; $$ ; $fn$;":               "select $fn$ ; $$ ; $fn$",
+		"select $1::int; -- p":                   "select $1::int",
+		"select 1; select 2; -- both":            "select 1; select 2",
+		"-- only a comment;":                     "",
+		"select 'unterminated":                   "select 'unterminated",
+		"select a$b$ from t; -- $b$ not a quote": "select a$b$ from t",
+	} {
+		if got := trimStatement(sql); got != want {
+			t.Errorf("trimStatement(%q) = %q, want %q", sql, got, want)
+		}
+	}
+}
+
+func TestLimitQueryFileBlock(t *testing.T) {
+	c := startServer(t)
+	openDemo(t, c, nil)
+	sql := "--# Numbers\nselect generate_series(1, 10) as n;\n\n--!"
+	expectLimited(t, c, map[string]any{"sql": sql, "maxRows": 3, "limit": true}, []string{"1", "2", "3"}, 3, true)
+	expectLimited(t, c, map[string]any{"sql": sql, "countRows": true}, []string{"10"}, 1, false)
+}
+
 func TestLimitKeepsTheQuery(t *testing.T) {
 	c := startServer(t)
 	openDemo(t, c, nil)

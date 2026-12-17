@@ -108,7 +108,8 @@ A session keeps SET, temp tables and transactions between runs, like a
 psql session.  When nil, they run on the connection pool, each run
 starting clean.  A prefix argument to `devtools-sql-run' runs a query
 the other way (\\[universal-argument] \\[universal-argument] excepted: it asks for a temporary
-result buffer)."
+result buffer).  COMMIT, ROLLBACK... run on the session while it is in
+a transaction, see `devtools-sql--transaction-session-p'."
   :type 'boolean
   :group 'devtools)
 
@@ -238,9 +239,12 @@ FILE), else auth-source's for its host, port and user."
 (defun devtools-sql--set-tx-status (status)
   "Set the transaction state of this buffer's session to STATUS.
 See `devtools-sql--tx-status'.  When it changes, the mode line is
-redrawn and `devtools-sql-transaction-changed-hook' runs."
+redrawn, the result buffers of the runs in the transaction follow (see
+`devtools-sql--follow-transaction') and
+`devtools-sql-transaction-changed-hook' runs."
   (unless (equal status devtools-sql--tx-status)
     (setq devtools-sql--tx-status status)
+    (devtools-sql--follow-transaction (current-buffer) status)
     (force-mode-line-update)
     (run-hooks 'devtools-sql-transaction-changed-hook)))
 
@@ -693,6 +697,62 @@ On failure, call it with nil and the error."
                ;; The buffer was killed meanwhile.
                (devtools-server-request "session/close" (list :session id) #'ignore))
              (funcall callback id nil))))))))
+
+(defun devtools-sql--transaction-statement (sql)
+  "Return what the first transaction statement of SQL does, or nil.
+`begin' for BEGIN or START TRANSACTION; `act' for a statement acting on
+the transaction in progress: COMMIT, END, ROLLBACK and ABORT, which end
+it, SAVEPOINT, RELEASE, ROLLBACK TO and PREPARE TRANSACTION.  COMMIT
+PREPARED and ROLLBACK PREPARED, which run outside of a transaction, are
+neither.  Nil when SQL has none of them."
+  (seq-some (lambda (statement)
+              (pcase (split-string (downcase (car statement)) "[^a-z_]+" t)
+                (`(,(or "commit" "rollback") "prepared" . ,_) nil)
+                (`(,(or "commit" "end" "rollback" "abort" "savepoint" "release") . ,_) 'act)
+                (`("prepare" "transaction" . ,_) 'act)
+                (`("begin" . ,_) 'begin)
+                (`("start" "transaction" . ,_) 'begin)))
+            (devtools-sql--split-sql sql)))
+
+(defun devtools-sql--transaction-session-p (source sql)
+  "Return non-nil if SQL must run on the session of SOURCE, for its transaction.
+That is when the session of SOURCE, a query buffer, is in a transaction
+or a failed one, and SQL acts on it (COMMIT, ROLLBACK...) before
+beginning one of its own, see `devtools-sql--transaction-statement'.
+On the pool there is no transaction for SQL to end: it would be left
+open."
+  (and (buffer-live-p source)
+       (member (buffer-local-value 'devtools-sql--tx-status source) '("transaction" "failed"))
+       (eq (devtools-sql--transaction-statement sql) 'act)))
+
+(defun devtools-sql--note-transaction-session (source)
+  "Say that a query asked to run on the pool runs on the session of SOURCE.
+See `devtools-sql--transaction-session-p'."
+  (message "devtools: run on the session of %s, which holds the transaction"
+           (buffer-name source)))
+
+(defun devtools-sql--follow-transaction (source status)
+  "Show STATUS in the result buffers of the runs in SOURCE's transaction.
+SOURCE is a query buffer whose session is now in the transaction state
+STATUS, see `devtools-sql--tx-status'.  Its runs on the session that
+show a transaction, or a failed one, ran in the transaction it was in
+until now: once it fails or ends, so do they in their header lines.
+The others ran outside of it, and are left as they are."
+  (dolist (buffer (buffer-list))
+    (let ((info (buffer-local-value 'devtools-sql-result--info buffer))
+          (open (lambda (run)
+                  (and (eq (plist-get run :target) 'session)
+                       (member (plist-get run :tx) '("transaction" "failed"))
+                       (not (equal (plist-get run :tx) status))))))
+      (when (and info (eq (plist-get info :source) source))
+        (with-current-buffer buffer
+          (if-let* ((units (plist-get info :units)))
+              (cl-loop for cell on units
+                       when (funcall open (car cell))
+                       do (setcar cell (devtools-sql--plist-update (car cell) :tx status)))
+            (when (funcall open info)
+              (setq devtools-sql-result--info (plist-put info :tx status))))
+          (force-mode-line-update))))))
 
 (defun devtools-sql--session-gone-p (error)
   "Return non-nil if ERROR says the session and its state are gone."
@@ -1232,7 +1292,10 @@ server's result and nil, or with nil and the error plist."
   "Run QUERY on CONN in PROFILE and show the result in a result buffer.
 SOURCE is the query buffer it comes from, if any: its result buffer
 shows the result.  With USE-SESSION, run on SOURCE's session; else on
-the pool.  CONN may be another datasource than SOURCE's (see
+the pool, unless QUERY acts on the transaction SOURCE's session is in
+\(COMMIT, ROLLBACK...): on the pool it would be left open, so it runs on
+the session, see `devtools-sql--transaction-session-p'.  CONN may be
+another datasource than SOURCE's (see
 `devtools-sql-query-connection'): it runs on the pool then, SOURCE's
 session being on its own datasource.  LOCATION, a plist (:file :line
 :marker :text), is where QUERY is in its file, if it came from one;
@@ -1257,6 +1320,10 @@ file's, see `devtools-sql-result-start'; running it again from there
 is left as it is."
   (let* ((source (and (buffer-live-p source) source))
          (file-conn (devtools-sql--file-connection conn source))
+         ;; COMMIT, ROLLBACK... go to the session holding the transaction.
+         (redirect (and (not use-session) (not file-conn)
+                        (devtools-sql--transaction-session-p source query)))
+         (use-session (or use-session redirect))
          (session-buffer (and use-session (not file-conn) source))
          (name (and source (buffer-local-value 'devtools-sql-query-name source)))
          ;; The file's result buffer, whichever datasource runs it.
@@ -1276,6 +1343,8 @@ is left as it is."
       (with-current-buffer source
         (setq devtools-sql-connection conn)))
     (devtools-sql--refresh-connection conn profile)
+    (when redirect
+      (devtools-sql--note-transaction-session source))
     (let* (;; After its parameters and calls: the result buffer's
            ;; header line, its history entry and the time it took all
            ;; start here.
@@ -2074,9 +2143,11 @@ See `devtools-sql--query-location'."
 BUFFER is the result buffer showing them.  Its parameters' calls are
 made now, see `devtools-sql-resolve-prepared', unless it ran before
 \(\\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun]): its SQL is run as it ran.  When it ends well, the next
-one runs, unless ONLY; when it fails, the rest do not.  LIMIT and SKIP
-are as for `devtools-sql-execute', to fetch more rows of it, which
-ONLY does."
+one runs, unless ONLY; when it fails, the rest do not.  It runs on the
+file's session or on the pool as its :use-session says, COMMIT and
+ROLLBACK on the session holding the transaction, as for
+`devtools-sql-execute'.  LIMIT and SKIP are as for
+`devtools-sql-execute', to fetch more rows of it, which ONLY does."
   (when (and (devtools-sql--queries-current-p buffer run)
              (if (plist-get (buffer-local-value 'devtools-sql-result--info buffer) :stopped)
                  ;; Cancelled between two queries.
@@ -2095,7 +2166,13 @@ ONLY does."
             (let* ((sql (or (plist-get unit :sql)
                             (devtools-sql-resolve-prepared (plist-get unit :prepared) source)))
                    (conn (plist-get unit :connection))
-                   (session-buffer (and (plist-get unit :use-session) (buffer-live-p source) source))
+                   ;; COMMIT, ROLLBACK... go to the session holding the
+                   ;; transaction, as for one query.
+                   (redirect (and (not (plist-get unit :use-session))
+                                  (not (plist-get unit :file-connection))
+                                  (devtools-sql--transaction-session-p source sql)))
+                   (session-buffer (and (or (plist-get unit :use-session) redirect)
+                                        (buffer-live-p source) source))
                    (max-rows (or limit (plist-get unit :max-rows) devtools-sql-result-max-rows))
                    (run-id (devtools-sql-new-run-id (and (buffer-live-p source) source))))
               ;; After its parameters and calls, as for one query (see
@@ -2105,6 +2182,10 @@ ONLY does."
               (update :sql sql :location (devtools-sql--unit-location unit sql)
                       :target (if session-buffer 'session 'pool) :max-rows max-rows
                       :started started)
+              (when redirect
+                ;; Run again where it ran.
+                (update :use-session t)
+                (devtools-sql--note-transaction-session source))
               (let ((devtools-sql--write-confirmed (plist-get unit :confirmed)))
                 (devtools-sql-confirm-write conn profile sql))
               (when session-buffer

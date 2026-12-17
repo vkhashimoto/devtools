@@ -11,16 +11,18 @@
 
 (defmacro devtools-sql-transaction-test--with-stub (profile name &rest body)
   "Run BODY in the query file of PROFILE/NAME, with the server stubbed.
-BEGIN gets the reply a session in a transaction sends.  `sent' is the
-SQL that reached the server, `prompts' the questions asked (answered
-yes), `entries' the runs recorded, `messages' what was shown, oldest
-first."
+Every run gets the reply of a session whose transaction state is then
+`tx-after', \"transaction\" unless BODY sets it.  `sent' is the SQL
+that reached the server, `targets' where each went (`session' or
+`pool'), `prompts' the questions asked (answered yes), `entries' the
+runs recorded, `messages' what was shown, newest first."
   (declare (indent 2))
   `(devtools-test--with-profiles
      (let* ((devtools-sql-query-directory (make-temp-file "devtools-sql" t))
             (devtools-sql-confirm-production-writes t)
             (devtools-sql-query-files-use-session t)
-            (sent nil) (prompts nil) (entries nil) (messages nil)
+            (tx-after "transaction")
+            (sent nil) (targets nil) (prompts nil) (entries nil) (messages nil)
             (devtools-sql-run-functions (list (lambda (entry) (push entry entries))))
             (query-buf (save-window-excursion
                          (devtools-sql-query (devtools-test--conn ,profile ,name) nil nil ,profile))))
@@ -33,8 +35,9 @@ first."
                  ((symbol-function 'devtools-sql-server-run)
                   (lambda (_conn _profile _method params callback &optional session-buffer)
                     (push (plist-get params :sql) sent)
+                    (push (if session-buffer 'session 'pool) targets)
                     (let ((response (list :results (vector (list :command "BEGIN"))
-                                          :txStatus "transaction")))
+                                          :txStatus (and session-buffer tx-after))))
                       (when session-buffer
                         (devtools-sql--note-session-run session-buffer "s1" response nil))
                       (funcall callback response nil)))))
@@ -259,6 +262,178 @@ first."
     (devtools-server--note-stopped 4)
     (should (= count 2))))
 
+;;; Ending the transaction
+
+(ert-deftest devtools-sql-transaction-test-statement-kinds ()
+  (dolist (case '(("commit" . act) ("COMMIT;" . act) ("commit work" . act)
+                  ("commit and chain" . act) ("end" . act) ("end transaction;" . act)
+                  ("rollback" . act) ("Rollback;" . act) ("abort" . act)
+                  ("rollback to savepoint a" . act) ("rollback to a" . act)
+                  ("savepoint a" . act) ("release savepoint a" . act) ("release a" . act)
+                  ("prepare transaction 'x'" . act)
+                  ("begin" . begin) ("begin isolation level serializable" . begin)
+                  ("start transaction read write" . begin)
+                  ;; Two-phase commits run outside of a transaction.
+                  ("commit prepared 'x'") ("rollback prepared 'x'")
+                  ("prepare q as select 1") ("select 1") ("update t set a = 1")
+                  ("-- commit\nselect 'commit'") ("do $$ begin end $$") ("")
+                  ;; The first that acts on a transaction or begins one decides.
+                  ("update t set a = 1;\ncommit;" . act)
+                  ("begin;\nupdate t set a = 1;\ncommit;" . begin)
+                  ("-- end it\n/* now */ rollback;\nbegin;" . act)))
+    (should (eq (devtools-sql--transaction-statement (car case)) (cdr case)))))
+
+(defun devtools-sql-transaction-test--run-at (text &optional prefix command)
+  "Run COMMAND (`devtools-sql-run') at TEXT with the prefix argument PREFIX.
+Wait for the session to be free again."
+  (goto-char (point-min))
+  (search-forward text)
+  (let ((current-prefix-arg prefix))
+    (save-window-excursion (call-interactively (or command #'devtools-sql-run))))
+  (devtools-test--wait-for (lambda () (not devtools-sql--session-busy))))
+
+(defun devtools-sql-transaction-test--kill-results ()
+  "Kill the result buffers of local/app, temporary ones too."
+  (dolist (buffer (buffer-list))
+    (when (string-prefix-p "*SQL Result: local/app" (buffer-name buffer))
+      (kill-buffer buffer))))
+
+(ert-deftest devtools-sql-transaction-test-end-runs-on-session ()
+  (devtools-sql-transaction-test--with-stub 'local "app"
+    (unwind-protect
+        (progn
+          (insert "select 1;\n\ncommit;\n\nrollback to savepoint a;\n\n"
+                  "begin; update t set a = 1; commit;\n")
+          ;; Idle: C-u runs it on the pool, as asked.
+          (devtools-sql--set-tx-status "idle")
+          (setq tx-after "idle")
+          (devtools-sql-transaction-test--run-at "commit" '(4))
+          (should (equal targets '(pool)))
+          ;; In a transaction, or a failed one: on the session holding
+          ;; it, which C-u, C-u C-u and the pool setting do not change.
+          (dolist (status '("transaction" "failed"))
+            (dolist (prefix '((4) (16)))
+              (devtools-sql--set-tx-status status)
+              (setq targets nil messages nil)
+              (devtools-sql-transaction-test--run-at "commit" prefix)
+              (should (equal targets '(session)))
+              (should (equal devtools-sql--tx-status "idle"))
+              (should (eq (plist-get (car entries) :target) 'session))
+              (when (equal prefix '(4))
+                (should (member "devtools: run on the session of app.sql, which holds the transaction"
+                                messages)))))
+          (devtools-sql--set-tx-status "transaction")
+          (setq targets nil)
+          (let ((devtools-sql-query-files-use-session nil))
+            (devtools-sql-transaction-test--run-at "commit"))
+          (should (equal targets '(session)))
+          ;; ROLLBACK TO a savepoint goes there too, the transaction open.
+          (devtools-sql--set-tx-status "transaction")
+          (setq tx-after "transaction" targets nil)
+          (devtools-sql-transaction-test--run-at "savepoint a" '(4))
+          (should (equal targets '(session)))
+          (should (equal devtools-sql--tx-status "transaction"))
+          ;; Other queries, and a transaction of its own, go to the pool.
+          (setq targets nil)
+          (devtools-sql-transaction-test--run-at "select 1" '(4))
+          (devtools-sql-transaction-test--run-at "begin;" '(4))
+          (should (equal targets '(pool pool)))
+          ;; Rerun (g) where it ran: the session.
+          (setq tx-after "idle" targets nil)
+          (devtools-sql-transaction-test--run-at "commit" '(4))
+          (devtools-sql--set-tx-status "transaction")
+          (with-current-buffer "*SQL Result: local/app*"
+            (let ((devtools-sql-result-allow-rerun 'all))
+              (devtools-sql-result-rerun)))
+          (should (equal targets '(session session))))
+      (devtools-sql-transaction-test--kill-results))))
+
+(ert-deftest devtools-sql-transaction-test-end-runs-on-session-of-several ()
+  ;; A region of several queries: COMMIT goes to the session, the
+  ;; others where C-u says.
+  (devtools-sql-transaction-test--with-stub 'local "app"
+    (unwind-protect
+        (progn
+          (insert "--# one\nselect 1;\n--!\n\ncommit;\n")
+          (devtools-sql--set-tx-status "transaction")
+          (setq tx-after "idle")
+          (let ((current-prefix-arg '(4)))
+            (set-mark (point-min))
+            (goto-char (point-max))
+            (activate-mark)
+            (save-window-excursion (call-interactively #'devtools-sql-run)))
+          (devtools-test--wait-for (lambda () (length= sent 2)))
+          (should (equal (reverse sent) '("--# one\nselect 1;\n--!" "commit;")))
+          (should (equal (reverse targets) '(pool session)))
+          (should (equal devtools-sql--tx-status "idle")))
+      (devtools-sql-transaction-test--kill-results))))
+
+(ert-deftest devtools-sql-transaction-test-end-other-datasource ()
+  ;; A query run on another datasource is on its pool: the file's
+  ;; session is on its own.
+  (devtools-sql-transaction-test--with-stub 'prod "writer"
+    (unwind-protect
+        (progn
+          (insert "--# other\n--@@ datasource = app\ncommit;\n--!\n")
+          (devtools-sql--set-tx-status "transaction")
+          (devtools-sql-transaction-test--run-at "commit")
+          (should (equal targets '(pool)))
+          (should (equal devtools-sql--tx-status "transaction")))
+      (dolist (buffer (buffer-list))
+        (when (string-prefix-p "*SQL Result: prod/" (buffer-name buffer))
+          (kill-buffer buffer))))))
+
+(ert-deftest devtools-sql-transaction-test-results-follow-the-end ()
+  ;; The result buffers of runs in the transaction stop saying so once
+  ;; it ends; those of runs outside it are left as they are.
+  (devtools-sql-transaction-test--with-stub 'local "app"
+    (let ((other (generate-new-buffer "other.sql")))
+      (unwind-protect
+          (progn
+            (insert "select 1;\n\nselect 2;\n\nselect 3;\n\nselect 4;\n")
+              (devtools-sql--set-tx-status "idle")
+            (setq tx-after "idle")
+            ;; Before the transaction, and on the pool.
+            (devtools-sql-transaction-test--run-at "select 1" '(16))
+            (devtools-sql-transaction-test--run-at "select 2" '(4))
+            ;; In it: the file's result buffer and a temporary one.
+            (devtools-sql--set-tx-status "transaction")
+            (setq tx-after "transaction")
+            (devtools-sql-transaction-test--run-at "select 3" '(16))
+            (devtools-sql-transaction-test--run-at "select 4")
+            (let ((before (get-buffer "*SQL Result: local/app (temp 1)*"))
+                  (pool (get-buffer "*SQL Result: local/app*"))
+                  (temporary (get-buffer "*SQL Result: local/app (temp 2)*"))
+                  (header (lambda (buffer)
+                            (with-current-buffer buffer
+                              (substring-no-properties (devtools-sql-result--header-line))))))
+              (should (string-match-p "session · in transaction" (funcall header temporary)))
+              (should (string-match-p "session · in transaction" (funcall header pool)))
+              ;; Another file's result, in a transaction of its own session.
+              (with-current-buffer before
+                (setq devtools-sql-result--info
+                      (plist-put (copy-sequence devtools-sql-result--info) :tx "idle")))
+              (with-current-buffer (get-buffer-create "*SQL Result: local/app/other*")
+                (setq devtools-sql-result--info
+                      (list :source other :target 'session :tx "transaction")))
+              ;; Failed, then ended.
+              (devtools-sql--set-tx-status "failed")
+              (should (string-match-p "session · transaction failed" (funcall header temporary)))
+              (should (string-match-p "session · transaction failed" (funcall header pool)))
+              (devtools-sql--set-tx-status "idle")
+              (dolist (buffer (list before pool temporary))
+                (should (string-match-p "session" (funcall header buffer)))
+                (should-not (string-match-p "transaction" (funcall header buffer))))
+              (should (equal (plist-get (buffer-local-value 'devtools-sql-result--info
+                                                            (get-buffer "*SQL Result: local/app/other*"))
+                                        :tx)
+                             "transaction"))
+              ;; A transaction begun later leaves them as they are.
+              (devtools-sql--set-tx-status "transaction")
+              (should-not (string-match-p "transaction" (funcall header pool)))))
+        (kill-buffer other)
+        (devtools-sql-transaction-test--kill-results)))))
+
 ;;; Against a running Postgres (DEVTOOLS_PG_PORT)
 
 (defun devtools-sql-transaction-test--begin ()
@@ -387,5 +562,58 @@ Return the messages shown meanwhile."
         (when-let* ((result (get-buffer "*SQL Result: local/app*")))
           (kill-buffer result))
         (delete-directory devtools-sql-query-directory t)))))
+
+(ert-deftest devtools-sql-transaction-test-postgres-end ()
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-query-file
+    (unwind-protect
+        (let ((header (lambda (buffer)
+                        (with-current-buffer buffer
+                          (substring-no-properties (devtools-sql-result--header-line)))))
+              (state (lambda ()
+                       (plist-get (car (devtools-test--server-call
+                                        "session/state" (list :session (cdr devtools-sql--session))))
+                                  :transaction))))
+          (insert "select 1;\n\ncommit;\n\nrollback;\n\nend;\n\nabort;\n\n"
+                  "savepoint a;\n\nrollback to savepoint a;\n")
+          (goto-char (point-min))
+          ;; COMMIT, run with C-u (the pool), ends the transaction of the
+          ;; session; the file's result buffer and a temporary one stop
+          ;; saying it is open.
+          (devtools-sql-transaction-test--begin)
+          (devtools-sql-transaction-test--run-at "select 1" '(16))
+          (devtools-sql-transaction-test--run-at "select 1")
+          (let ((file (get-buffer "*SQL Result: local/app*"))
+                (temporary (get-buffer "*SQL Result: local/app (temp 1)*")))
+            (devtools-test--wait-for-result temporary)
+            (devtools-test--wait-for-result file)
+            (should (string-match-p "in transaction" (funcall header file)))
+            (should (string-match-p "in transaction" (funcall header temporary)))
+            (devtools-sql-transaction-test--run-at "commit" '(4))
+            (devtools-test--wait-for-result file)
+            (should (equal devtools-sql--tx-status "idle"))
+            (should (equal (funcall state) "idle"))
+            (should (string-match-p "COMMIT" (devtools-test--result-text file)))
+            (should (string-match-p "session" (funcall header file)))
+            (should-not (string-match-p "transaction" (funcall header file)))
+            (should-not (string-match-p "transaction" (funcall header temporary))))
+          ;; Into a temporary result buffer: the same session.
+          (dolist (end '("rollback" "end" "abort"))
+            (devtools-sql-transaction-test--begin)
+            (should (equal devtools-sql--tx-status "transaction"))
+            (devtools-sql-transaction-test--run-at (concat "\n" end ";") '(16))
+            (should (equal devtools-sql--tx-status "idle"))
+            (should (equal (funcall state) "idle"))
+            (should (equal (devtools-sql--lighter) " DevSQL"))
+            (should-not (string-match-p "transaction" (devtools-sql--header-line))))
+          ;; ROLLBACK TO a savepoint leaves it open.
+          (devtools-sql-transaction-test--begin)
+          (devtools-sql-transaction-test--run-at "savepoint a;" '(4))
+          (devtools-sql-transaction-test--run-at "rollback to savepoint a" '(4))
+          (should (equal devtools-sql--tx-status "transaction"))
+          (should (equal (funcall state) "transaction"))
+          (devtools-test--run "rollback")
+          (should (equal devtools-sql--tx-status "idle")))
+      (devtools-sql-transaction-test--kill-results))))
 
 ;;; devtools-sql-transaction-test.el ends here

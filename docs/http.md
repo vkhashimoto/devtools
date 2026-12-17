@@ -346,8 +346,16 @@ after the file's name (` staging  api [temp]  GET https://…  200 OK …`).
   that buffer** (so does a resend after `invalidate-on`), and `k`, `h`, `w`,
   `W`, `t`, `RET` and `?` work the same.  Its responses are kept and numbered
   like any other (see [Saved responses](#saved-responses)).
-- `q` kills it, its window closed too; killing it while the request runs does
-  not cancel the request.
+- Its window is **selected** as the request is sent; the response arrives
+  there later as usual.  Only a new temporary buffer takes the focus: `g` in it
+  sends there and leaves it selected, and a resend after `invalidate-on` that
+  comes after you went elsewhere only updates it, never moving the focus.  The
+  file's own response buffer is shown without being selected, as before.
+- `q` kills it and puts the windows back as they were: its window goes away if
+  it was made for it, or shows again what it showed before, and the window you
+  sent from is selected again.  Killing it with `C-x k` does the same; killed
+  from another window, the focus stays there.  Killing it while the request
+  runs does not cancel the request.
 - `C-c C-k` in the file cancels its sends, those into temporary buffers too.
 - `C-u C-u C-c C-t` does the same with a timeout you type.
 

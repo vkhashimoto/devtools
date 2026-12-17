@@ -904,9 +904,19 @@ they all show in the new buffer, and `g` runs them again there.
   **in that buffer**, and `k`, `e`, `t`, `RET`, `?` and the table keys work
   the same.  Its result sets are kept and numbered like any other (see
   Result numbers above).
-- `q` kills it, its window closed too; killing it while the query runs does
-  not cancel the query.  `C-c C-r` goes back to the file; from the file,
-  `C-c C-r` goes to the file's result buffer, not to a temporary one.
+- Its window is **selected** as the run starts, so you can read the rows, move
+  around them and press `q` without switching windows; the rows arrive there
+  later as usual.  Only a new temporary buffer takes the focus: `g` and `M` in
+  it run there and leave it selected, and a run again in it that ends after
+  you went elsewhere (fetching all the rows again when they changed) only
+  updates it, never moving the focus.  The file's own result buffer is shown
+  without being selected, as before.
+- `q` kills it and puts the windows back as they were: its window goes away if
+  it was made for it, or shows again what it showed before, and the window you
+  ran the query from is selected again.  Killing it with `C-x k` does the same;
+  killed from another window, the focus stays there.  Killing it while the
+  query runs does not cancel the query.  `C-c C-r` goes back to the file; from
+  the file, `C-c C-r` goes to the file's result buffer, not to a temporary one.
 - `C-c C-k` in the file cancels its runs, those in temporary buffers too.
 - `C-u C-u C-c C-t` does the same with a timeout you type.
 

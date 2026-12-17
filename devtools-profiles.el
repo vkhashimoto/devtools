@@ -217,6 +217,38 @@ the file never reuse it, so what it shows stays until it is killed."
   "Return the marker of a temporary buffer in its header line."
   (propertize "[temp]" 'face 'bold))
 
+(defun devtools-temporary-show (buffer select)
+  "Show the temporary BUFFER as a run into it starts.
+With SELECT, its window is selected: the run made BUFFER just now, at a
+key in the file, so the focus follows the run there.  A run again in
+it only shows it, whether from its own \\`g' or from a resend once a
+reply arrives, which must not take the focus from where it went since.
+Either way the window remembers what it showed and which window was
+selected (its `quit-restore' parameter, see `display-buffer'), for
+`quit-window' and `devtools-temporary-quit-windows' to go back."
+  (if select
+      (pop-to-buffer buffer)
+    (display-buffer buffer)))
+
+(defun devtools-temporary-quit-windows ()
+  "Quit the windows shown for this temporary buffer, as it is killed.
+For `kill-buffer-hook', so that killing it does what \\[quit-window] does:
+a window made for it goes away, one that showed another buffer shows
+that again (see `quit-restore-window'), and the window selected before
+it was shown is selected again.  Killed from another window, the focus
+stays there.  Windows showing it that were not shown for it are left
+to `kill-buffer'."
+  (let* ((buffer (current-buffer))
+         (selected (selected-window))
+         (elsewhere (not (eq (window-buffer selected) buffer))))
+    (dolist (window (get-buffer-window-list buffer nil t))
+      (when (eq (nth 3 (window-parameter window 'quit-restore)) buffer)
+        ;; Never in the way of the kill.
+        (with-demoted-errors "Quitting its window: %S"
+          (quit-restore-window window))))
+    (when (and elsewhere (window-live-p selected))
+      (select-window selected 'norecord))))
+
 (defun devtools--profile-underline-color (profile)
   "Return the colour underlining PROFILE's name in completion, or nil.
 That is the background of its :face (its foreground if it has none),

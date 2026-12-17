@@ -429,3 +429,172 @@ SESSION-BUFFER)."
       (kill-buffer buffer))))
 
 ;;; devtools-temp-result-test.el ends here
+
+;;; Focus: a new temporary buffer is selected, and closing it goes back
+
+(defmacro devtools-temp-result-test--alone (buffer &rest body)
+  "Run BODY with BUFFER alone on the frame, selected; restore the windows after."
+  (declare (indent 1))
+  `(save-window-excursion
+     (delete-other-windows)
+     (switch-to-buffer ,buffer)
+     ,@body))
+
+(defun devtools-temp-result-test--layout ()
+  "Return the buffers of the frame's windows, in order."
+  (mapcar #'window-buffer (window-list nil 'no-minibuf (frame-first-window))))
+
+(defun devtools-temp-result-test--press (prefix command)
+  "Call COMMAND with PREFIX in the selected window's buffer, as a key would."
+  (with-current-buffer (window-buffer)
+    (let ((current-prefix-arg prefix))
+      (call-interactively command))))
+
+(ert-deftest devtools-temp-result-test-sql-focus-and-q ()
+  (devtools-temp-result-test--with-stub
+    (insert "select 1\n")
+    (goto-char (point-min))
+    (let ((query (current-buffer))
+          (temp "*SQL Result: local/app (temp 1)*"))
+      (devtools-temp-result-test--alone query
+        (let ((window (selected-window)))
+          ;; C-u C-u C-c C-c: the new buffer's window is selected.
+          (devtools-temp-result-test--press '(16) #'devtools-sql-run)
+          (should (eq (window-buffer) (get-buffer temp)))
+          (should-not (eq (selected-window) window))
+          (should (equal (devtools-temp-result-test--layout) (list query (get-buffer temp))))
+          ;; The rows arrive there, without moving the focus.
+          (should (devtools-temp-result-test--shows temp 1))
+          (should (eq (window-buffer) (get-buffer temp)))
+          ;; g in it runs there, still selected.
+          (devtools-temp-result-test--press nil #'devtools-sql-result-rerun)
+          (should (devtools-temp-result-test--shows temp 2))
+          (should (eq (window-buffer) (get-buffer temp)))
+          ;; q: the buffer and its window go, the file's window is selected.
+          (devtools-temp-result-test--press nil #'devtools-sql-result-quit)
+          (should-not (get-buffer temp))
+          (should (eq (selected-window) window))
+          (should (equal (devtools-temp-result-test--layout) (list query)))
+          ;; The file's result buffer is only shown, as before.
+          (devtools-temp-result-test--press nil #'devtools-sql-run)
+          (should (eq (selected-window) window))
+          (should (eq (window-buffer) query))
+          (should (get-buffer-window "*SQL Result: local/app*")))))))
+
+(ert-deftest devtools-temp-result-test-sql-focus-kill ()
+  (devtools-temp-result-test--with-stub
+    (insert "select 1\n")
+    (goto-char (point-min))
+    (let ((query (current-buffer))
+          (temp "*SQL Result: local/app (temp 1)*"))
+      (devtools-temp-result-test--alone query
+        (let ((window (selected-window)))
+          ;; Killed from its window (C-x k): as q.
+          (devtools-temp-result-test--press '(16) #'devtools-sql-run)
+          (should (eq (window-buffer) (get-buffer temp)))
+          (kill-buffer temp)
+          (should (eq (selected-window) window))
+          (should (equal (devtools-temp-result-test--layout) (list query)))
+          ;; Killed from the file's window: its window goes, the focus stays.
+          (devtools-temp-result-test--press '(16) #'devtools-sql-run)
+          (select-window window)
+          (kill-buffer temp)
+          (should (eq (selected-window) window))
+          (should (equal (devtools-temp-result-test--layout) (list query))))))))
+
+(ert-deftest devtools-temp-result-test-sql-focus-layout-back ()
+  ;; A window showing another buffer: as it was after q, the file's
+  ;; window selected again.
+  (devtools-temp-result-test--with-stub
+    (insert "select 1\n")
+    (goto-char (point-min))
+    (let ((query (current-buffer))
+          (other (get-buffer-create " *devtools other*")))
+      (unwind-protect
+          (devtools-temp-result-test--alone query
+            (let ((window (selected-window)))
+              (set-window-buffer (split-window window nil 'below) other)
+              (let ((before (devtools-temp-result-test--layout)))
+                (devtools-temp-result-test--press '(16) #'devtools-sql-run)
+                (should (eq (window-buffer) (get-buffer "*SQL Result: local/app (temp 1)*")))
+                (devtools-temp-result-test--press nil #'devtools-sql-result-quit)
+                (should (eq (selected-window) window))
+                (should (equal (devtools-temp-result-test--layout) before)))))
+        (kill-buffer other)))))
+
+(ert-deftest devtools-temp-result-test-sql-focus-not-stolen ()
+  ;; A run again in a temporary buffer (a resend, fetching all rows
+  ;; again) shows it without taking the focus from where it went.
+  (devtools-temp-result-test--with-stub
+    (insert "select 1\n")
+    (goto-char (point-min))
+    (let ((query (current-buffer))
+          (temp "*SQL Result: local/app (temp 1)*"))
+      (devtools-temp-result-test--alone query
+        (let ((window (selected-window)))
+          (devtools-temp-result-test--press '(16) #'devtools-sql-run)
+          (select-window window)
+          (with-current-buffer temp
+            (funcall devtools-sql-result--rerun-function))
+          (should (devtools-temp-result-test--shows temp 2))
+          (should (eq (selected-window) window))
+          (should (get-buffer-window temp))
+          ;; Several queries, from a region of --# blocks: selected too.
+          (kill-buffer temp)
+          (erase-buffer)
+          (insert "--# One\nselect 1\n--!\n\n--# Two\nselect 2\n--!\n")
+          (let ((transient-mark-mode t))
+            (set-mark (point-min))
+            (goto-char (point-max))
+            (devtools-temp-result-test--press '(16) #'devtools-sql-run))
+          (should (eq (window-buffer) (get-buffer temp)))
+          (should (= (length (plist-get (buffer-local-value 'devtools-sql-result--info
+                                                            (get-buffer temp))
+                                        :units))
+                     2)))))))
+
+(ert-deftest devtools-temp-result-test-http-focus ()
+  (skip-unless (executable-find devtools-server-program))
+  (let ((count 0)
+        (devtools-http--cache (make-hash-table :test #'equal)))
+    (devtools-http-test--with-server
+        (lambda (_)
+          (if (= (cl-incf count) 2)
+              "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            (devtools-http-test--reply "text/plain" "ok")))
+      (unwind-protect
+          (let ((file (current-buffer))
+                (temp "*HTTP Response: local/api (temp 1)*"))
+            (insert "## Get\nGET /orders\n#!\n\n## Resend\n#@@ invalidate-on = 401\n#@@ resend = true\nGET /r\nX-Token: {{(devtools-temp-result-test--token)}}\n#!\n")
+            (devtools-http-test--goto "/orders")
+            (devtools-temp-result-test--alone file
+              (let ((window (selected-window)))
+                ;; Selected as it is sent; the reply arrives there.
+                (devtools-temp-result-test--press '(16) #'devtools-http-send)
+                (should (eq (window-buffer) (get-buffer temp)))
+                (should (eq (devtools-http-test--wait (get-buffer temp)) 'done))
+                (should (eq (window-buffer) (get-buffer temp)))
+                ;; q: back to the file's window, the temporary one gone.
+                (devtools-temp-result-test--press nil #'devtools-http-response-quit)
+                (should-not (get-buffer temp))
+                (should (eq (selected-window) window))
+                (should (equal (devtools-temp-result-test--layout) (list file)))
+                ;; Back in the file before the reply: the resend after
+                ;; invalidate-on does not take the focus.
+                (with-current-buffer file (devtools-http-test--goto "/r"))
+                (devtools-temp-result-test--press '(16) #'devtools-http-send)
+                (should (eq (window-buffer) (get-buffer temp)))
+                (select-window window)
+                (should (eq (devtools-http-test--wait (get-buffer temp)) 'done))
+                (should (= count 3))
+                (should (eq (selected-window) window))
+                ;; Killed from its window: as q.
+                (select-window (get-buffer-window temp))
+                (kill-buffer temp)
+                (should (eq (selected-window) window))
+                (should (equal (devtools-temp-result-test--layout) (list file)))
+                ;; The file's response buffer is only shown, as before.
+                (devtools-temp-result-test--press nil #'devtools-http-send)
+                (should (eq (selected-window) window))
+                (should (eq (devtools-http-test--wait (get-buffer response)) 'done)))))
+        (devtools-temp-result-test--kill-temporary)))))

@@ -24,7 +24,9 @@
 ;; at point.
 ;;
 ;; A run may ask for a temporary result buffer of its own (C-u C-u
-;; C-c C-c), which later runs from its file leave alone.
+;; C-c C-c), which later runs from its file leave alone.  Its window is
+;; selected as the run starts; q (or killing it) closes the window and
+;; selects the one that was selected before.
 ;;
 ;;   n/p  down/up one row        f/b  right/left one column
 ;;   M-n/M-p  next/previous result
@@ -287,10 +289,12 @@ NAME is the query file's name, nil for the default file."
   "Stop refreshing the header line of this buffer each second."
   (devtools-header-time-stop-timer 'devtools-sql-result--timer))
 
-(defun devtools-sql-result--prepare (buffer rerun info)
+(defun devtools-sql-result--prepare (buffer rerun info &optional select)
   "Make BUFFER show the run INFO describes, as it starts; return BUFFER.
 RERUN runs it again, see `devtools-sql-result--rerun-function'; INFO
-becomes `devtools-sql-result--info'.  The buffer is shown."
+becomes `devtools-sql-result--info'.  The buffer is shown; with SELECT,
+a temporary buffer made for this run, its window is selected too, see
+`devtools-temporary-show'."
   (with-current-buffer buffer
     (unless (local-variable-p 'devtools-sql-result--query-expanded)
       (setq-local devtools-sql-result--query-expanded devtools-sql-result-query-expanded))
@@ -307,6 +311,8 @@ becomes `devtools-sql-result--info'.  The buffer is shown."
       (org-mode)
       ;; After `org-mode', which drops the buffer's local hooks.
       (add-hook 'kill-buffer-hook #'devtools-sql-result--stop-timer nil t)
+      (when devtools-sql-result--temporary
+        (add-hook 'kill-buffer-hook #'devtools-temporary-quit-windows nil t))
       (devtools-header-time-start-timer 'devtools-sql-result--timer
                                         #'devtools-sql-result--running-p)
       (devtools-sql-result-running-mode 1)
@@ -315,7 +321,9 @@ becomes `devtools-sql-result--info'.  The buffer is shown."
           truncate-lines t)
     (set-buffer-modified-p nil)
     (read-only-mode 1)
-    (display-buffer (current-buffer))
+    (if devtools-sql-result--temporary
+        (devtools-temporary-show (current-buffer) select)
+      (display-buffer (current-buffer)))
     (current-buffer)))
 
 (defun devtools-sql-result-target (connection profile &optional name into)
@@ -327,6 +335,12 @@ into a new temporary buffer (INTO t, or a buffer killed since) has none
 yet: nil."
   (cond ((null into) (get-buffer (devtools-sql-result-buffer-name connection profile name)))
         ((buffer-live-p into) into)))
+
+(defun devtools-sql-result--new-temporary-p (into)
+  "Return non-nil if a run INTO makes a new temporary result buffer.
+That is INTO t, or a temporary buffer killed since, see
+`devtools-sql-result-start'."
+  (and into (not (buffer-live-p into))))
 
 (defun devtools-sql-result--buffer (name into)
   "Return the result buffer a run goes to, NAME being the file's.
@@ -357,8 +371,9 @@ INTO nil means the file's result buffer, the one every run from the
 file reuses, see `devtools-sql-result-buffer-name'.  INTO t means a new
 temporary result buffer (see `devtools-temporary-buffer-name'), which
 no later run from the file reuses; a temporary buffer as INTO, a run
-again in it.  A temporary buffer killed since counts as t.  Return the
-buffer."
+again in it.  A temporary buffer killed since counts as t.  A new
+temporary buffer's window is selected, a run again in one only shows
+it, see `devtools-temporary-show'.  Return the buffer."
   (devtools-sql-result--prepare
    (devtools-sql-result--buffer
     (devtools-sql-result-buffer-name (or file-connection connection) profile name) into)
@@ -368,7 +383,8 @@ buffer."
                  :started (or started (float-time))
                  :state 'running)
            (and file-connection
-                (list :file-connection file-connection)))))
+                (list :file-connection file-connection)))
+   (devtools-sql-result--new-temporary-p into)))
 
 (defun devtools-sql-result-start-queries (connection profile rerun units &optional name source
                                                      into)
@@ -379,12 +395,13 @@ UNITS are the queries, as `devtools-sql-result--info' describes them
 under :units, shown one after the other, waiting their turn.  RERUN
 runs them again, see `devtools-sql-result--rerun-function'.  INTO is
 as for `devtools-sql-result-start': a temporary result buffer instead
-of the file's.  Return the buffer."
+of the file's, a new one selected.  Return the buffer."
   (devtools-sql-result--prepare
    (devtools-sql-result--buffer (devtools-sql-result-buffer-name connection profile name) into)
    rerun
    (list :connection connection :profile profile :name name :source source
-         :units units :results nil :statements 0 :state 'running)))
+         :units units :results nil :statements 0 :state 'running)
+   (devtools-sql-result--new-temporary-p into)))
 
 (defun devtools-sql-result--gather-units ()
   "Bring the buffer's results up to date with those of its queries of several."
@@ -2011,7 +2028,11 @@ statement and column for column, as when the query or the data changed."
 (defun devtools-sql-result-quit ()
   "Close the window of this result buffer; kill a temporary one.
 A temporary result buffer (see `devtools-sql-result--temporary') is
-killed with its window: no later run from the file would show in it."
+killed with its window: no later run from the file would show in it.
+The window goes back as it was before it showed the buffer, gone if it
+was made for it, and the window selected then, the query file's say,
+is selected again (see `quit-restore-window'); killing a temporary
+buffer otherwise does the same, see `devtools-temporary-quit-windows'."
   (interactive)
   (quit-window devtools-sql-result--temporary))
 

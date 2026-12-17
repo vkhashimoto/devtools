@@ -13,7 +13,8 @@
 ;; C-u C-u C-c C-c in a request file sends into a new, temporary
 ;; response buffer instead, *HTTP Response: ENV/API (temp 1)*, which
 ;; later sends from the file leave alone: g sends again into it, and q
-;; kills it.
+;; kills it.  Its window is selected as the request is sent; q (or
+;; killing it) closes the window and selects the one selected before.
 ;;
 ;; RET goes to the request's block in its file.  w copies the JSON
 ;; value at point, in a JSON body, else the body (the region, if
@@ -319,7 +320,9 @@ INTO nil means the file's response buffer, the one every send from the
 file reuses, see `devtools-http-response-buffer-name'.  INTO t means a
 new temporary response buffer (see `devtools-temporary-buffer-name'),
 which no later send from the file reuses; a temporary buffer as INTO,
-a send again in it.  A temporary buffer killed since counts as t."
+a send again in it.  A temporary buffer killed since counts as t.  A
+new temporary buffer's window is selected, a send again in one only
+shows it, see `devtools-temporary-show'."
   (with-current-buffer
       (let ((file-buffer (devtools-http-response-buffer-name api profile name)))
         (cond ((null into) (get-buffer-create file-buffer))
@@ -328,14 +331,19 @@ a send again in it.  A temporary buffer killed since counts as t."
     (unless (derived-mode-p 'devtools-http-response-mode)
       (devtools-http-response-mode)
       ;; After the mode, which clears the local variables.
-      (setq devtools-http-response--temporary (and into t)))
+      (setq devtools-http-response--temporary (and into t))
+      (when into
+        (add-hook 'kill-buffer-hook #'devtools-temporary-quit-windows nil t)))
     (setq devtools-http-response--info
           (list :profile profile :api api :name name :request request :rerun rerun
                 :location location :started (or started (float-time)) :state 'running)
           devtools-http-response--cancel-function nil)
     (devtools-http-response--start-timer)
     (devtools-http-response--render)
-    (display-buffer (current-buffer))
+    (if devtools-http-response--temporary
+        ;; Selected if made just now, at a key in the file.
+        (devtools-temporary-show (current-buffer) (not (buffer-live-p into)))
+      (display-buffer (current-buffer)))
     (current-buffer)))
 
 (defun devtools-http-response-show (buffer response elapsed)
@@ -385,7 +393,11 @@ ELAPSED is how many seconds passed before it failed."
   "Close the window of this response buffer; kill a temporary one.
 A temporary response buffer (see `devtools-http-response--temporary')
 is killed with its window: no later send from the file would show in
-it."
+it.  The window goes back as it was before it showed the buffer, gone
+if it was made for it, and the window selected then, the request
+file's say, is selected again (see `quit-restore-window'); killing a
+temporary buffer otherwise does the same, see
+`devtools-temporary-quit-windows'."
   (interactive)
   (quit-window devtools-http-response--temporary))
 

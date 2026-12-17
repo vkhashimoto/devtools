@@ -537,6 +537,62 @@ buffer."
                                  (forward-line (- (plist-get more :line)))
                                  (point))))))
 
+(defun devtools-sql-result--insert-aligned (lines)
+  "Insert LINES, lists of cell strings, as an aligned Org table.
+The first line is the header, with a rule under it.  The text is what
+`org-table-align' makes of it: each column as wide as its widest cell
+\(at least 1), cells trimmed of spaces and tabs, a column mostly of
+numbers (see `org-table-number-regexp' and `org-table-number-fraction')
+aligned right.  It is built here rather than with `orgtbl-to-orgtbl'
+and `org-table-align', which take about a second per 1000 rows.  Cell
+widths are `string-width's, not Org's pixel widths, as the buffer uses
+a fixed-width font."
+  (let* ((lines (mapcar (lambda (line)
+                          (vconcat (mapcar (lambda (cell)
+                                             (string-trim cell "[ \t]+" "[ \t]+"))
+                                           line)))
+                        lines))
+         (count (apply #'max 0 (mapcar #'length lines)))
+         (sizes (mapcar (lambda (line) (vconcat (mapcar #'string-width line))) lines))
+         (widths (make-vector count 1))
+         (right (make-vector count nil)))
+    (dotimes (column count)
+      (let ((numbers 0)
+            (filled 0))
+        (cl-loop for line in lines
+                 for size in sizes
+                 when (< column (length line))
+                 do (let ((cell (aref line column)))
+                      (aset widths column (max (aref widths column) (aref size column)))
+                      (unless (string-empty-p cell)
+                        (cl-incf filled)
+                        (when (string-match-p org-table-number-regexp cell)
+                          (cl-incf numbers)))))
+        (aset right column (>= numbers (* org-table-number-fraction filled)))))
+    ;; Built apart and inserted at once: each insertion into an Org
+    ;; buffer runs Org's change hooks, which cost more than the table.
+    (insert
+     (with-temp-buffer
+       (cl-loop for line in lines
+                for size in sizes
+                for first = t then nil
+                do (dotimes (column count)
+                     (let* ((cell (if (< column (length line)) (aref line column) ""))
+                            (padding (make-string (- (aref widths column)
+                                                     (if (< column (length line))
+                                                         (aref size column)
+                                                       0))
+                                                  ?\s)))
+                       (if (aref right column)
+                           (insert "| " padding cell " ")
+                         (insert "| " cell padding " "))))
+                (insert "|\n")
+                (when first
+                  (insert "|" (mapconcat (lambda (width) (make-string (+ 2 width) ?-))
+                                         widths "+")
+                          "|\n")))
+       (buffer-string)))))
+
 (defun devtools-sql-result--insert-table (set)
   "Insert the result SET as an aligned Org table.
 Return its (SHOWN-ROWS . TOTAL-ROWS).  The table aligned once is kept
@@ -545,18 +601,12 @@ in `devtools-sql-result--tables', for showing it again."
         (aligned (and devtools-sql-result--tables (gethash set devtools-sql-result--tables))))
     (if aligned
         (insert aligned)
-      (let ((header (mapcar (lambda (column)
-                              (devtools-sql-result--cell-text (plist-get column :name)))
-                            (plist-get set :columns)))
-            (rows (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
-                          (plist-get set :rows))))
-        (insert (orgtbl-to-orgtbl (append (list header 'hline) rows) nil) "\n")
-        (let ((end (point-marker)))
-          (goto-char start)
-          (org-table-align)
-          ;; More results may follow, so leave point after this one.
-          (goto-char end)
-          (set-marker end nil)))
+      (devtools-sql-result--insert-aligned
+       (cons (mapcar (lambda (column)
+                       (devtools-sql-result--cell-text (plist-get column :name)))
+                     (plist-get set :columns))
+             (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
+                     (plist-get set :rows))))
       (when devtools-sql-result--tables
         (puthash set (buffer-substring-no-properties start (point)) devtools-sql-result--tables)))
     (let ((end (point)))

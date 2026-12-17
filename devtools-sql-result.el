@@ -78,6 +78,19 @@
   :type 'natnum
   :group 'devtools)
 
+(defcustom devtools-sql-result-limit-query t
+  "Non-nil means a query stops once it has the rows a result buffer shows.
+A query of one SELECT then runs on the server as
+`select * from (QUERY) limit N', N one more than the rows shown,
+which Postgres stops early, rather than reading every row of it to
+count them: its result says \"first 1000 rows, more to fetch\".
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-fetch-more] fetches the next ones the same way, with an OFFSET, and
+\\[devtools-sql-result-count-rows] counts them all.  Several statements, writes, SHOW and
+queries locking rows (FOR UPDATE...) run whole whichever this is.  Nil
+means every query reads all its rows, to say how many there are."
+  :type 'boolean
+  :group 'devtools)
+
 (defcustom devtools-sql-result-query-expanded nil
   "Non-nil means result buffers show their whole query at first.
 Otherwise they show its first line; \\<devtools-sql-result-mode-map>\\[devtools-sql-result-toggle-query] shows or hides the rest."
@@ -537,6 +550,62 @@ buffer."
                                  (forward-line (- (plist-get more :line)))
                                  (point))))))
 
+(defun devtools-sql-result--insert-aligned (lines)
+  "Insert LINES, lists of cell strings, as an aligned Org table.
+The first line is the header, with a rule under it.  The text is what
+`org-table-align' makes of it: each column as wide as its widest cell
+\(at least 1), cells trimmed of spaces and tabs, a column mostly of
+numbers (see `org-table-number-regexp' and `org-table-number-fraction')
+aligned right.  It is built here rather than with `orgtbl-to-orgtbl'
+and `org-table-align', which take about a second per 1000 rows.  Cell
+widths are `string-width's, not Org's pixel widths, as the buffer uses
+a fixed-width font."
+  (let* ((lines (mapcar (lambda (line)
+                          (vconcat (mapcar (lambda (cell)
+                                             (string-trim cell "[ \t]+" "[ \t]+"))
+                                           line)))
+                        lines))
+         (count (apply #'max 0 (mapcar #'length lines)))
+         (sizes (mapcar (lambda (line) (vconcat (mapcar #'string-width line))) lines))
+         (widths (make-vector count 1))
+         (right (make-vector count nil)))
+    (dotimes (column count)
+      (let ((numbers 0)
+            (filled 0))
+        (cl-loop for line in lines
+                 for size in sizes
+                 when (< column (length line))
+                 do (let ((cell (aref line column)))
+                      (aset widths column (max (aref widths column) (aref size column)))
+                      (unless (string-empty-p cell)
+                        (cl-incf filled)
+                        (when (string-match-p org-table-number-regexp cell)
+                          (cl-incf numbers)))))
+        (aset right column (>= numbers (* org-table-number-fraction filled)))))
+    ;; Built apart and inserted at once: each insertion into an Org
+    ;; buffer runs Org's change hooks, which cost more than the table.
+    (insert
+     (with-temp-buffer
+       (cl-loop for line in lines
+                for size in sizes
+                for first = t then nil
+                do (dotimes (column count)
+                     (let* ((cell (if (< column (length line)) (aref line column) ""))
+                            (padding (make-string (- (aref widths column)
+                                                     (if (< column (length line))
+                                                         (aref size column)
+                                                       0))
+                                                  ?\s)))
+                       (if (aref right column)
+                           (insert "| " padding cell " ")
+                         (insert "| " cell padding " "))))
+                (insert "|\n")
+                (when first
+                  (insert "|" (mapconcat (lambda (width) (make-string (+ 2 width) ?-))
+                                         widths "+")
+                          "|\n")))
+       (buffer-string)))))
+
 (defun devtools-sql-result--insert-table (set)
   "Insert the result SET as an aligned Org table.
 Return its (SHOWN-ROWS . TOTAL-ROWS).  The table aligned once is kept
@@ -545,18 +614,12 @@ in `devtools-sql-result--tables', for showing it again."
         (aligned (and devtools-sql-result--tables (gethash set devtools-sql-result--tables))))
     (if aligned
         (insert aligned)
-      (let ((header (mapcar (lambda (column)
-                              (devtools-sql-result--cell-text (plist-get column :name)))
-                            (plist-get set :columns)))
-            (rows (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
-                          (plist-get set :rows))))
-        (insert (orgtbl-to-orgtbl (append (list header 'hline) rows) nil) "\n")
-        (let ((end (point-marker)))
-          (goto-char start)
-          (org-table-align)
-          ;; More results may follow, so leave point after this one.
-          (goto-char end)
-          (set-marker end nil)))
+      (devtools-sql-result--insert-aligned
+       (cons (mapcar (lambda (column)
+                       (devtools-sql-result--cell-text (plist-get column :name)))
+                     (plist-get set :columns))
+             (mapcar (lambda (row) (mapcar #'devtools-sql-result--cell-text row))
+                     (plist-get set :rows))))
       (when devtools-sql-result--tables
         (puthash set (buffer-substring-no-properties start (point)) devtools-sql-result--tables)))
     (let ((end (point)))
@@ -590,7 +653,8 @@ several queries."
 SHOWN and TOTAL default to its rows shown and in all."
   (if (plist-get set :columns)
       (devtools-sql-result--rows-text (or shown (length (plist-get set :rows)))
-                                      (or total (plist-get set :totalRows) 0))
+                                      (or total (plist-get set :totalRows) 0)
+                                      (plist-get set :more))
     (let ((command (plist-get set :command)))
       (if (string-empty-p (or command "")) "(empty)" command))))
 
@@ -672,13 +736,15 @@ ELAPSED is in seconds."
                                                  devtools-sql-result-query-overlay))
     (remove-overlays (point-min) (point-max) property t)))
 
-(defun devtools-sql-result--rows-text (shown total)
+(defun devtools-sql-result--rows-text (shown total &optional more)
   "Return \"first SHOWN of TOTAL rows\", or \"TOTAL rows\" when all show.
-\"1 row\" for one.  Nil when TOTAL is nil, for a result that is no table."
+\"1 row\" for one.  With MORE, rows not counted follow, see
+`devtools-sql-result-limit-query': \"first SHOWN rows, more to fetch\".
+Nil when TOTAL is nil, for a result that is no table."
   (when total
-    (if (> total shown)
-        (format "first %d of %d rows" shown total)
-      (format "%d row%s" total (if (= total 1) "" "s")))))
+    (cond (more (format "first %d rows, more to fetch" shown))
+          ((> total shown) (format "first %d of %d rows" shown total))
+          (t (format "%d row%s" total (if (= total 1) "" "s"))))))
 
 ;;; What a result buffer shows
 
@@ -1161,7 +1227,9 @@ buffers say when their request was sent, see `devtools-header-time-text'."
                     (cond
                      ((<= statements 1)
                       (devtools-sql-result--rows-text (plist-get info :shown-rows)
-                                                      (plist-get info :total-rows)))
+                                                      (plist-get info :total-rows)
+                                                      (plist-get (car (last (plist-get info :results)))
+                                                                 :more)))
                      ((and current (<= 1 current statements))
                       (let ((set (nth (1- current) (plist-get info :results))))
                         (format "result %d/%d: %s" current statements
@@ -1891,9 +1959,15 @@ That is RESULT; in a run of several queries, its number in its query."
   "Return non-nil if every result of RUN shows all its rows.
 RUN is `devtools-sql-result--info' by default, or a query of a run of
 several."
-  (seq-every-p (lambda (set)
-                 (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0)))
+  (seq-every-p #'devtools-sql-result-complete-p
                (plist-get (or run devtools-sql-result--info) :results)))
+
+(defun devtools-sql-result-complete-p (set)
+  "Return non-nil if the result SET holds all its rows.
+Not when it says rows not counted follow, see
+`devtools-sql-result-limit-query'."
+  (and (not (plist-get set :more))
+       (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0))))
 
 (defun devtools-sql-result--place (&optional position)
   "Return where POSITION (default point) is, for `devtools-sql-result--goto-place'.
@@ -2028,8 +2102,16 @@ statement and column for column, as when the query or the data changed."
                                        shown next)))
       (cl-mapcar (lambda (old new)
                    (if (plist-get new :columns)
-                       (plist-put (copy-sequence new) :rows
-                                  (vconcat (plist-get old :rows) (plist-get new :rows)))
+                       (let ((joined (plist-put (copy-sequence new) :rows
+                                                (vconcat (plist-get old :rows) (plist-get new :rows)))))
+                         ;; Counted (`devtools-sql-result-count-rows'): its
+                         ;; count stays, the next rows being limited.
+                         (if (plist-get old :counted)
+                             (thread-first joined
+                                           (plist-put :totalRows (plist-get old :totalRows))
+                                           (plist-put :more nil)
+                                           (plist-put :counted t))
+                           joined))
                      new))
                  shown next))))
 
@@ -2124,6 +2206,13 @@ See `devtools-sql-result-switch-to-file'."
   (not (and devtools-sql-result-mode
             (length> (plist-get devtools-sql-result--info :results) 1))))
 
+(defun devtools-sql-result--nothing-to-count-p ()
+  "Return non-nil if the result the table keys work on has no rows to count.
+See `devtools-sql-result-count-rows'."
+  (let ((result (and devtools-sql-result-mode (devtools-sql-result--current-result))))
+    (not (and result
+              (plist-get (nth (1- result) (plist-get devtools-sql-result--info :results)) :more)))))
+
 (defun devtools-sql-result--all-rows-shown-p ()
   "Return non-nil if there are no more rows to fetch.
 That is while the query runs, after an error, or when every result
@@ -2182,6 +2271,9 @@ Those that would not work now are faded and do nothing."
     ("M" "Fetch more rows (runs again)" devtools-sql-result-fetch-more
      :if (lambda () devtools-sql-result-allow-rerun)
      :inapt-if devtools-sql-result--all-rows-shown-p)
+    ("c" "Count all rows (runs again)" devtools-sql-result-count-rows
+     :if (lambda () devtools-sql-result-allow-rerun)
+     :inapt-if devtools-sql-result--nothing-to-count-p)
     ("k" "Cancel the running query" devtools-sql-result-cancel
      :inapt-if devtools-sql-result--not-running-p)
     ("t" "Pin or unpin the result, kept until deleted" devtools-sql-result-toggle-pin
@@ -2199,6 +2291,7 @@ Those that would not work now are faded and do nothing."
 
 (autoload 'devtools-sql-export-result "devtools-sql-export" nil t)
 (autoload 'devtools-sql-restore-copy-updates "devtools-sql-restore" nil t)
+(autoload 'devtools-sql-result-count-rows "devtools-sql" nil t)
 
 (defvar-keymap devtools-sql-result-mode-map
   "?" #'devtools-sql-result-dispatch
@@ -2223,6 +2316,7 @@ Those that would not work now are faded and do nothing."
   "D" #'devtools-sql-result-set-copy-delimiter
   "g" #'devtools-sql-result-rerun
   "M" #'devtools-sql-result-fetch-more
+  "c" #'devtools-sql-result-count-rows
   "k" #'devtools-sql-result-cancel
   "t" #'devtools-sql-result-toggle-pin
   "v q" #'devtools-sql-result-toggle-show-queries

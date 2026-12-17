@@ -191,13 +191,14 @@ Running again goes through `devtools-fetch-more-test--rerun'."
            (query (current-buffer))
            (result (devtools-test--run "select generate_series(1, 25) as n")))
       (with-current-buffer result
-        (should (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line)))
+        ;; The query stopped at the rows shown: how many there are is not known.
+        (should (string-match-p "first 10 rows, more to fetch" (devtools-sql-result--header-line)))
         ;; On n = 7.
         (devtools-sql-result-next-row 6)
         (should (equal (devtools-sql-result--row-fields) '("7")))
         (save-window-excursion (devtools-sql-result-fetch-more))
         (should (eq (devtools-test--wait-for-result result) 'done))
-        (should (string-match-p "first 20 of 25 rows" (devtools-sql-result--header-line)))
+        (should (string-match-p "first 20 rows, more to fetch" (devtools-sql-result--header-line)))
         (should (equal (devtools-sql-result--row-fields) '("7")))
         (should (eq (plist-get devtools-sql-result--info :max-rows) 20))
         (save-window-excursion (devtools-sql-result-fetch-more))
@@ -214,7 +215,7 @@ Running again goes through `devtools-fetch-more-test--rerun'."
         (devtools-test--run "select generate_series(1, 25) as n"))
       (with-current-buffer result
         (should (eq (plist-get devtools-sql-result--info :max-rows) 10))
-        (should (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line)))))))
+        (should (string-match-p "first 10 rows, more to fetch" (devtools-sql-result--header-line)))))))
 
 (ert-deftest devtools-fetch-more-test-join-rows ()
   ;; The next rows go after those shown; counts and tags are the reply's.
@@ -266,5 +267,87 @@ Running again goes through `devtools-fetch-more-test--rerun'."
               (should (eq (plist-get devtools-sql-result--info :max-rows) 4))
               (should (string-match-p "first 4 of 5 rows" (devtools-sql-result--header-line)))))
         (kill-buffer buffer)))))
+
+(ert-deftest devtools-fetch-more-test-limit-sent ()
+  ;; Runs into a result buffer, and M, ask the server to stop at the rows
+  ;; shown, unless `devtools-sql-result-limit-query' is off.
+  (devtools-test--with-profiles
+    (let* ((devtools-sql-result-max-rows 2)
+           (conn (devtools-test--conn 'local "app"))
+           (buffer (get-buffer-create (devtools-sql-result-buffer-name conn 'local)))
+           sent)
+      (unwind-protect
+          (cl-letf (((symbol-function 'devtools-server) #'ignore)
+                    ((symbol-function 'devtools-sql--refresh-connection) #'ignore)
+                    ((symbol-function 'devtools-sql-server-run)
+                     (lambda (_conn _profile _method params callback &rest _)
+                       (push params sent)
+                       (funcall callback
+                                (devtools-test--response
+                                 (append (if (plist-get params :skipRows)
+                                             (devtools-test--table '("n") '(("3") ("4")) 4)
+                                           (devtools-test--table '("n") '(("1") ("2")) 2))
+                                         '(:more t)))
+                                nil))))
+            (save-window-excursion
+              (devtools-sql-execute conn 'local "select n"))
+            (should (eq (plist-get (car sent) :limit) t))
+            (with-current-buffer buffer
+              (should (string-match-p "first 2 rows, more to fetch" (devtools-sql-result--header-line)))
+              (devtools-sql-result-fetch-more)
+              (should (eq (plist-get (car sent) :limit) t))
+              (should (eq (plist-get (car sent) :skipRows) 2))
+              (should (string-match-p "first 4 rows, more to fetch" (devtools-sql-result--header-line)))
+              (let ((devtools-sql-result-limit-query nil))
+                (devtools-sql-result-rerun)
+                (should-not (plist-member (car sent) :limit)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest devtools-fetch-more-test-rows-not-counted ()
+  ;; A result whose query stopped at the rows shown: rows may follow.
+  (devtools-fetch-more-test--with-result
+      (devtools-test--response (append (devtools-test--table '("n") '(("1") ("2")) 2) '(:more t)))
+    (should (string-match-p "first 2 rows, more to fetch" (devtools-sql-result--header-line)))
+    (should-not (devtools-sql-result--all-rows-p))
+    (should-not (devtools-sql-result--all-rows-shown-p))
+    (should-not (devtools-sql-export--result-complete-p))
+    (should (equal (devtools-sql-export--result-description nil) "all rows (runs the query again)"))
+    (should (equal (devtools-sql-export--result-description t) "only the 2 fetched rows"))
+    ;; The next rows; counted, a result keeps its count.
+    (let ((shown (list (append (devtools-test--table '("n") '(("1") ("2")) 5) '(:more nil :counted t))))
+          (next (list (append (devtools-test--table '("n") '(("3") ("4")) 4) '(:more t)))))
+      (let ((joined (car (devtools-sql-result-join-rows shown next))))
+        (should (equal (plist-get joined :rows) [["1"] ["2"] ["3"] ["4"]]))
+        (should (eq (plist-get joined :totalRows) 5))
+        (should-not (plist-get joined :more))
+        (should (equal (devtools-sql-result--set-text joined) "first 4 of 5 rows"))))
+    ;; Not counted, it takes the next rows' word for it.
+    (let ((joined (car (devtools-sql-result-join-rows
+                        (list (append (devtools-test--table '("n") '(("1")) 1) '(:more t)))
+                        (list (devtools-test--table '("n") '(("2")) 2))))))
+      (should (eq (plist-get joined :totalRows) 2))
+      (should (devtools-sql-result-complete-p joined)))))
+
+(ert-deftest devtools-fetch-more-test-postgres-count ()
+  ;; The query stops at the rows shown; c counts them all, which M keeps.
+  (skip-unless (devtools-test--server-p))
+  (devtools-test--with-query-file
+    (let* ((devtools-sql-result-max-rows 10)
+           (devtools-sql-result-allow-rerun 'reads)
+           (result (devtools-test--run "select generate_series(1, 25) as n")))
+      (with-current-buffer result
+        (should (string-match-p "first 10 rows, more to fetch" (devtools-sql-result--header-line)))
+        (devtools-sql-result-count-rows)
+        (devtools-test--wait-for (lambda () (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line))))
+        (should (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line)))
+        (should-error (devtools-sql-result-count-rows) :type 'user-error)
+        (save-window-excursion (devtools-sql-result-fetch-more))
+        (should (eq (devtools-test--wait-for-result result) 'done))
+        (should (string-match-p "first 20 of 25 rows" (devtools-sql-result--header-line))))
+      ;; Off: every row read, and counted, as before.
+      (let ((devtools-sql-result-limit-query nil))
+        (devtools-test--run "select generate_series(1, 25) as n"))
+      (with-current-buffer result
+        (should (string-match-p "first 10 of 25 rows" (devtools-sql-result--header-line)))))))
 
 ;;; devtools-fetch-more-test.el ends here

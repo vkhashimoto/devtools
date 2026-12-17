@@ -213,6 +213,9 @@ type resultSet struct {
 	Rows      [][]*string `json:"rows,omitempty"`
 	TotalRows int         `json:"totalRows"`
 	Command   string      `json:"command"`
+	// More says a query run with limit has rows after these, which were
+	// not read: TotalRows counts those up to these only.
+	More bool `json:"more,omitempty"`
 }
 
 type executeResult struct {
@@ -222,6 +225,20 @@ type executeResult struct {
 	TxStatus string `json:"txStatus,omitempty"`
 }
 
+// executeParams are query/execute's.
+type executeParams struct {
+	Connection string    `json:"connection"`
+	Session    string    `json:"session"`
+	SQL        string    `json:"sql"`
+	Params     []*string `json:"params"`
+	MaxRows    int       `json:"maxRows"`
+	SkipRows   int       `json:"skipRows"`
+	RunID      string    `json:"runId"`
+	TimeoutMs  int64     `json:"timeoutMs"`
+	Limit      bool      `json:"limit"`
+	CountRows  bool      `json:"countRows"`
+}
+
 // execute runs every statement of params.SQL and returns all results,
 // each limited to maxRows rows (TotalRows counts all of them), after
 // skipping the first skipRows of each: a client showing those already
@@ -229,18 +246,11 @@ type executeResult struct {
 // else on a connection from the pool.  query/cancel with params.RunID
 // cancels it.  With params.TimeoutMs, the statements are cancelled once
 // they have run that long.  With params.Params, params.SQL is one
-// statement whose $1, $2... take those values (null: NULL).
+// statement whose $1, $2... take those values (null: NULL).  With
+// params.Limit, a query of one SELECT stops once it has the rows sent;
+// with params.CountRows, its rows are counted instead, see limit.go.
 func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params struct {
-		Connection string    `json:"connection"`
-		Session    string    `json:"session"`
-		SQL        string    `json:"sql"`
-		Params     []*string `json:"params"`
-		MaxRows    int       `json:"maxRows"`
-		SkipRows   int       `json:"skipRows"`
-		RunID      string    `json:"runId"`
-		TimeoutMs  int64     `json:"timeoutMs"`
-	}
+	var params executeParams
 	if err := decodeParams(raw, &params); err != nil {
 		return nil, err
 	}
@@ -261,7 +271,11 @@ func (s *server) execute(ctx context.Context, raw json.RawMessage) (any, error) 
 		ctx, cancel := withTimeout(ctx, params.TimeoutMs)
 		defer cancel()
 		var err error
-		result, err = runQuery(ctx, conn, params.SQL, params.Params, params.MaxRows, params.SkipRows)
+		if params.Limit || params.CountRows {
+			result, err = runLimited(ctx, conn, params)
+		} else {
+			result, err = runQuery(ctx, conn, params.SQL, params.Params, params.MaxRows, params.SkipRows)
+		}
 		return timeoutError(ctx, err, params.TimeoutMs)
 	})
 	if err != nil {

@@ -363,8 +363,7 @@ Nil if there is none."
 
 (defun devtools-sql-export--result-complete-p ()
   "Return non-nil if this result buffer holds all rows of the result exported."
-  (let ((set (devtools-sql-export--result-set)))
-    (>= (length (plist-get set :rows)) (or (plist-get set :totalRows) 0))))
+  (devtools-sql-result-complete-p (devtools-sql-export--result-set)))
 
 (defun devtools-sql-export--result-run ()
   "Return the run of the result `devtools-sql-export-result' exports.
@@ -392,7 +391,10 @@ query 2/3\" or \"of result 1/2 of query 2/3\"."
                        ""))))
     (cond ((devtools-sql-export--result-complete-p)
            (concat "all " (devtools-sql-export--rows-text shown) of))
+          ;; Its rows not all counted, see `devtools-sql-result-limit-query'.
+          ((and fetched (plist-get set :more)) (format "only the %d fetched rows%s" shown of))
           (fetched (format "only the %d fetched of %d rows%s" shown total of))
+          ((plist-get set :more) (format "all rows%s (runs the query again)" of))
           (t (format "all %d rows%s (runs the query again)" total of)))))
 
 (defun devtools-sql-export--check-result (fetched)

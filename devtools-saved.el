@@ -330,7 +330,9 @@ RESPONSE with the number of each set kept as its :saved, in a copy."
                                             'result profile
                                             (append (list :connection connection :sql summary
                                                           :rows (length (plist-get set :rows))
-                                                          :total (plist-get set :totalRows))
+                                                          ;; Not counted: unknown.
+                                                          :total (and (not (plist-get set :more))
+                                                                      (plist-get set :totalRows)))
                                                     (and description
                                                          (list :description description)))
                                             (list :columns (mapcar (lambda (column) (plist-get column :name))

@@ -1676,13 +1676,15 @@ are, see `devtools-http--used-parameter-lines'."
   (unless devtools-http-api
     (user-error "Buffer is not linked to an API; open it with `devtools-http-request'")))
 
-(defun devtools-http-switch-to-response ()
+(defun devtools-http-switch-to-response (&optional full)
   "Go to the response buffer of this request file.
 That is the one \\<devtools-http-request-mode-map>\\[devtools-http-send] shows its responses in.  Its window is
 selected if it shows in this frame, else the window is split for it,
 the response below, or on the right, as `devtools-switch-split' says.
+With FULL, interactively the prefix argument, it fills the frame
+instead: the other windows close.
 \\<devtools-http-response-mode-map>\\[devtools-http-response-switch-to-file] there comes back."
-  (interactive)
+  (interactive "P")
   (devtools-http--check-linked)
   (devtools-switch-to-buffer
    (or (get-buffer (devtools-http-response-buffer-name
@@ -1690,7 +1692,8 @@ the response below, or on the right, as `devtools-switch-split' says.
        (user-error "No response buffer for this file yet; send a request with %s"
                    (substitute-command-keys
                     "\\<devtools-http-request-mode-map>\\[devtools-http-send]")))
-   'result))
+   'result
+   full))
 
 (defun devtools-http--prefix-temporary-p (arg)
   "Return non-nil if the prefix argument ARG asks for a temporary response buffer.

@@ -96,6 +96,37 @@ LOCATION is where the request is in its file."
           (should (eq (selected-window) file-window))
           (should (= (length (window-list)) 2)))))))
 
+(ert-deftest devtools-switch-result-test-sql-full ()
+  "C-u C-c C-r shows the other buffer in the frame's only window."
+  (devtools-test--with-query-file
+    (insert "select 1;\n\nselect 2;\n")
+    (goto-char 12)
+    (let* ((query-buffer (current-buffer))
+           (result (devtools-switch-result-test--sql-result query-buffer nil)))
+      (with-current-buffer result (goto-char (point-max)))
+      (devtools-switch-result-test--one-window
+        (switch-to-buffer query-buffer)
+        (let ((other (split-window)))
+          (set-window-buffer other (messages-buffer))
+          ;; Not shown: in the selected window, the others gone.
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'devtools-sql-switch-to-result))
+          (should (eq (window-buffer (selected-window)) result))
+          (should (one-window-p))
+          (should (= (point) (with-current-buffer result (point-max))))
+          ;; Back, point where it was.
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'devtools-sql-result-switch-to-file))
+          (should (eq (window-buffer (selected-window)) query-buffer))
+          (should (one-window-p))
+          (should (= (point) 12))
+          ;; Shown in another window: that one stays, alone.
+          (let ((result-window (split-window)))
+            (set-window-buffer result-window result)
+            (devtools-sql-switch-to-result t)
+            (should (eq (selected-window) result-window))
+            (should (one-window-p))))))))
+
 (ert-deftest devtools-switch-result-test-sql-nothing-ran ()
   (devtools-test--with-query-file
     (should (equal (devtools-http-test--error #'devtools-sql-switch-to-result)
@@ -224,6 +255,28 @@ LOCATION is where the request is in its file."
               (devtools-http-response-switch-to-file)
               (should (eq (selected-window) file-window))
               (should (= (length (window-list)) 2))))
+        (kill-buffer response)))))
+
+(ert-deftest devtools-switch-result-test-http-full ()
+  "C-u C-c C-r shows the other buffer in the frame's only window."
+  (devtools-http-test--response-with-request-file
+    (let* ((request-buffer (current-buffer))
+           (response (devtools-switch-result-test--response request-buffer nil)))
+      (unwind-protect
+          (progn
+            (goto-char 20)
+            (devtools-switch-result-test--one-window
+              (switch-to-buffer request-buffer)
+              (set-window-buffer (split-window) (messages-buffer))
+              (let ((current-prefix-arg '(4)))
+                (call-interactively #'devtools-http-switch-to-response))
+              (should (eq (window-buffer (selected-window)) response))
+              (should (one-window-p))
+              (let ((current-prefix-arg '(4)))
+                (call-interactively #'devtools-http-response-switch-to-file))
+              (should (eq (window-buffer (selected-window)) request-buffer))
+              (should (one-window-p))
+              (should (= (point) 20))))
         (kill-buffer response)))))
 
 (ert-deftest devtools-switch-result-test-http-nothing-sent ()

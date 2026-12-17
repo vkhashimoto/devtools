@@ -2318,14 +2318,16 @@ it.  On a read-only connection, the transaction is read-only too."
     (user-error "Buffer is not linked to a connection"))
   (pop-to-buffer (devtools-sql--start devtools-sql-connection devtools-sql-profile)))
 
-(defun devtools-sql-switch-to-result ()
+(defun devtools-sql-switch-to-result (&optional full)
   "Go to the result buffer of this query file.
 That is the one \\<devtools-sql-query-mode-map>\\[devtools-sql-run] shows its rows in, whichever datasource ran
 the query (see `devtools-sql-execute').  Its window is selected if it
 shows in this frame, else the window is split for it, the result
-below, or on the right, as `devtools-switch-split' says.
+below, or on the right, as `devtools-switch-split' says.  With FULL,
+interactively the prefix argument, it fills the frame instead: the
+other windows close.
 \\<devtools-sql-result-mode-map>\\[devtools-sql-result-switch-to-file] there comes back."
-  (interactive)
+  (interactive "P")
   (unless devtools-sql-connection
     (user-error "Buffer is not linked to a connection; open it with `devtools-sql-query'"))
   (devtools-switch-to-buffer
@@ -2334,7 +2336,8 @@ below, or on the right, as `devtools-switch-split' says.
        (user-error "No result buffer for this file yet; run a query with %s"
                    (substitute-command-keys
                     "\\<devtools-sql-query-mode-map>\\[devtools-sql-run]")))
-   'result))
+   'result
+   full))
 
 ;;; Queries from Elisp
 

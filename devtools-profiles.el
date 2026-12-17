@@ -344,16 +344,31 @@ KIND is `result' when the buffer to show is a result or response,
     ('(side-by-side . result) 'right)
     ('(side-by-side . file) 'left)))
 
-(defun devtools-switch-to-buffer (buffer &optional kind)
+(defun devtools-switch-to-buffer (buffer &optional kind full)
   "Select the window showing BUFFER in this frame, else show it there.
 KIND is `result' when BUFFER is a result or response buffer, `file'
 when it is the file it came from.  A buffer not shown splits the
 selected window as `devtools-switch-split' says.  With that nil, or
 KIND nil, it goes through `pop-to-buffer', so a result or response
 buffer gets the window `devtools-display-rules' give it, as when it
-was first shown.  Point in BUFFER stays where it was."
-  (if-let* ((window (get-buffer-window buffer)))
-      (select-window window)
+was first shown.  Point in BUFFER stays where it was.
+
+With FULL, BUFFER takes the whole frame instead: the window showing
+it, else the selected window showing it now, is the only one left."
+  (cond
+   (full
+    (if-let* ((window (get-buffer-window buffer)))
+        (select-window window)
+      (let ((point (with-current-buffer buffer (point))))
+        (pop-to-buffer-same-window buffer)
+        ;; Not the point this window had in BUFFER when it last showed
+        ;; it, as `switch-to-buffer-preserve-window-point' would give.
+        (goto-char point)
+        (set-window-point (selected-window) point)))
+    (delete-other-windows))
+   ((get-buffer-window buffer)
+    (select-window (get-buffer-window buffer)))
+   (t
     (let ((display-buffer-overriding-action
            (if-let* ((direction (devtools--switch-split-direction kind)))
                ;; Before `display-buffer-alist', where the display rules
@@ -366,7 +381,7 @@ was first shown.  Point in BUFFER stays where it was."
                  (direction . ,direction)
                  (window-height . nil))
              display-buffer-overriding-action)))
-      (pop-to-buffer buffer))))
+      (pop-to-buffer buffer)))))
 
 (defun devtools-source-buffer (source location none)
   "Return the buffer of the file a result or response came from.

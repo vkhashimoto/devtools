@@ -470,19 +470,22 @@ when sent.  If it changed since, or is elsewhere, say so."
       (`(,start ,end) (pulse-momentary-highlight-region start end))
       (_ (pulse-momentary-highlight-one-line (point))))))
 
-(defun devtools-http-response-switch-to-file ()
+(defun devtools-http-response-switch-to-file (&optional full)
   "Go back to the request file this response came from, point where it was.
 That is the buffer the request was sent from while it is live, else its
 file, visited again if it was closed; its window is selected if it
 shows in this frame, else the window is split for it, the file above,
-or on the left, as `devtools-switch-split' says.
+or on the left, as `devtools-switch-split' says.  With FULL,
+interactively the prefix argument, it fills the frame instead: the
+other windows close.
 \\<devtools-http-response-mode-map>\\[devtools-http-response-visit-request] goes to the request itself instead."
-  (interactive)
+  (interactive "P")
   (devtools-switch-to-buffer
    (devtools-source-buffer (plist-get devtools-http-response--info :source)
                            (plist-get devtools-http-response--info :location)
                            "This request was not sent from a file")
-   'file))
+   'file
+   full))
 
 ;;; The JSON value at point
 

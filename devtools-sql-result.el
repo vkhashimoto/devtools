@@ -1236,19 +1236,21 @@ timeout."
      (devtools-sql-result--timeout-text (plist-get unit :timeout))
      (devtools-sql-result--marks-text))))
 
-(defun devtools-sql-result-switch-to-file ()
+(defun devtools-sql-result-switch-to-file (&optional full)
   "Go back to the query file this result came from, point where it was.
 That is the buffer the query ran from while it is live, else its file,
 visited again if it was closed; its window is selected if it shows in
 this frame, else the window is split for it, the file above, or on the
-left, as `devtools-switch-split' says.  RET on the query goes to the
-query itself instead."
-  (interactive)
+left, as `devtools-switch-split' says.  With FULL, interactively the
+prefix argument, it fills the frame instead: the other windows close.
+RET on the query goes to the query itself instead."
+  (interactive "P")
   (devtools-switch-to-buffer
    (devtools-source-buffer (plist-get devtools-sql-result--info :source)
                            (plist-get devtools-sql-result--info :location)
                            "This query was not run from a file")
-   'file))
+   'file
+   full))
 
 ;;; Cells
 

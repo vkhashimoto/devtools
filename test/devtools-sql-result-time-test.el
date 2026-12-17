@@ -208,7 +208,7 @@ Return when it ran."
         ;; So does `M'.
         (save-window-excursion (devtools-sql-result-fetch-more))
         (should (eq (devtools-test--wait-for-result result) 'done))
-        (should (string-match-p "first 4 of 5 rows" (devtools-test--result-header result)))
+        (should (string-match-p "first 4 rows, more to fetch" (devtools-test--result-header result)))
         (should (> (devtools-sql-result-time-test--started result) started))
         (devtools-sql-result-time-test--check result entries started)))))
 

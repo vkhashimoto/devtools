@@ -849,9 +849,26 @@ their result sets get new numbers.  `t` pins the result at point, kept until
 deleted; the header line says `#5 pinned`.  See [Saved responses](http.md#saved-responses), for the
 limit and the files.
 
+A query of one `SELECT` (or `VALUES`, `TABLE`, `WITH ... SELECT`) stops once it
+has the rows shown: the server runs it as
+`select * from (<query>) as devtools_rows limit 1001`, which Postgres merges
+into the query itself, so a scan reads 1001 rows rather than the whole table (a
+sort on a column without an index, `GROUP BY`, `DISTINCT` still read all they
+need, as they would with a `LIMIT` of your own).  The extra row says whether
+there are more, so how many there are is not known: `first 1000 rows, more to
+fetch`.  `c` counts them, running `select count(*)` over the query on the same
+session or pool, and the result says `first 1000 of 2500 rows` from then on.
+Several statements, writes, `SHOW`, `EXPLAIN` and queries locking rows
+(`FOR UPDATE`, `FOR SHARE`) are not limited: they run as written, every row
+read and counted.  In a transaction, the limited query runs under a savepoint,
+so a query Postgres refuses to wrap leaves the transaction as it was.
+`devtools-sql-result-limit-query` set to nil reads and counts every row of
+every query, as before.
+
 `M` fetches more rows: each result may then show `devtools-sql-result-max-rows`
-rows more (`first 2000 of 2500 rows`), or N times as many with a prefix
-argument (`M-3 M`).  The server keeps no cursor, so the query runs again, on
+rows more (`first 2000 rows, more to fetch`, or `first 2000 of 2500 rows`), or N
+times as many with a prefix argument (`M-3 M`).  A limited query fetches them
+with an `OFFSET`.  The server keeps no cursor, so the query runs again, on
 the same session or pool, and only if `g` could run it
 (`devtools-sql-result-allow-rerun`; a query that may change data is refused).
 As in DBeaver, only the rows after those shown are sent, and added to them; if
@@ -880,6 +897,7 @@ In a result buffer (`devtools-sql-result-mode`):
 | `R`       | Copy `UPDATE`s that set the rows of the table back to the values shown, by primary key; with a region, its rows; with marked cells, only the marked columns (see [Restoring rows](#restoring-rows)) |
 | `g`       | Run the query again; by default only queries that read (`devtools-sql-result-allow-rerun`) |
 | `M`       | Fetch more rows: run the query again showing `devtools-sql-result-max-rows` more rows of each result (N batches with a prefix argument) |
+| `c`       | Count all rows of a result whose query stopped at the rows shown (`first 1000 rows, more to fetch`) |
 | `k`       | Cancel the query while it runs (`k`, `?` and `C-c C-r` work before the result arrives) |
 | `t`       | Pin or unpin the result at point, kept until deleted (see Result numbers above) |
 | `TAB`     | Show or hide the whole query at point (the one on top, a statement above its result, or a query of several) |

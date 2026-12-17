@@ -1229,20 +1229,22 @@ is no; return non-nil if it was yes."
     t))
 
 (defun devtools-sql-server-execute (conn profile sql callback &optional session-buffer run-id
-                                          max-rows skip-rows timeout)
+                                          max-rows skip-rows timeout limit)
   "Run SQL on CONN in PROFILE through devtools-server.
 With SESSION-BUFFER, a query buffer, run on its session; else on the
 pool.  RUN-ID, from `devtools-sql-new-run-id', lets the run be
 cancelled.  The server sends at most MAX-ROWS rows of each result, by
 default `devtools-sql-result-max-rows', after its first SKIP-ROWS.
 TIMEOUT, in milliseconds, has the server cancel it once it has run
-that long.  CALLBACK is called with the server's result and nil, or
-with nil and the error plist."
+that long.  With LIMIT, a query of one SELECT stops once it has those
+rows, see `devtools-sql-result-limit-query'.  CALLBACK is called with
+the server's result and nil, or with nil and the error plist."
   (devtools-sql-server-run conn profile "query/execute"
                            (append (list :sql sql :maxRows (or max-rows devtools-sql-result-max-rows))
                                    (and skip-rows (> skip-rows 0) (list :skipRows skip-rows))
                                    (and run-id (list :runId run-id))
-                                   (and timeout (list :timeoutMs timeout)))
+                                   (and timeout (list :timeoutMs timeout))
+                                   (and limit (list :limit t)))
                            callback session-buffer))
 
 (defun devtools-sql-server-run (conn profile method params callback &optional session-buffer)
@@ -1423,12 +1425,79 @@ is left as it is."
            (run-hook-with-args 'devtools-sql-run-functions
                                (devtools-sql-run-entry
                                 conn profile name location query target started
-                                :rows (plist-get rows :totalRows) :commands commands
+                                :rows (and (not (plist-get rows :more)) (plist-get rows :totalRows))
+                                :commands commands
                                 :error (plist-get error :message) :timeout timeout
                                 :file-connection (plist-get file-conn :name)))))
        session-buffer run-id
        (if skip-rows (- (or max-rows devtools-sql-result-max-rows) skip-rows) max-rows)
-       skip-rows timeout))))
+       skip-rows timeout devtools-sql-result-limit-query))))
+
+(defun devtools-sql-result-count-rows ()
+  "Count all rows of the result at point, of which only the first show.
+Its query stopped once it had the rows shown (see
+`devtools-sql-result-limit-query'), so how many there are is not
+known.  devtools-server counts them, running `select count(*)' over
+the query, on the same session or pool and with the same timeout, if
+\\<devtools-sql-result-mode-map>\\[devtools-sql-result-rerun] could run it (see `devtools-sql-result-allow-rerun').  The result
+then says \"first 1000 of 1500 rows\", which fetching more rows keeps."
+  (interactive)
+  (unless devtools-sql-result-mode
+    (user-error "No result to count the rows of"))
+  (let* ((buffer (current-buffer))
+         (number (devtools-sql-result--current-result))
+         (set (and number (nth (1- number) (plist-get devtools-sql-result--info :results)))))
+    (unless (plist-get set :more)
+      (user-error (if (plist-get set :columns)
+                      "All rows of this result are counted already"
+                    "No result with rows to count here")))
+    (let* ((run (devtools-sql-result-run-of number))
+           (sql (plist-get run :sql))
+           (profile (plist-get run :profile))
+           (conn (devtools-sql--current-connection (plist-get run :connection) profile))
+           (source (plist-get run :source))
+           (session-buffer (and (eq (plist-get run :target) 'session) (buffer-live-p source) source))
+           (timeout (plist-get run :timeout)))
+      (devtools-sql-result--check-rerun nil (list sql))
+      (when session-buffer
+        (devtools-sql--check-session-free session-buffer))
+      (devtools-server)
+      (devtools-sql--refresh-connection conn profile)
+      (when session-buffer
+        (with-current-buffer session-buffer
+          (setq devtools-sql--session-busy t)))
+      (message "Counting the rows on %s..." (devtools-sql--server-id conn profile))
+      (devtools-sql-server-run
+       conn profile "query/execute"
+       (append (list :sql sql :countRows t :maxRows 1
+                     :runId (devtools-sql-new-run-id (and (buffer-live-p source) source)))
+               (and timeout (list :timeoutMs timeout)))
+       (lambda (response error)
+         (when (buffer-live-p session-buffer)
+           (with-current-buffer session-buffer
+             (setq devtools-sql--session-busy nil)))
+         (if error
+             (message "Could not count the rows: %s" (plist-get error :message))
+           (let ((count (string-to-number
+                         (elt (elt (plist-get (elt (plist-get response :results) 0) :rows) 0) 0))))
+             (if (not (and (buffer-live-p buffer)
+                           ;; Not run again meanwhile.
+                           (memq set (plist-get (buffer-local-value 'devtools-sql-result--info buffer)
+                                                :results))))
+                 (message "%d rows" count)
+               (with-current-buffer buffer
+                 ;; In place: the result is the same list in a run of
+                 ;; several queries.
+                 (plist-put set :totalRows count)
+                 (plist-put set :more nil)
+                 (plist-put set :counted t)
+                 (when (eq set (car (last (plist-get devtools-sql-result--info :results))))
+                   (setq devtools-sql-result--info
+                         (plist-put devtools-sql-result--info :total-rows count)))
+                 (devtools-sql-result--redraw)
+                 (force-mode-line-update)
+                 (message "%s" (devtools-sql-result--set-text set)))))))
+       session-buffer))))
 
 (defun devtools-sql--check-session-free (buffer)
   "Signal a `user-error' if the session of the query BUFFER runs a query."
@@ -2204,7 +2273,8 @@ ROLLBACK on the session holding the transaction, as for
                  (devtools-sql--unit-ended buffer run index response error started
                                            session-buffer skip only))
                session-buffer run-id
-               (if skip (- max-rows skip) max-rows) skip (plist-get unit :timeout)))
+               (if skip (- max-rows skip) max-rows) skip (plist-get unit :timeout)
+               devtools-sql-result-limit-query))
           (error
            ;; A call of a parameter failed, or the write was refused:
            ;; nothing was sent.
@@ -2241,9 +2311,9 @@ next one runs, unless ONLY or it failed.  SKIP is as for
                         (devtools-sql-run-entry
                          conn profile (plist-get info :name) location sql
                          (plist-get unit :target) started
-                         :rows (plist-get (seq-find (lambda (set) (plist-get set :columns))
-                                                    (reverse results))
-                                          :totalRows)
+                         :rows (let ((set (seq-find (lambda (set) (plist-get set :columns))
+                                                    (reverse results))))
+                                 (and (not (plist-get set :more)) (plist-get set :totalRows)))
                          :commands commands :error (plist-get error :message)
                          :timeout (plist-get unit :timeout)
                          :file-connection (plist-get (plist-get unit :file-connection) :name)))

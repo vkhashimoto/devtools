@@ -1704,7 +1704,7 @@
              (devtools-sql-result-allow-rerun 'reads)
              (result (devtools-test--run "select customer from orders order by id limit 3")))
         (with-current-buffer result
-          (should (string-match-p "first 2 of 3 rows" (devtools-sql-result--header-line)))
+          (should (string-match-p "first 2 rows, more to fetch" (devtools-sql-result--header-line)))
           ;; Runs again for all rows, which the query's LIMIT still bounds.
           (devtools-sql-export-result (list "csv" file nil))
           (should (devtools-test--wait-for-file file))

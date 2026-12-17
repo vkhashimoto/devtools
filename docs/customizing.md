@@ -47,6 +47,9 @@
 - `devtools-sql-query-directory`: where query files are saved.
 - `devtools-sql-result-max-rows`: rows shown for each result in a result buffer
   (default 1000), and how many more `M` fetches.
+- `devtools-sql-result-limit-query`: stop a query of one `SELECT` once it has the
+  rows shown, rather than read all its rows to count them; `c` counts them
+  (default t).
 - `devtools-sql-result-query-expanded`: show the whole query at first (default: its first line);
   so too for the statements and queries above results.
 - `devtools-sql-result-show-queries`: show each statement of a run of several above its
